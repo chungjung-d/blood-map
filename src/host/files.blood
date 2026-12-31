@@ -29,6 +29,11 @@ priv fn read_local(path: str) -> Result<Vec<u8>, LoadError> needs { std.sys.Fs }
     }
 }
 
+/// Reads files, and nothing from the network.
+pub layer Files.Local: Files needs { std.sys.Fs } {
+    fn load(urls: Vec<str>, _how: Freshness) -> Vec<Result<Vec<u8>, LoadError>> { [if is_remote(u) { .Err(LoadError { url: u.clone(), why: "not a file" }) } else { read_local(u) } for u in urls] }
+}
+
 /// Requests in flight at once.
 const AT_ONCE: u64 = 12
 

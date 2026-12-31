@@ -24,6 +24,8 @@ pub struct Render {
     out: str
     @cli.Command(help: "Draw the frame this many times and report the average", default: "1")
     repeat: str
+    @cli.Command(help: "Draw the world as a globe")
+    globe: bool
     @cli.Command(help: "Report what each layer costs")
     explain: bool
 }
@@ -41,6 +43,7 @@ priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap
     let t0 = std.time.Timer.start()
     let e = bloodmap.host.Engine.open(r.style, bloodmap.host.number(r.scale, "--scale")?)?
     e.world.dressed = true
+    if r.globe { e.set_globe(true) }
     let cam = camera(r, e.world.style)?
     let t1 = t0.elapsed_ms()
     e.prepare(cam)

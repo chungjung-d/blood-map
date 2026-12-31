@@ -205,6 +205,12 @@ pub fn Engine.set_projection(mut e: Engine, j: std.json.Value) {
     e.notes.append_move(notes)
 }
 
+/// Makes the world a globe that flattens as one gets close, or flat.
+pub fn Engine.set_globe(mut e: Engine, round: bool) {
+    let made: Option<std.json.Value> = try std.json.Value.parse("{\"type\":\"globe\"}")
+    e.set_projection(if round { made ?? .Null } else { .Null })
+}
+
 /// Tells the engine what time it is, in milliseconds on any clock that only counts up.
 pub fn Engine.tick(mut e: Engine, now: f64) { e.world.now = now }
 

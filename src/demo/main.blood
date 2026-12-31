@@ -1,0 +1,132 @@
+/// `bloodmap.demo`: a map put together and changed by a program. Nothing here needs the network.
+namespace bloodmap.demo
+
+/// Build a small map in code, change it, ask it what is where, and save three pictures.
+@derive(cli.Command)
+pub struct Demo {
+    @cli.Command(short: "o", help: "Pictures are named after this: NAME-1.png and so on", default: "demo")
+    out: str
+}
+
+/// The whole style: paper, and nothing on it yet.
+priv const STYLE: str = r##"{
+    "version": 8,
+    "name": "Demo",
+    "center": [127.0, 37.55], "zoom": 11,
+    "sources": {},
+    "layers": [{"id": "paper", "type": "background", "paint": {"background-color": "#f4f1ea"}}]
+}"##
+
+/// A ring road and a river, drawn by hand.
+priv const LINES: str = r##"{"type": "geojson", "data": {"type": "FeatureCollection", "features": [
+    {"type": "Feature", "properties": {"kind": "river"}, "geometry": {"type": "LineString", "coordinates": [[126.78, 37.60], [126.86, 37.56], [126.92, 37.535], [126.99, 37.515], [127.05, 37.535], [127.11, 37.53], [127.2, 37.57]]}},
+    {"type": "Feature", "properties": {"kind": "road"}, "geometry": {"type": "LineString", "coordinates": [[126.93, 37.50], [126.90, 37.55], [126.95, 37.60], [127.03, 37.61], [127.09, 37.57], [127.08, 37.51], [127.0, 37.485], [126.93, 37.50]]}}
+]}}"##
+
+priv const RIVER: str = r##"{"id": "river", "type": "line", "source": "lines", "filter": ["==", ["get", "kind"], "river"],
+    "layout": {"line-cap": "round", "line-join": "round"}, "paint": {"line-color": "#9cc3e6", "line-width": 26}}"##
+priv const ROAD: str = r##"{"id": "road", "type": "line", "source": "lines", "filter": ["==", ["get", "kind"], "road"],
+    "layout": {"line-join": "round"}, "paint": {"line-color": "#d98f3d", "line-width": 5, "line-dasharray": [3, 1]}}"##
+priv const DOTS: str = r##"{"id": "stops", "type": "circle", "source": "stops",
+    "paint": {"circle-color": ["case", ["boolean", ["feature-state", "chosen"], false], "#d43d51", "#3a6fb0"],
+              "circle-radius": ["interpolate", ["linear"], ["get", "size"], 0, 5, 10, 16],
+              "circle-stroke-color": "#ffffff", "circle-stroke-width": 2}}"##
+priv const TOWERS: str = r##"{"id": "towers", "type": "fill-extrusion", "source": "towers",
+    "paint": {"fill-extrusion-height": ["get", "height"], "fill-extrusion-color": ["interpolate", ["linear"], ["get", "height"], 0, "#efe3c8", 3000, "#c2607a"]}}"##
+
+/// Nine stops in a grid, larger towards the middle.
+priv fn stops() -> str {
+    let all: Vec<str> = []
+    for i in 0..9u64 {
+        let x = 126.9 + (i % 3).to_f64() * 0.1
+        let y = 37.49 + (i / 3).to_f64() * 0.06
+        let size = 10 - ((i % 3).to_f64() - 1.0).abs().to_u64() * 4 - ((i / 3).to_f64() - 1.0).abs().to_u64() * 4
+        all.push("{\"type\":\"Feature\",\"id\":${i + 1},\"properties\":{\"size\":$size},\"geometry\":{\"type\":\"Point\",\"coordinates\":[$x,$y]}}")
+    }
+    "{\"type\":\"geojson\",\"data\":{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(all, ",")}]}}"
+}
+
+/// A block of towers around the centre.
+priv fn towers() -> str {
+    let all: Vec<str> = []
+    for i in 0..100u64 {
+        let x = 126.96 + (i % 10).to_f64() * 0.008
+        let y = 37.52 + (i / 10).to_f64() * 0.0063
+        let far = std.f64.hypot((i % 10).to_f64() - 4.5, (i / 10).to_f64() - 4.5)
+        let height = std.f64.max(3000.0 - far * 450.0, 200.0)
+        let (e, n) = (x + 0.005, y + 0.004)
+        all.push("{\"type\":\"Feature\",\"properties\":{\"height\":$height},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[$x,$y],[$e,$y],[$e,$n],[$x,$n],[$x,$y]]]}}")
+    }
+    "{\"type\":\"geojson\",\"data\":{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(all, ",")}]}}"
+}
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn save(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera, path: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+    let frame = e.render(cam)
+    std.sys.Fs.write(path, bloodmap.host.png(frame)?)?
+    std.sys.Stdio.write_out("$path\n")?
+}
+
+priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio } fails { std.json.Bad, bloodmap.style.Error, bloodmap.host.LoadError, bloodmap.host.ControlError, std.sys.IoError, image.Error } {
+    let e = bloodmap.host.Engine.with_style("", bloodmap.style.read(std.bytes.of_str(STYLE))?)?
+    let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.55, zoom: 11.0, width: 800, height: 600, scale: 2.0 }
+
+    // Sources and layers come and go at any time; layers go on top, or below one that is named.
+    e.add_source("lines", json(LINES)?)?
+    e.add_source("stops", json(stops())?)?
+    e.add_layer(json(DOTS)?, "")?
+    e.add_layer(json(ROAD)?, "stops")?
+    e.add_layer(json(RIVER)?, "road")?
+    save(mut e, cam, "$out-1.png")?
+
+    // What is in the middle of the picture? The topmost feature comes first.
+    for hit in e.world.features_at(cam, 400.0, 300.0, 4.0, []) {
+        let id = if hit.id is .Some(n) { bloodmap.Value.Num(n).text() } else { "" }
+        std.sys.Stdio.write_out("${hit.layer} $id\n")?
+        if id.is_empty() { continue }
+        e.set_feature_state(hit.source, hit.source_layer, id, json(r#"{"chosen": true}"#)?)
+    }
+
+    // Paint changes glide, by the time the program says it is.
+    e.tick(1000.0)
+    e.set_property("river", "line-color", json("\"#4f8fcf\"")?)?
+    e.tick(1150.0)
+    save(mut e, cam, "$out-2.png")?
+
+    // Solids, a low red sun, haze and a horizon.
+    e.tick(2000.0)
+    e.add_source("towers", json(towers())?)?
+    e.add_layer(json(TOWERS)?, "")?
+    e.set_light(json(r##"{"anchor": "map", "position": [1.5, 120, 60], "color": "#ffe2c4", "intensity": 0.6, "shadow-intensity": 0.5}"##)?)
+    e.set_sky(json(r##"{"sky-color": "#7fa9d6", "horizon-color": "#fbe6d0", "fog-color": "#f4e6d8", "fog-ground-blend": 0.4}"##)?)
+    e.tick(9000.0)
+    save(mut e, bloodmap.scene.Camera { pitch: 68.0, bearing: 25.0, zoom: 11.6, ..cam }, "$out-3.png")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { bloodmap.soft.Cpu, bloodmap.host.Files.Local } {
+            try {
+                run(cli.parse<Demo>(std.os.args())?.out)?
+                0
+            } catch {
+                std.json.Bad { at, .. } => complain("the JSON is wrong at byte $at"),
+                bloodmap.host.LoadError { url, why } => complain("$url: $why"),
+                std.sys.IoError { path, .. } => complain("cannot write $path"),
+                bloodmap.host.ControlError.NoLayer { id } => complain("there is no layer $id"),
+                bloodmap.host.ControlError.NoSource { name } => complain("there is no source $name"),
+                bloodmap.host.ControlError.Bad { what } => complain("$what is not supported"),
+                bloodmap.host.ControlError.Load(l) => complain("${l.url}: ${l.why}"),
+                bloodmap.style.Error.Json { .. } | bloodmap.style.Error.NotV8 | bloodmap.style.Error.Missing { .. } => complain("the style is wrong"),
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot encode the picture"),
+                u => cli.report(u),
+            }
+        }
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("demo: $what")
+    1
+}

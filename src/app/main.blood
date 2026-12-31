@@ -16,6 +16,8 @@ pub struct Open {
     pitch: str
     @cli.Command(help: "Degrees the camera is turned around its own axis", default: "", allow_hyphen_values: true)
     roll: str
+    @cli.Command(help: "Start with the world as a globe")
+    globe: bool
     @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
     markers: str
     @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit", default: "")
@@ -24,7 +26,7 @@ pub struct Open {
     fly: str
 }
 
-priv enum Msg { Input(ui.InputEvent), Zoom(f64), North, Tilt, Pan { dx: f64, dy: f64 } }
+priv enum Msg { Input(ui.InputEvent), Zoom(f64), North, Tilt, Globe, Pan { dx: f64, dy: f64 } }
 
 priv struct State {
     cam: bloodmap.scene.Camera
@@ -40,6 +42,8 @@ priv struct State {
     /// What was found where somebody clicked, and the click still to be passed on.
     about: Vec<str> = []
     asks: Option<(f64, f64)> = .None
+    /// Whether the world is to become a globe or flat, when somebody just asked for that.
+    globe: Option<bool> = .None
     /// Where a button went down.
     pressed_x: f64 = 0.0
     pressed_y: f64 = 0.0
@@ -53,10 +57,14 @@ priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.92)), radius: 6.0, clip_children: true })
 }
 
+/// `t` of the way from `a` to `b`, as a part of a colour.
+priv fn shade(a: f64, b: f64, t: f64) -> u8 { (a + (b - a) * std.f64.clamp(t, 0.0, 1.0)).to_u8() }
+
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = s.cam.width.to_f32()
     let h = s.cam.height.to_f32()
-    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(235, 235, 230, 1.0)), clip_children: true })
+    // Paper around a map, and space around a globe.
+    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(shade(235.0, 9.0, s.round), shade(235.0, 11.0, s.round), shade(230.0, 20.0, s.round), 1.0)), clip_children: true })
     v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
         v.image("map", ui.Size { w, h }, ui.ImageId.external(SLOT))
         v.describe_image("Map")
@@ -80,6 +88,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     v.describe_label("Reset north and tilt")
                     v.button_box("tilt", "3D", .Fill, .Fixed(32.0), key, .Tilt)
                     v.describe_label("Toggle tilt")
+                    v.button_box("globe", "◍", .Fill, .Fixed(32.0), key, .Globe)
+                    v.describe_label("Toggle globe")
                 }
             }
             v.space()
@@ -96,6 +106,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: '-' }, plain, .Zoom(-1.0))
     v.key(ui.KeyIn.Char { ch: 'n' }, plain, .North)
     v.key(ui.KeyIn.Char { ch: 't' }, plain, .Tilt)
+    v.key(ui.KeyIn.Char { ch: 'g' }, plain, .Globe)
     v.key(ui.KeyIn.Left, plain, .Pan { dx: -120.0, dy: 0.0 })
     v.key(ui.KeyIn.Right, plain, .Pan { dx: 120.0, dy: 0.0 })
     v.key(ui.KeyIn.Up, plain, .Pan { dx: 0.0, dy: -120.0 })
@@ -151,6 +162,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
         .Zoom(by) => { s.cam = s.hold().zoomed(by, x, y) }
         .North => { s.cam = bloodmap.scene.Camera { bearing: 0.0, pitch: 0.0, roll: 0.0, ..s.cam } }
         .Tilt => { s.cam = bloodmap.scene.Camera { pitch: if s.cam.pitch > 1.0 { 0.0 } else { 60.0 }, ..s.cam } }
+        .Globe => { s.globe = .Some(s.round <= 0.0) }
         .Pan { dx, dy } => { s.cam = s.hold().nudged(dx, dy) }
     }
     move cmds
@@ -199,6 +211,10 @@ priv fn window_loop(
         if s.asks is .Some((x, y)) {
             let _ = events.send(.Ask { cam: s.cam, x, y })
             s.asks = .None
+        }
+        if s.globe is .Some(round) {
+            let _ = events.send(.Wrap(round))
+            s.globe = .None
         }
         let got = shots.try_recv()
         if move got is .Ok(shot) {
@@ -282,6 +298,7 @@ pub fn main() -> u8 {
                         let fly = bloodmap.host.number(o.fly, "--fly")?
                         let engine = bloodmap.host.Engine.open(o.style)?
                         engine.world.dressed = true
+                        if o.globe { engine.set_globe(true) }
                         for n in engine.notes { std.sys.Stdio.eprintln("note: $n") }
                         let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
                         let cam = look.camera(engine.world.style, 1200, 800, 2.0)?

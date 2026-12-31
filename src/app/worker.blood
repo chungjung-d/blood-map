@@ -7,6 +7,8 @@ pub enum Event {
     Look(bloodmap.scene.Camera)
     /// Somebody wants to know what is at that place, in CSS pixels.
     Ask { cam: bloodmap.scene.Camera, x: f64, y: f64 }
+    /// The world is to be a globe, or flat.
+    Wrap(bool)
     /// Data arrived, one answer per need. `batch` counts up from 1.
     Arrived { needs: Vec<bloodmap.host.Need>, got: Vec<bloodmap.host.Loaded>, batch: u64 }
 }
@@ -115,6 +117,7 @@ pub fn draw_loop(
                         calm = std.time.Timer.start()
                     }
                 }
+                .Some(.Wrap(round)) => e.set_globe(round)
                 .Some(.Ask { cam: c, x, y }) => { about = described(e, c, x, y) }
                 .Some(.Arrived { needs, got, batch }) => {
                     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
