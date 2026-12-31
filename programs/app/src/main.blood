@@ -288,7 +288,7 @@ test "attribution loses its markup" {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost } {
-        provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
+        provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
                 provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
                     try {

@@ -8,6 +8,20 @@ pub fn cache_dir() -> str needs { std.sys.Env } {
     ""
 }
 
+/// How to load for a program that was started with `args`. Only encrypted addresses of other
+/// computers are allowed, unless the program was given one that begins with `http://`: whoever types
+/// that has a server of their own running, and its style names more addresses like it.
+pub fn config(args: Vec<str>) -> http.ClientReactorConfig {
+    let plain = args.any({ a => a.starts_with("http://") || a.starts_with("--style=http://") })
+    http.ClientReactorConfig { allow_http: plain, allow_private_ips: plain, ..http.ClientReactorConfig.default() }
+}
+
+test "plain addresses are only for those who ask for one" {
+    assert !config(["--style", "https://a.org/style.json"]).allow_http
+    let own = config(["--style", "http://localhost:3000/style.json"])
+    assert own.allow_http && own.allow_private_ips
+}
+
 /// Requests in flight at once.
 const AT_ONCE: u64 = 12
 

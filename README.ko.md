@@ -17,7 +17,8 @@
 
 > [!WARNING]
 > 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
-> `workspace.blood`에 0.0.28로 고정해 두었습니다. 지금까지는 Apple Silicon macOS에서만 돌려 봤습니다.
+> `workspace.blood`에 0.0.28로 고정해 두었습니다. 라이브러리와 테스트, 데모는 Apple Silicon macOS와 x86-64
+> Linux에서 돌고, 나온 그림도 픽셀까지 같습니다. 창은 macOS에서만 돌려 봤습니다.
 
 ## 실행
 
@@ -45,7 +46,7 @@ blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pit
 ```
 
 `--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면
-주소든 파일이든 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고, `BLOODMAP_CACHE`로 바꿀 수 있습니다.
+주소든 파일이든 되고, 직접 띄운 타일 서버(`--style http://localhost:3000/…`)도 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고, `BLOODMAP_CACHE`로 바꿀 수 있습니다.
 
 ## 프로그램에서 쓰기
 

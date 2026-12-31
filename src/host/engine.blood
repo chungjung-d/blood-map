@@ -21,10 +21,25 @@ pub struct Engine {
 /// Decoded tiles kept before far ones are forgotten.
 const MAX_TILES: u64 = 300
 
+/// Where `url` leads when it stands in the document at `base`: an address or a file.
 priv fn absolute(base: str, url: str) -> str {
-    if url.is_empty() || url.contains("://") || !base.contains("://") { return url.clone() }
+    if url.is_empty() || url.contains("://") || url.starts_with("data:") { return url.clone() }
+    if !base.contains("://") {
+        // Beside the file it is named in.
+        let dir = std.path.parent(base) ?? ""
+        return if url.starts_with("/") || dir.is_empty() { url.clone() } else { "$dir/$url" }
+    }
     let joined: Option<std.url.Url> = try std.url.resolve(base, url)
-    if joined is .Some(u) { std.text.show(u).replace("%7B", "{").replace("%7D", "}") } else { url.clone() }
+    // What is to be filled in later stays as it is.
+    if joined is .Some(u) { u.text.replace("%7B", "{").replace("%7D", "}") } else { url.clone() }
+}
+
+test "addresses are relative to the document they stand in" {
+    assert absolute("https://a.org/styles/x.json", "tiles/{z}/{x}.pbf") == "https://a.org/styles/tiles/{z}/{x}.pbf"
+    assert absolute("https://a.org/styles/x.json", "/sprite") == "https://a.org/sprite"
+    assert absolute("https://a.org/styles/x.json", "http://b.org/t") == "http://b.org/t"
+    assert absolute("maps/x.json", "data.json") == "maps/data.json"
+    assert absolute("maps/x.json", "/tmp/data.json") == "/tmp/data.json" && absolute("x.json", "data.json") == "data.json"
 }
 
 priv fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { LoadError } {
@@ -46,6 +61,7 @@ pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails {
 /// An engine for `style` with its sources and sprites opened. Addresses in it are relative to `base`.
 pub fn Engine.with_style(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine needs { Files } fails { LoadError } {
     let e = Engine.around(base, move style)
+    e.world.style.glyphs = absolute(base, e.world.style.glyphs)
     for i in 0..e.world.style.sources.len() { e.open_source(i)? }
     for (prefix, address) in e.world.style.sprites.clone() {
         let loaded: Option<()> = try e.load_sprite(prefix, absolute(base, address), scale > 1.0)

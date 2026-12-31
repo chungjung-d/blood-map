@@ -108,7 +108,7 @@ priv fn explain(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera) needs {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live } {
-        provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
+        provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
                 provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
                     try {

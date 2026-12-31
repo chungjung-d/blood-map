@@ -17,8 +17,9 @@ are all here.
 
 > [!WARNING]
 > This is young, and so is the language: Blood is pre-alpha and changes without backward compatibility. The
-> compiler version is pinned in `workspace.blood` (0.0.28). So far this has only been run on macOS on Apple
-> Silicon.
+> compiler version is pinned in `workspace.blood` (0.0.28). The library, its tests and the demo run on macOS on
+> Apple Silicon and on Linux on x86-64, with the same pictures down to the pixel. The window has only been run on
+> macOS.
 
 ## Try it
 
@@ -46,7 +47,8 @@ blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pit
 ```
 
 Without `--style` the programs show [OpenFreeMap](https://openfreemap.org)'s Liberty style. `--style` takes any
-address or file of a MapLibre style. Downloads are kept in `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
+address or file of a MapLibre style, also one on a tile server of your own (`--style http://localhost:3000/…`).
+Downloads are kept in `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
 
 ## Use it in a program
 
