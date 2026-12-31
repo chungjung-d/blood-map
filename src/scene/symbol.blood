@@ -114,17 +114,19 @@ priv fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { 
         for part in parts { out.append_copy(part) }
     }
     if props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
-    if points && is_strict(props, w.nowhere) { thin(out, cols * ((height / patch).to_u64() + 1)) } else { out }
+    // A text that may go to any side of its anchor has more chances.
+    let ways = std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, w.nowhere).len(), props.texts("text-variable-anchor-offset", 0, w.nowhere).len() / 2), 1, 16).to_u8()
+    if points && is_strict(props, w.nowhere) { thin(out, cols * ((height / patch).to_u64() + 1), RIVALS * ways) } else { out }
 }
 
 /// Leaves out symbols that stand no chance: those with several earlier ones in the same small patch.
-priv fn thin(all: Vec<Wish>, cells: u64) -> Vec<Wish> {
+priv fn thin(all: Vec<Wish>, cells: u64, rivals: u8) -> Vec<Wish> {
     let held: Vec<u8> = Vec.filled(cells, 0)
     let out: Vec<Wish> = []
     for a in all {
         if a.cell != NOWHERE {
             let c = a.cell.to_u64()
-            if held[c] >= RIVALS { continue }
+            if held[c] >= rivals { continue }
             held[c] += 1
         }
         out.push(a)
@@ -141,6 +143,7 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
         let l = w.style.layers[i]
         if l.kind is .Symbol && l.props.contains_str("text-field") {
             let d = w.desk(l, on, air)
+            let falls = l.props.contains_str("text-writing-mode")
             for wish in wishes(w, l, d) {
                 let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
@@ -149,10 +152,9 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
                         if c > 0xffff && w.style.fonts.is_empty() { continue }
                         // Not every font has the shapes of Arabic letters; then the letter has to do.
                         let plain = bloodmap.script.letter_of(c)
-                        for k in [c, plain] {
+                        for k in [c, plain, if falls { turned_down(c) } else { c }] {
                             let r = GlyphRange { stack: part.stack.clone(), from: k - k % 256 }
                             if !loaded.contains(r) { want.insert(r) }
-                            if plain == c { break }
                         }
                     }
                 }
@@ -182,6 +184,8 @@ pub struct Desk {
     top_size: Dial
     /// The deepest zoom level of the source.
     deepest: u64
+    /// How far around a tile a line counts as part of it.
+    margin: f64
     /// Where on a line: only in its middle?
     centred: bool
     /// Labels stay inside the tile they come from.
@@ -245,6 +249,7 @@ priv fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> De
         on_line,
         top_size: Props.new(l, bloodmap.style.Moment { zoom: 18.0, ..w.moment(cam) }, w.nowhere).dial("text-size", 16.0),
         deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
+        margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 },
         centred: placement == "line-center",
         fenced: props.flag("symbol-avoid-edges", false, 0, w.nowhere),
         text_over: overlap_of(props, "text", w.nowhere),
@@ -286,10 +291,14 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
         for c in code_points(p.text) {
             let level: u8 = if levels.is_empty() { 0 } else { levels[at] }
             at += 1
+            if bloodmap.script.is_steering(c) { continue }
             let cp = if level % 2 == 1 { bloodmap.script.mirrored(c) } else { c }
             let glyph: Option<Glyph> = font.get_cloned(cp)
             if glyph.is_none() { glyph = font.get_cloned(bloodmap.script.letter_of(cp)) }
-            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level })
+            let turned = turned_down(cp)
+            let below: Option<(u32, Glyph)> = .None
+            if turned != cp { if font.get_cloned(turned) is .Some(g) { below = .Some((turned, g)) } }
+            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level, below })
         }
     }
     .Some(out)
@@ -331,19 +340,22 @@ priv fn anchors_for(props: Props, f: u64, src: bloodmap.tile.Layer, on_line: boo
         }
         if !out.is_empty() { return out }
     }
-    if !on_line { for name in props.texts("text-variable-anchor", f, src) { out.push((name.clone(), if radial == 0.0 && props.has("text-offset") { away(name, x, y) } else { away_by(name, radial) })) } }
+    if !on_line { for name in props.texts("text-variable-anchor", f, src) { out.push((name.clone(), if !props.has("text-radial-offset") && props.has("text-offset") { away(name, x, y) } else { away_by(name, radial) })) } }
     if !out.is_empty() { return out }
     let name = props.text("text-anchor", "center", f, src)
     [(name.clone(), if radial == 0.0 { (x, y) } else { away_by(name, radial) })]
 }
 
 /// Shapes `text` once for every anchor and direction it may use.
-priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -> Vec<Shaped> {
+priv fn options_of(d: Desk, text: Vec<Item>, size: f64, f: u64, src: bloodmap.tile.Layer) -> Vec<Shaped> {
     let props = d.props
+    let free = !d.on_line && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
+    let room = if free { props.num("text-padding", 2.0, f, src) * EM / size } else { 0.0 }
     let justify = props.text("text-justify", "center", f, src)
     let set = Setting {
         max: if d.on_line { std.f64.INFINITY } else { props.num("text-max-width", 10.0, f, src) * EM },
-        spacing: props.num("text-letter-spacing", 0.0, f, src) * EM,
+        // Letters that hang together are not pulled apart.
+        spacing: if text.any({ c => (c.cp >= 0x600 && c.cp < 0x700) || (c.cp >= 0x750 && c.cp < 0x780) || (c.cp >= 0x8a0 && c.cp < 0x900) || (c.cp >= 0xfb50 && c.cp < 0xfe00) || (c.cp >= 0xfe70 && c.cp < 0xff00) }) { 0.0 } else { props.num("text-letter-spacing", 0.0, f, src) * EM },
         line_height: props.num("text-line-height", 1.2, f, src) * EM,
         by: (0.0, 0.0),
     }
@@ -351,16 +363,20 @@ priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -
     let modes = if d.on_line { [] } else { props.texts("text-writing-mode", f, src) }
     if modes.contains("vertical") && may_run_down(text) { ways = [m == "vertical" for m in modes] }
     let out: Vec<Shaped> = []
+    let standing: Vec<Item> = if ways.contains(true) { facing_down(text) } else { [] }
     for down in ways {
-        for (name, by) in anchors_for(props, f, src, d.on_line) {
+        let places = anchors_for(props, f, src, d.on_line)
+        for (name, at) in places {
             let (h, v) = anchor_of(name)
+            // The room around a text that has the choice starts at the anchor, not the text.
+            let by = (at.0 + (1.0 - 2.0 * h) * room, at.1 + (1.0 - 2.0 * v) * room)
             let side = match justify {
                 "left" => 0.0
                 "right" => 1.0
                 "auto" => h
                 _ => 0.5
             }
-            match move shape(text, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
+            match move shape(if down { standing } else { text }, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
                 .Some(s) => out.push(move s)
                 .None => ()
             }
@@ -418,7 +434,7 @@ priv fn ready(w: World, d: Desk, wish: Wish, line: Option<Vec<bloodmap.tile.Pt>>
     let tints: Vec<bloodmap.color.Rgba> = []
     if !words.parts.is_empty() {
         let .Some(text) = w.spell(words, size, mut pictures, mut tints) else { return .None }
-        options = options_of(d, text, f, src)
+        options = options_of(d, text, size, f, src)
     }
     // What goes around a text that can be on any side of its anchor is nowhere without one.
     let homeless = options.is_empty() && d.fit != "none" && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
@@ -625,6 +641,9 @@ priv fn spread_out(mut all: Vec<Ready>) {
     }
 }
 
+/// How far down a symbol is, in steps of an eighth of a pixel.
+priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.anchors[0].y * 8.0).to_i64() } }
+
 /// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
 /// even when none minds the others; when it is `alone`, no other layer minds them.
 priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
@@ -672,6 +691,8 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
         boxes.append_copy(held)
     }
     if d.on_line { spread_out(mut all) }
+    // What covers the others is also placed before them.
+    if order is .Down && !loose { all.sort_by { a, b => depth_down(b).cmp(depth_down(a)) } }
     if loose {
         if order is .Down { ink = ink.downwards(on.cam.height.to_f64() * on.cam.scale) }
         return .Placed { ink, boxes }

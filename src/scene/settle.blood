@@ -15,6 +15,8 @@ pub enum Order {
 /// Symbols that won their places, ready to draw: icons first, then halos, then text, so that no
 /// halo covers a letter.
 pub struct Inked {
+    /// Halos of icons, under all of them.
+    priv rims: Vec<bloodmap.gfx.Cmd>
     priv icons: Vec<bloodmap.gfx.Stamp>
     /// Icons that take more than a stamp.
     priv plates: Vec<bloodmap.gfx.Cmd>
@@ -27,14 +29,14 @@ pub struct Inked {
 }
 
 @derive(Copy)
-pub struct Ends { icons: u32, plates: u32, halos: u32, texts: u32 }
+pub struct Ends { rims: u32, icons: u32, plates: u32, halos: u32, texts: u32 }
 
-pub fn Inked.new() -> Inked { Inked { icons: [], plates: [], halos: [], texts: [], rows: [], ends: [] } }
+pub fn Inked.new() -> Inked { Inked { rims: [], icons: [], plates: [], halos: [], texts: [], rows: [], ends: [] } }
 
 /// Whether nothing is to be drawn.
-pub fn Inked.is_empty(k: Inked) -> bool { k.icons.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() }
+pub fn Inked.is_empty(k: Inked) -> bool { k.rims.is_empty() && k.icons.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() }
 
-pub fn Inked.ends_now(k: Inked) -> Ends { Ends { icons: k.icons.len().to_u32(), plates: k.plates.len().to_u32(), halos: k.halos.len().to_u32(), texts: k.texts.len().to_u32() } }
+pub fn Inked.ends_now(k: Inked) -> Ends { Ends { rims: k.rims.len().to_u32(), icons: k.icons.len().to_u32(), plates: k.plates.len().to_u32(), halos: k.halos.len().to_u32(), texts: k.texts.len().to_u32() } }
 
 pub fn Inked.count(k: Inked) -> u64 { k.icons.len() }
 
@@ -53,12 +55,13 @@ pub fn Inked.note(mut k: Inked, y: f64) {
 
 pub fn Inked.append(mut k: Inked, more: Inked) {
     let by = k.ends_now()
+    k.rims.append_copy(more.rims)
     k.icons.append_copy(more.icons)
     k.plates.append_copy(more.plates)
     k.halos.append_copy(more.halos)
     k.texts.append_copy(more.texts)
     k.rows.append_copy(more.rows)
-    for e in more.ends { k.ends.push(Ends { icons: e.icons + by.icons, plates: e.plates + by.plates, halos: e.halos + by.halos, texts: e.texts + by.texts }) }
+    for e in more.ends { k.ends.push(Ends { rims: e.rims + by.rims, icons: e.icons + by.icons, plates: e.plates + by.plates, halos: e.halos + by.halos, texts: e.texts + by.texts }) }
 }
 
 priv fn slot_of(y: f32, slots: u64) -> u64 { std.num.min((std.f32.max(y + 128.0, 0.0) * 4.0).to_u64(), slots - 1) }
@@ -79,7 +82,7 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
         starts[s] += 1
     }
     let out = Inked.new()
-    if k.icons.len() == n && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() {
+    if k.icons.len() == n && k.rims.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() {
         // One stamp each: many hands can deal them out.
         out.icons = Vec.filled(n, k.icons[0])
         std.tasks.par_for_chunks_mut(mut out.icons.view_of_mut(), 16384, { i, mut part => for j in 0..part.len() { part[j] = k.icons[order[i * 16384 + j].to_u64()] } })
@@ -89,7 +92,8 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
     for i in order {
         let at = i.to_u64()
         let to = k.ends[at]
-        let from = if at > 0 { k.ends[at - 1] } else { Ends { icons: 0, plates: 0, halos: 0, texts: 0 } }
+        let from = if at > 0 { k.ends[at - 1] } else { Ends { rims: 0, icons: 0, plates: 0, halos: 0, texts: 0 } }
+        for j in from.rims..to.rims { out.rims.push(k.rims[j.to_u64()]) }
         for j in from.icons..to.icons { out.icons.push(k.icons[j.to_u64()]) }
         for j in from.plates..to.plates { out.plates.push(k.plates[j.to_u64()]) }
         for j in from.halos..to.halos { out.halos.push(k.halos[j.to_u64()]) }
@@ -254,14 +258,18 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
     let fits_icon = d.fit != "none"
     for r in all {
         for a in r.anchors {
-            // Text: the first option that fits.
+            // Text: the first option that fits, at first without anything under it.
             let laid: Option<Laid> = .None
             let chosen: u64 = 0
             let fits = false
-            for i in 0..r.options.len() {
+            let some = r.options.len()
+            let twice = some > 1 && !(d.text_over is .Never)
+            for turn in 0..if twice { some * 2 } else { some } {
+                let i = turn % some
+                let over: Overlap = if twice && turn < some { .Never } else { d.text_over }
                 match move lay_text(r, r.options[i], a, d) {
                     .Some(l) => {
-                        fits = l.boxes.all({ b => taken.is_free(b, d.text_over) }) && (if r.fence is .Some(f) { l.boxes.all { b => kept_in(f, b) } } else { true })
+                        fits = l.boxes.all({ b => taken.is_free(b, over) }) && (if r.fence is .Some(f) { l.boxes.all { b => kept_in(f, b) } } else { true })
                         laid = .Some(move l)
                         chosen = i
                     }
@@ -322,6 +330,8 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
         return
     }
     let pieces: Vec<Patch9> = if stretched { w.pieces(s, h.box) } else { [Patch9 { src: i.src, to: h.box }] }
+    // Around text that runs down it takes the same quarter turn.
+    let base = if stretched && s.down { h.base.after(bloodmap.gfx.place(0.0, 0.0, QUARTER, 1.0)) } else { h.base }
     let out: Vec<bloodmap.gfx.Cmd> = []
     // Texels that are as large as pixels are shown as they are.
     let sharp = flat && s.size == 1.0 && s.turn == 0.0 && std.f64.abs(h.grain - i.ratio) < 1.0e-6
@@ -334,9 +344,9 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
         for p in pieces {
             let sx = (p.to.x1 - p.to.x0) / p.src.w
             let sy = (p.to.y1 - p.to.y0) / p.src.h
-            let mat = shift(h.base, p.to.x0, p.to.y0).after(bloodmap.gfx.Mat3 { a: sx, e: sy, ..bloodmap.gfx.IDENTITY })
+            let mat = shift(base, p.to.x0, p.to.y0).after(bloodmap.gfx.Mat3 { a: sx, e: sy, ..bloodmap.gfx.IDENTITY })
             let .Some(b) = bounds_of(mat, p.src.w, p.src.h) else { continue }
-            out.push(.Image {
+            let coat: bloodmap.gfx.Cmd = .Image {
                 texture,
                 src: p.src,
                 inv: mat.inverse(),
@@ -345,8 +355,9 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
                 tiled: pieces.len() > 1,
                 sharp: sharp && !i.sdf,
                 ink: if i.sdf { bloodmap.gfx.packed(color) } else { 0 },
-                edge: bloodmap.gfx.Edge { scale: h.grain * std.f64.sqrt(sx * sy), grow, blur },
-            })
+                edge: bloodmap.gfx.Edge { scale: h.grain * std.f64.sqrt(sx * sy), grow, blur, hollow: c == 0 && s.ink.a * opacity < 1.0 },
+            }
+            if c == 0 && i.sdf && !woven { ink.rims.push(coat) } else { out.push(coat) }
         }
     }
     if woven { ink.texts.append_copy(out) } else { ink.plates.append_copy(out) }
@@ -360,7 +371,7 @@ priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Des
             let g = s.spots[m.spot.to_u64()]
             if g.picture > 0 { continue }
             let k = m.grain / g.scale / r.size
-            let c: bloodmap.gfx.Cmd = .Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color: halo, scale: m.grain, grow: r.halo * k, blur: r.blur * k }
+            let c: bloodmap.gfx.Cmd = .Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color: halo, scale: m.grain, grow: r.halo * k, blur: r.blur * k, hollow: r.ink.a < 1.0 }
             if woven { ink.texts.push(c) } else { ink.halos.push(c) }
         }
     }
@@ -369,7 +380,7 @@ priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Des
         let color = if g.tint > 0 { faded(r.tints[g.tint.to_u64() - 1], r.ink.a) } else { r.ink }
         color = faded(color, clear)
         if g.picture == 0 {
-            if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain, grow: 0.0, blur: 0.0 }) }
+            if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain, grow: 0.0, blur: 0.0, hollow: false }) }
             continue
         }
         let .Some(texture) = w.sprite else { continue }
@@ -409,6 +420,7 @@ priv fn stamp_of(mat0: bloodmap.gfx.Mat3, bounds: bloodmap.gfx.Bounds, icon: Ico
 
 /// Draws one layer's symbols.
 pub fn World.draw_labels(w: World, ink: Inked, mut list: bloodmap.gfx.List) {
+    list.cmds.append_copy(ink.rims)
     if w.sprite is .Some(texture) {
         let from = list.stamps.len()
         list.stamps.append_copy(ink.icons)

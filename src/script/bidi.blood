@@ -1,5 +1,5 @@
-/// Which way text runs: the parts of the Unicode bidirectional algorithm that text without
-/// invisible control characters needs.
+/// Which way text runs: the Unicode bidirectional algorithm, but for the old invisible characters
+/// that embed and override (isolates are followed).
 ///
 /// https://www.unicode.org/reports/tr9/; the names of the rules are those used there.
 namespace bloodmap.script
@@ -72,18 +72,85 @@ pub fn levels(cps: [u32]) -> Vec<u8> {
     out
 }
 
-priv fn paragraph(cps: [u32], mut out: Vec<u8>) {
-    let kinds = [class_of(c) for c in cps]
-    let n = kinds.len()
-    // P2, P3: the first letter decides.
-    let base: u8 = 0
-    for k in kinds {
-        if k == .L { break }
-        if k == .R || k == .Al {
-            base = 1
-            break
+/// Whether `c` is an invisible character that is only there to steer all this.
+pub fn is_steering(c: u32) -> bool { c == 0x61c || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) }
+
+/// Where the isolate that begins at `at` ends: at its closing character, or the end of it all.
+priv fn end_of_isolate(cps: [u32], at: u64) -> u64 {
+    let depth: u64 = 1
+    for i in at + 1..cps.len() {
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 { depth += 1 }
+        if cps[i] == 0x2069 {
+            depth -= 1
+            if depth == 0 { return i }
         }
     }
+    cps.len()
+}
+
+/// P2, P3: the first letter outside of isolates decides.
+priv fn base_of(cps: [u32]) -> u8 {
+    let i: u64 = 0
+    while i < cps.len() {
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 {
+            i = end_of_isolate(cps, i)
+            continue
+        }
+        let k = class_of(cps[i])
+        if k == .L { return 0 }
+        if k == .R || k == .Al { return 1 }
+        i += 1
+    }
+    0
+}
+
+priv fn paragraph(cps: [u32], mut out: Vec<u8>) {
+    if !cps.any({ c => c >= 0x2066 && c <= 0x2068 }) {
+        flat(cps, base_of(cps), mut out)
+        return
+    }
+    isolated(cps, base_of(cps), mut out)
+}
+
+/// A paragraph with isolates: to what is around them they are like one unknown character.
+priv fn isolated(cps: [u32], base: u8, mut out: Vec<u8>) {
+    let kept: Vec<u32> = []
+    let holes: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < cps.len() {
+        kept.push(cps[i])
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 {
+            let end = end_of_isolate(cps, i)
+            holes.push((i + 1, end))
+            i = end
+        } else { i += 1 }
+    }
+    let around: Vec<u8> = []
+    flat(kept.view_of(), base, mut around)
+    let next: u64 = 0
+    i = 0
+    for level in around {
+        out.push(level)
+        if cps[i] < 0x2066 || cps[i] > 0x2068 {
+            i += 1
+            continue
+        }
+        let (from, to) = holes[next]
+        next += 1
+        let own: u8 = if cps[i] == 0x2066 { 0 } else if cps[i] == 0x2067 { 1 } else { base_of(cps[from..to]) }
+        let inside: Vec<u8> = []
+        isolated(cps[from..to], own, mut inside)
+        // The next level up that runs the same way.
+        let up = if (level + 1) % 2 == own { level + 1 } else { level + 2 }
+        for l in inside { out.push(l + up - own) }
+        i = to
+    }
+}
+
+/// The levels of text without isolates in a paragraph that runs as `base` says.
+priv fn flat(cps: [u32], base: u8, mut out: Vec<u8>) {
+    let kinds = [class_of(c) for c in cps]
+    let n = kinds.len()
     let around: Class = if base == 1 { .R } else { .L }
     // W1 to W3: marks are like what they are on, digits after Arabic letters are Arabic ones.
     let last = around
@@ -232,6 +299,7 @@ priv fn seen(text: str) -> str {
     let deep = levels(cps)
     let out = ""
     for i in seen_order(deep) {
+        if is_steering(cps[i]) { continue }
         let c = if deep[i] % 2 == 1 { mirrored(cps[i]) } else { cps[i] }
         push(mut out, if c >= 0x5d0 && c < 0x5ea { c - 0x5d0 + 'A' } else { c })
     }
@@ -246,4 +314,7 @@ test "text that runs both ways" {
     assert seen("ABC (def) GHI") == "IHG (def) CBA"
     assert seen("AB 12.5% CD") == "DC 12.5% BA"
     assert seen("abc") == "abc" && !runs_left([97, 98])
+    // An isolate has no say in what is around it.
+    assert seen("(\u{2068}ABC\u{2069}) d ABC") == "(CBA) d CBA"
+    assert seen("AB \u{2066}c DE\u{2069} F") == "F c ED BA"
 }

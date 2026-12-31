@@ -19,7 +19,7 @@ pub struct Bounds { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
 /// How the outline of a distance field is drawn: `scale` device pixels to a texel, `grow` device
 /// pixels fatter, the last `blur` of them fading.
 @derive(Copy)
-pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64 }
+pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64, pub hollow: bool = false }
 
 pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
 
@@ -97,7 +97,7 @@ pub enum Cmd {
     /// Paints `stamps[from..to]` in order, all out of one texture.
     Stamps { from: u64, to: u64, texture: u64 }
     /// Draws a signed-distance glyph, `grow` device pixels fatter than its outline.
-    Glyph { glyph: u64, inv: Mat3, bounds: Bounds, color: bloodmap.color.Rgba, scale: f64, grow: f64, blur: f64 }
+    Glyph { glyph: u64, inv: Mat3, bounds: Bounds, color: bloodmap.color.Rgba, scale: f64, grow: f64, blur: f64, hollow: bool }
     /// Blends each row of the picture with its own colour: `tints[from + y]` for row `y`. In a
     /// picture turned by an angle rows run across it: the one of pixel `(x, y)` is
     /// `turn.0 x + turn.1 y + turn.2`. A `bare` one leaves the ground of `Land` alone.

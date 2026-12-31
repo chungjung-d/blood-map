@@ -22,7 +22,72 @@ pub struct Item {
     pub align: f64 = 1.0
     /// Odd when it is part of text that runs to the left.
     pub level: u8 = 0
+    /// What stands for it in text that runs down, where that is something else.
+    pub below: Option<(u32, Glyph)> = .None
 }
+
+/// How much lower than the em box pictures sit, so that they line up with the letters in it.
+const HANG: f64 = 3.0
+
+/// The form of the punctuation mark `c` for text that runs down, or `c` itself.
+pub fn turned_down(c: u32) -> u32 {
+    match c {
+        '!' | 0xff01 => 0xfe15
+        '(' | 0xff08 | 0xff5f => 0xfe35
+        ')' | 0xff09 | 0xff60 => 0xfe36
+        ',' | 0xff0c => 0xfe10
+        '-' | 0x2013 | 0xff0d => 0xfe32
+        '.' | 0x2027 | 0xff0e => 0x30fb
+        ':' | 0xff1a => 0xfe13
+        ';' | 0xff1b => 0xfe14
+        '<' | 0x3008 | 0xff1c => 0xfe3f
+        '>' | 0x3009 | 0xff1e => 0xfe40
+        '?' | 0xff1f => 0xfe16
+        '[' | 0xff3b => 0xfe47
+        ']' | 0xff3d => 0xfe48
+        '_' | 0xff3f => 0xfe33
+        '{' | 0xff5b => 0xfe37
+        '}' | 0xff5d => 0xfe38
+        '|' | 0xff5c => 0x2015
+        0x2014 => 0xfe31
+        0x2018 | 0x300e => 0xfe43
+        0x2019 | 0x300f => 0xfe44
+        0x201c | 0x300c | 0xff62 => 0xfe41
+        0x201d | 0x300d | 0xff63 => 0xfe42
+        0x2026 => 0xfe19
+        0x3001 => 0xfe11
+        0x3002 | 0xff61 => 0xfe12
+        0x300a => 0xfe3d
+        0x300b => 0xfe3e
+        0x3010 => 0xfe3b
+        0x3011 => 0xfe3c
+        0x3014 => 0xfe39
+        0x3015 => 0xfe3a
+        0x3016 => 0xfe17
+        0x3017 => 0xfe18
+        0x20a9 => 0xffe6
+        '#' | 0x24 | '%' | '&' | '*' | '+' | '/' | '=' | '@' | '\\' | '^' | '`' | '~' => c + 0xfee0
+        _ => c
+    }
+}
+
+/// `text` with its punctuation for running down, except next to letters that lie on their side.
+pub fn facing_down(text: Vec<Item>) -> Vec<Item> {
+    let out = text.clone()
+    for i in 0..text.len() {
+        let .Some((cp, glyph)) = text[i].below else { continue }
+        let before = i == 0 || !lies_down(text[i - 1])
+        let after = i + 1 == text.len() || !lies_down(text[i + 1])
+        if before && after {
+            out[i].cp = cp
+            out[i].glyph = .Some(glyph)
+        }
+    }
+    out
+}
+
+/// Whether a character stays on its side in text that runs down and has no other form for it.
+priv fn lies_down(i: Item) -> bool { i.below.is_none() && i.picture == 0 && !is_blank(i.cp) && i.cp < 0x2000 && !stands_upright(i.cp) }
 
 /// One glyph or picture with its place: `(x, y)` is where the top left of its bitmap goes, relative
 /// to the anchor, and `w` by `h` is the size of the bitmap, `scale` units to a texel.
@@ -225,7 +290,7 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
                 any = true
                 let mid = x + (if s.down { c.h } else { c.w }) / 2.0
                 // Upright in text that runs down, it is as wide there as it is high here.
-                let y = if s.down { top + (EM * most - c.w) * c.align + c.w / 2.0 - c.h / 2.0 } else { top + (EM * most - c.h) * c.align }
+                let y = top + HANG + if s.down { (EM * most - c.w) * c.align + c.w / 2.0 - c.h / 2.0 } else { (EM * most - c.h) * c.align }
                 spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row: if s.down { y + c.h / 2.0 } else { row }, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
             } else if c.glyph is .Some(g) {
                 any = true

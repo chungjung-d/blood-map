@@ -232,8 +232,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             let spot = spot_of(src)
             let rim = if tiled { 0.0 } else { 0.5 }
             let steps = (8.0 / 255.0 * edge.scale).to_f32()
-            let grow = (edge.grow + 0.5).to_f32()
-            let soft = (1.0 / (1.0 + edge.blur)).to_f32()
+            let shade = Rim.new(edge.grow, edge.blur, edge.hollow)
             for y in y0..y1 {
                 for x in x0..x1 {
                     let fx = x.to_f64() + 0.5
@@ -246,7 +245,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
                     let texel = sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled)
                     if ink != 0 {
-                        let c = std.f32.clamp((((texel >> 24).to_f32() - 191.25) * steps + grow) * soft, 0.0, 1.0)
+                        let c = shade.at(((texel >> 24).to_f32() - 191.25) * steps)
                         if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }
                         continue
                     }
@@ -256,13 +255,12 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         }
         .Dots { .. } => dots(mut px, w, b.h, top.to_f32(), list, runs)
         .Stamps { texture, .. } => stamps(mut px, w, b.h, top.to_f32(), list, assets.textures[texture], runs)
-        .Glyph { glyph, inv, bounds, color, scale, grow, blur } => {
+        .Glyph { glyph, inv, bounds, color, scale, grow, blur, hollow } => {
             let (x0, y0, x1, y1) = rows(b, bounds)
             let src = pack(color)
             let alpha = color.a.to_f32()
             let steps = (8.0 / 255.0 * scale).to_f32()
-            let edge = (grow + 0.5).to_f32()
-            let soft = (1.0 / (1.0 + blur)).to_f32()
+            let shade = Rim.new(grow, blur, hollow)
             if inv.g != 0.0 || inv.h != 0.0 {
                 // Text that lies on the ground.
                 for y in y0..y1 {
@@ -273,7 +271,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                         let (u, v) = inv.apply(fx, fy)
                         let d = distance(assets.glyphs[glyph], u, v)
                         if d <= 0.0 { continue }
-                        let a = weight(std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0) * alpha)
+                        let a = weight(shade.at((d - 191.25) * steps) * alpha)
                         if a > 0 { px[y * w + x] = over(px[y * w + x], src, std.num.min(a, 256)) }
                     }
                 }
@@ -285,7 +283,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let step = (x - x0).to_f64()
                     let d = distance(assets.glyphs[glyph], u0 + inv.a * step, v0 + inv.d * step)
                     if d <= 0.0 { continue }
-                    let c = std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0)
+                    let c = shade.at((d - 191.25) * steps)
                     let a = weight(c * alpha)
                     if a == 0 { continue }
                     let at = y * w + x
@@ -608,6 +606,23 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
         }
     }
     out
+}
+
+/// How a shape known by the distance to its edge is filled: grown by some pixels, blurred, and
+/// empty where the shape itself will be seen through.
+@derive(Copy)
+priv struct Rim { grow: f32, half: f32, hollow: bool }
+
+priv fn Rim.new(grow: f64, blur: f64, hollow: bool) -> Rim { Rim { grow: grow.to_f32(), half: if blur > 0.0 { (blur * 1.19 + 0.8).to_f32() } else { 0.0 }, hollow } }
+
+/// How much of a pixel `d` pixels inside the edge is covered.
+priv fn Rim.at(r: Rim, d: f32) -> f32 {
+    let c = if r.half > 0.0 {
+        let t = std.f32.clamp((d + r.grow + r.half) / (2.0 * r.half), 0.0, 1.0)
+        t * t * (3.0 - 2.0 * t)
+    } else { std.f32.clamp(d + r.grow + 0.5, 0.0, 1.0) }
+    // The hole starts a little inside, so that nothing shines through at the edge.
+    if r.hollow { std.f32.min(c, 1.0 - std.f32.clamp(d - 0.35, 0.0, 1.0)) } else { c }
 }
 
 /// A band with more shapes than this, and more than its share, is split again, into strips of `STRIP` rows. Near the horizon

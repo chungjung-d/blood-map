@@ -328,7 +328,7 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
         if whole.len() < 2 { continue }
         for (cell, box) in boxes {
             // What is in the middle of a line may be so of all of it that the tile has.
-            let runs: Vec<Vec<bloodmap.tile.Pt>> = if row.middle && cells <= 1.0 { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) / 64.0) } else { box }) }
+            let runs: Vec<Vec<bloodmap.tile.Pt>> = if row.middle && cells <= 1.0 { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
             for line in runs {
                 for (p, s) in stations(line.view_of(), row, box) {
                     if !owns(box, p) { continue }

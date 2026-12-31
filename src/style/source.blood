@@ -50,6 +50,8 @@ pub struct Source {
     pub bounds: Option<(f64, f64, f64, f64)>
     /// Tiles the server does not have are cut out of coarser ones.
     pub sparse: bool
+    /// How far around a tile GeoJSON data counts as part of it, in widths of the tile.
+    pub margin: f64
     /// Not to be kept on disk.
     pub volatile: bool
     /// Tiles are in MapLibre's own format.
@@ -85,6 +87,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         attribution: "",
         bounds: .None,
         sparse: false,
+        margin: 0.25,
         volatile: false,
         mlt: false,
         promote: "",
@@ -146,6 +149,7 @@ priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupporte
     s.url = text_of(j, "data")
     if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = .Some(d.to_owned()) } }
     s.generate_id = flag_of(j, "generateId")
+    s.margin = std.f64.clamp(number_of(j, "buffer", 128.0), 0.0, 512.0) / 512.0
     s.height_mode = match text_of(j, "heightMode") {
         "ground" => .Ground
         "absolute" => .Absolute
