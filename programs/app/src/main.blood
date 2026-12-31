@@ -256,7 +256,7 @@ priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
     let .Some(source) = move made else { return }
     e.world.style.sources.push(move source)
     let _ = try e.add_layer(l, "")
-    e.world.tiles.insert(bloodmap.scene.tile_key("markers", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }), bloodmap.bench.towns(n))
+    e.world.tiles.insert(bloodmap.scene.tile_key("markers", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }), bloodmap.sample.towns(n))
 }
 
 priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"

@@ -1,5 +1,5 @@
 /// `bloodmap`: renders MapLibre styles to pictures and serves an interactive map.
-namespace bloodmap
+namespace bloodmap.render
 
 /// Draw maps from MapLibre styles.
 @derive(cli.Command)

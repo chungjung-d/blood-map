@@ -59,8 +59,8 @@ priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx
         let s: Option<bloodmap.style.Source> = if j is .Some(v) { try bloodmap.style.Source.from_json("data", v) } else { .None }
         if s is .Some(x) { x.clustering.clone() } else { .None }
     }
-    let data = if c.buildings { city(std.f64.sqrt(n.to_f64()).to_u64()) } else { gathered(n, how) }
-    let world = world(move data, c.source, c.layers)?
+    let data = if c.buildings { bloodmap.sample.city(std.f64.sqrt(n.to_f64()).to_u64()) } else { bloodmap.sample.gathered(n, how) }
+    let world = bloodmap.sample.world(move data, c.source, c.layers)?
     let setup = t.elapsed_ms()
     let compose: Vec<f64> = []
     let draw: Vec<f64> = []
@@ -70,8 +70,8 @@ priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx
     for i in 0..FRAMES + 2 {
         // Turning a little keeps any one frame from being special.
         let cam = bloodmap.scene.Camera {
-            lng: LNG,
-            lat: LAT,
+            lng: bloodmap.sample.LNG,
+            lat: bloodmap.sample.LAT,
             zoom: c.zoom,
             bearing: i.to_f64() * 2.0,
             pitch: c.pitch,

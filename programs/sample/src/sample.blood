@@ -1,5 +1,5 @@
 /// Made-up maps for measuring: the same every run, and nothing to download.
-namespace bloodmap.bench
+namespace bloodmap.sample
 
 /// A small repeatable random generator (xorshift64*).
 pub struct Dice { state: u64 }

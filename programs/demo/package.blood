@@ -1,0 +1,9 @@
+Package {
+    name: "bloodmap.demo"
+    version: "0.1.0"
+    entry: "bloodmap.demo.main"
+    deps: [
+        Dep { name: "bloodmap", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
+        Dep { name: "image", source: .Blood },
+    ]
+}
