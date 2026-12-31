@@ -19,7 +19,7 @@ const LIMITS: proto.Options = proto.Options {
 }
 
 priv fn read_value(r0: proto.Reader, data: [u8]) -> bloodmap.Value fails { proto.Error } {
-    let r = r0.clone()
+    let r = r0
     let out: bloodmap.Value = .Null
     while r.next(data)? is .Some(f) {
         match f.number() {
@@ -75,7 +75,7 @@ priv fn read_geometry(mut l: Layer, cmds: Vec<u32>, kind: Kind) -> Box2 fails { 
 }
 
 priv fn read_feature(mut l: Layer, r0: proto.Reader, data: [u8], mut cmds: Vec<u32>) fails { proto.Error, DecodeError } {
-    let r = r0.clone()
+    let r = r0
     let id = 0.0
     let has_id = false
     let kind: Option<Kind> = .None
@@ -114,7 +114,7 @@ priv fn read_feature(mut l: Layer, r0: proto.Reader, data: [u8], mut cmds: Vec<u
 }
 
 priv fn read_layer(r0: proto.Reader, data: [u8], mut cmds: Vec<u32>) -> Layer fails { proto.Error, DecodeError } {
-    let r = r0.clone()
+    let r = r0
     let l = Layer.new("", 4096.0)
     while r.next(data)? is .Some(f) {
         match f.number() {

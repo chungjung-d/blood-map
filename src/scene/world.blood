@@ -186,7 +186,7 @@ pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Err
 pub const BORDER: f64 = 3.0
 
 priv fn read_glyph(mut assets: bloodmap.gfx.Assets, r0: proto.Reader, data: [u8]) -> (u32, Glyph) fails { proto.Error } {
-    let r = r0.clone()
+    let r = r0
     let id: u32 = 0
     let w: u32 = 0
     let h: u32 = 0

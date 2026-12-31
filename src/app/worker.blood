@@ -68,6 +68,12 @@ test "resolution follows the time a picture takes" {
     assert pace(0.5, 4.0) == 0.75
 }
 
+/// What is around the map: paper, or the dark of space around a globe.
+pub fn space(round: f64) -> (u8, u8, u8) {
+    let t = std.f64.clamp(round, 0.0, 1.0)
+    ((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8())
+}
+
 /// The two things worked out from a camera before drawing.
 priv enum Half { List(bloodmap.gfx.List), Needs(Vec<bloodmap.host.Need>) }
 
@@ -150,7 +156,7 @@ pub fn draw_loop(
             }
         }
         let f = bloodmap.gfx.Renderer.draw(list, e.world.assets)
-        let rgba = f.bytes()
+        let rgba = f.over(space(e.world.roundness(view)))
         let ms = t.elapsed_ns().to_f64() / 1.0e6
         if moving { share = pace(share, ms) }
         rough = part < 1.0

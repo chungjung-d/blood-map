@@ -453,7 +453,26 @@ pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [] }
 /// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
 pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }
 
-/// The picture as bytes: red, green, blue, alpha.
+/// The same over a colour that shows wherever nothing covers it, for places that cannot take a
+/// picture one can see through.
+pub fn Frame.over(f: Frame, back: (u8, u8, u8)) -> Vec<u8> needs { std.tasks.Tasks } {
+    let chunk: u64 = 65_536
+    let (r, g, b): (u32, u32, u32) = (back.0.to_u32(), back.1.to_u32(), back.2.to_u32())
+    let out: Vec<u8> = Vec.filled(f.px.len() * 4, 255)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part =>
+        for k in 0..part.len() / 4 {
+            let p = f.px[i * chunk + k]
+            // Colours are multiplied by their alpha already.
+            let gap = 255 - (p >> 24)
+            part[k * 4] = std.num.min((p & 255) + (r * gap + 127) / 255, 255).to_u8()
+            part[k * 4 + 1] = std.num.min(((p >> 8) & 255) + (g * gap + 127) / 255, 255).to_u8()
+            part[k * 4 + 2] = std.num.min(((p >> 16) & 255) + (b * gap + 127) / 255, 255).to_u8()
+        }
+    })
+    out
+}
+
+/// The picture as bytes: red, green, blue, alpha. Colours are multiplied by it.
 pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
     let chunk: u64 = 65_536
     let out: Vec<u8> = Vec.filled(f.px.len() * 4, 0)
