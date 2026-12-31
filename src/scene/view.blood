@@ -167,7 +167,9 @@ pub fn World.sifts(w: World) -> Vec<Sift> {
 /// Whether a layer of `kind` can draw a feature of `shape`.
 priv fn draws(kind: bloodmap.style.LayerKind, shape: bloodmap.tile.Kind) -> bool {
     match kind {
-        .Fill | .Extrusion => shape is .Polygon
+        .Extrusion => shape is .Polygon
+        // A line that is filled is taken for the outline of something.
+        .Fill => !(shape is .Point)
         .Line => !(shape is .Point)
         _ => true
     }

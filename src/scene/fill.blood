@@ -23,6 +23,11 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
     // What is seen through is painted feature by feature, so that those on top of others show.
     let past = src.extent * BEYOND
     let wide = bloodmap.gfx.Pen.new(mat, fit.clip.grow(past), fit.view.grow(past), fit.unit * shot.cam.scale)
+    // Neighbours meet without a seam, and smooth edges are outside of the shape.
+    if props.flag("fill-antialias", true, 0, w.nowhere) && !props.has("fill-outline-color") {
+        pen.swell = 0.5
+        wide.swell = 0.5
+    }
     let fence: Option<u32> = .None
     let bend = props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere)
     let crisp = !props.flag("fill-antialias", true, 0, w.nowhere)

@@ -185,7 +185,8 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
         icon
         texture: w.sprite ?? 0
         dense: dense * fit.to_world.a
-        dense_up: dense * fit.to_world.a * units
+        // Up a wall, a metre counts as much as the reference makes it.
+        dense_up: if icon is .Some(i) { std.f64.exp2(std.f64.floor(cam.zoom)) / 65536.0 * i.ratio } else { 0.0 }
         ink: s.color
         lamp
         air: shot.air

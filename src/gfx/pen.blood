@@ -24,6 +24,8 @@ pub struct Pen {
     pub scale: f64
     /// The same in the middle of the view, whatever `scale` is set to.
     pub device: f64
+    /// Device pixels that outlines grow by all around.
+    pub swell: f64
     priv safe: bool
     priv a: Vec<bloodmap.tile.Pt>
     priv b: Vec<bloodmap.tile.Pt>
@@ -42,7 +44,7 @@ pub fn Pen.new(mat: Mat3, clip: bloodmap.tile.Box2, view: bloodmap.tile.Box2, sc
         std.f64.min(mat.w(clip.x0, clip.y0), mat.w(clip.x1, clip.y0)),
         std.f64.min(mat.w(clip.x0, clip.y1), mat.w(clip.x1, clip.y1)),
     )
-    Pen { mat, clip, view, scale, device: scale, safe: lowest > NEAR, a: [], b: [], left: [], right: [], head: [] }
+    Pen { mat, clip, view, scale, device: scale, swell: 0.0, safe: lowest > NEAR, a: [], b: [], left: [], right: [], head: [] }
 }
 
 /// Signed distance to clip plane `side`, positive inside.
@@ -94,7 +96,7 @@ pub fn Pen.ring(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
             let (x, y) = p.mat.apply(q.x, q.y)
             out.point(x, y)
         }
-        out.close()
+        p.done(mut out)
         return
     }
     p.a.clear()
@@ -106,7 +108,13 @@ pub fn Pen.ring(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
         let (x, y) = p.mat.apply(q.x, q.y)
         out.point(x, y)
     }
-    out.close()
+    if p.swell <= 0.0 {
+        out.close()
+        return
+    }
+    // What was cut off goes on next door, so it does not grow there.
+    let still = [p.is_cut(p.a[i], p.a[(i + 1) % p.a.len()]) for i in 0..p.a.len()]
+    out.close_wide(p.swell, still.view_of())
 }
 
 /// Outline points closer than this many device pixels to the last one add cost and no shape.
@@ -132,7 +140,20 @@ pub fn Pen.shape(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
         last = (x, y)
         have = true
     }
-    out.close()
+    p.done(mut out)
+}
+
+/// Closes an outline.
+priv fn Pen.done(p: Pen, mut out: List) { if p.swell > 0.0 { out.close_wide(p.swell, []) } else { out.close() } }
+
+/// Whether the way from `a` to `b` is along the edge that everything is cut off at.
+priv fn Pen.is_cut(p: Pen, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> bool {
+    let near = (p.clip.x1 - p.clip.x0) * 1.0e-7
+    for (u, v, low, high) in [(a.x, b.x, p.clip.x0, p.clip.x1), (a.y, b.y, p.clip.y0, p.clip.y1)] {
+        if std.f64.abs(u - low) <= near && std.f64.abs(v - low) <= near { return true }
+        if std.f64.abs(u - high) <= near && std.f64.abs(v - high) <= near { return true }
+    }
+    false
 }
 
 priv fn pt(x: f64, y: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x, y } }

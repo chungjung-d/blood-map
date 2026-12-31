@@ -19,8 +19,9 @@ priv fn over(dst: u32, src: u32, a: u32) -> u32 {
 
 priv fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
 
-/// One band's working state: rows `top..top + h` of a picture `w` wide.
-pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain> }
+/// One band's working state: rows `top..top + h` of a picture `w` wide. When it is `layered` there
+/// are several solid groups, and `past` says how near those painted so far come.
+pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain>, layered: bool, past: Vec<f32> }
 
 /// Where the faces of a solid group collect: allocated once, and cleared only where touched.
 pub struct Solid { px: Vec<u32>, depth: Vec<Front>, top: u64, bottom: u64, veiled: bool }
@@ -320,16 +321,22 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                 return
             }
             let hidden = !b.floor.is_empty()
+            if b.layered && b.past.is_empty() { b.past = Vec.filled(px.len(), 0.0) }
             for i in b.solid.top * w..std.num.max(b.solid.bottom, b.solid.top) * w {
                 let ink = b.solid.px[i]
                 if ink == 0 { continue }
                 b.solid.px[i] = 0
-                if !hidden && !b.solid.veiled {
+                if !hidden && !b.solid.veiled && !b.layered {
                     px[i] = layer(px[i], ink, a)
                     continue
                 }
                 let front = b.solid.depth[i]
                 if hidden { if front.z + front.give < b.floor[i].z * 0.998 { continue } }
+                if b.layered {
+                    // What stands in something of another layer shows where it comes out of it.
+                    if front.z + front.give < b.past[i] * 0.9995 { continue }
+                    if front.cover >= 0.5 { b.past[i] = std.f32.max(b.past[i], front.z) }
+                }
                 px[i] = layer(px[i], ink, weight(group.opacity.to_f32() * front.veil))
             }
         }
@@ -648,11 +655,11 @@ priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32,
 
 /// Paints rows `top..` of a picture `w` wide, `rows` being the pixels, with what `bins` hold for
 /// band `i`. `sift` when they also hold shapes of other rows.
-priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool) {
+priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) {
     let h = rows.len() / w
     let y0 = top.to_f32()
     let y1 = (top + h).to_f32()
-    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [] }
+    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [], layered, past: [] }
     // A command that was cut up is put back together before it runs.
     let split: Vec<u32> = []
     let last: u32 = 0
@@ -694,12 +701,15 @@ priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodma
     for l in loads { all += l }
     // Splitting costs something for every shape, so only bands that others would wait for are split.
     // Icons are different: in thin strips more of them are seen to hide each other.
+    let solids: u64 = 0
+    for c in list.cmds { if c is .Begin { solid, .. } { if solid { solids += 1 } } }
+    let layered = solids > 1
     let crowd = if list.stamps.len() > CROWD { CROWD } else { std.num.max(CROWD, all / 24) }
     std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * BAND, { i, mut part =>
         if loads[i] <= crowd {
-            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false)
+            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false, layered)
         } else {
-            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true) })
+            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true, layered) })
         }
     })
     bloodmap.gfx.Frame { width: w, height: list.height, px }

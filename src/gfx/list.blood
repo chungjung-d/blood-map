@@ -151,6 +151,67 @@ pub fn List.new(width: u64, height: u64) -> List {
 
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
 
+/// The same, but `by` pixels larger all around: outlines that share an edge then leave no gap where
+/// both cover half a pixel. Their inside is on the right going along them, with y down. Sides that
+/// are `still`, by the number of the point they begin at, stay where they are; none are when it is
+/// empty.
+pub fn List.close_wide(mut l: List, by: f64, still: [bool]) {
+    let from = l.open
+    let n = l.pts.len() - from
+    if n >= 3 {
+        let grow = by.to_f32()
+        let first = l.pts[from]
+        let end = n
+        while end > 1 && l.pts[from + end - 1].x == first.x && l.pts[from + end - 1].y == first.y { end -= 1 }
+        let on: u64 = 1
+        while on < end && l.pts[from + on].x == first.x && l.pts[from + on].y == first.y { on += 1 }
+        // The sides into and out of the first point.
+        let (ax, ay) = heading(l.pts[from + end - 1], first)
+        let am = if still.is_empty() || !still[end - 1] { grow } else { 0.0 }
+        let here = first
+        let i: u64 = 0
+        let home = first
+        while i < end {
+            // Points on top of each other move together.
+            let k = i + 1
+            while k < end && l.pts[from + k].x == here.x && l.pts[from + k].y == here.y { k += 1 }
+            let next = if k < end { l.pts[from + k] } else { first }
+            let (bx, by_) = heading(here, next)
+            let bm = if still.is_empty() || !still[k - 1] { grow } else { 0.0 }
+            let c = ax * bx + ay * by_
+            let free = 1.0 - c * c
+            // Where the two sides meet once both have moved, but sharp corners do not run away.
+            let (x, y) = if free < 0.1 || c < -0.6 {
+                let m = (am + bm) / 2.0
+                let len = std.f32.max(std.f32.sqrt(2.0 + 2.0 * c), 0.7)
+                ((ay + by_) * m / len, (-ax - bx) * m / len)
+            } else {
+                let u = (am - bm * c) / free
+                let v = (bm - am * c) / free
+                (ay * u + by_ * v, -ax * u - bx * v)
+            }
+            let to = V2 { x: here.x + x, y: here.y + y }
+            for j in i..k { l.pts[from + j] = to }
+            if i == 0 { home = to }
+            ax = bx
+            ay = by_
+            am = bm
+            here = next
+            i = k
+        }
+        for j in end..n { l.pts[from + j] = home }
+    }
+    l.close()
+}
+
+/// The unit vector from `a` to `b`.
+priv fn heading(a: V2, b: V2) -> (f32, f32) {
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let len = std.f32.sqrt(x * x + y * y)
+    if len <= 0.0 { (0.0, 0.0) } else { (x / len, y / len) }
+}
+
 /// Closes the outline made of the points added since the last one, dropping degenerate ones.
 pub fn List.close(mut l: List) {
     let from = l.open
@@ -411,4 +472,17 @@ pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
 /// Turns display lists into pixels. Swap the layer to swap the renderer.
 pub shareable service Renderer {
     fn draw(list: List, assets: Assets) -> Frame
+}
+
+test "outlines grow all around" {
+    let l = List.new(100, 100)
+    for (x, y) in [(10.0f64, 10.0f64), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0), (10.0, 10.0)] { l.point(x, y) }
+    l.close_wide(0.5, [])
+    let c = l.contours[0]
+    let corners = [(l.pts[i].x, l.pts[i].y) for i in 0..5u64]
+    assert corners == [(9.5, 9.5), (20.5, 9.5), (20.5, 20.5), (9.5, 20.5), (9.5, 9.5)] && c.y0 == 9.5 && c.y1 == 20.5
+    // But not where they are cut off.
+    for (x, y) in [(10.0f64, 10.0f64), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)] { l.point(x, y) }
+    l.close_wide(0.5, [false, true, false, false])
+    assert [(l.pts[i].x, l.pts[i].y) for i in 5..9u64] == [(9.5, 9.5), (20.0, 9.5), (20.0, 20.5), (9.5, 20.5)]
 }
