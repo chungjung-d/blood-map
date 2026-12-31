@@ -16,7 +16,8 @@ pub enum Overlap {
 @derive(Copy)
 pub struct Held { pub box: bloodmap.gfx.Bounds, pub strict: bool }
 
-pub struct Taken { priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub boxes: Vec<Held> }
+/// When it is `watched`, `notes` says which feature is where.
+pub struct Taken { priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub boxes: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [] }
 
 pub fn Taken.new(width: f64, height: f64) -> Taken {
     let cols = std.f64.ceil(width / CELL).to_u64() + 1

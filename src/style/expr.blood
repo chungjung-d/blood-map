@@ -10,7 +10,7 @@ pub enum Op {
     Add, Sub, Mul, Div, Mod, Pow, Min, Max, Abs, Ceil, Floor, Round, Sqrt
     Ln, Log10, Log2, Sin, Cos, Tan, Asin, Acos, Atan
     Upcase, Downcase, Rgb, Rgba, NumberFormat, List, First
-    AsObject, Split, Join, ToRgba, GetIn, HasIn, Image, Format, IsSupported, Locale, Collator
+    AsObject, Split, Join, ToRgba, GetIn, HasIn, Image, Format, IsSupported, Locale, Collator, StateOf
 }
 
 @derive(Copy)
@@ -98,6 +98,17 @@ pub fn color_of(v: bloodmap.Value) -> Option<bloodmap.color.Rgba> {
     }
 }
 
+/// The same, or three or four numbers: red, green and blue up to 255, and opacity up to 1.
+priv fn made_color(v: bloodmap.Value) -> Option<bloodmap.color.Rgba> {
+    let .List(xs) = v else { return color_of(v) }
+    let n: Vec<f64> = []
+    for x in xs { if x is .Num(k) { n.push(k) } }
+    if n.len() != xs.len() || n.len() < 3 || n.len() > 4 { return .None }
+    let a = if n.len() > 3 { n[3] } else { 1.0 }
+    for i in 0..3 { if n[i] < 0.0 || n[i] > 255.0 { return .None } }
+    if a < 0.0 || a > 1.0 { .None } else { .Some(bloodmap.color.Rgba { r: n[0] / 255.0, g: n[1] / 255.0, b: n[2] / 255.0, a }) }
+}
+
 /// Interpolates numbers, colours and equal-length lists of them. Two different names become the
 /// list `[from, to, t]`, which is how a map moves between projections.
 priv fn blend(a: bloodmap.Value, b: bloodmap.Value, t: f64, space: bloodmap.color.Space) -> bloodmap.Value fails { TypeError } {
@@ -173,6 +184,8 @@ pub fn Expr.eval(e: Expr, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fa
         }
         .Id => {
             if at.feature >= src.features.len() { return .Null }
+            // A source can say that one of the properties is the id.
+            if !src.promote.is_empty() { return src.prop(at.feature, src.promote) }
             let f = src.features[at.feature]
             if f.has_id { .Num(f.id) } else { .Null }
         }
@@ -228,12 +241,10 @@ priv fn all_of(f: u64, src: bloodmap.tile.Layer) -> bloodmap.Value {
     .Object { keys: move keys, values: move values }
 }
 
-/// `s` as collator `by` sees it: without what it does not tell apart.
-priv fn folded(s: str, by: bloodmap.Value) -> str {
-    let out = if by.field("case-sensitive") is .Bool(true) { s.clone() } else { std.text.lower(s) }
-    if by.field("diacritic-sensitive") is .Bool(true) { return out }
+/// `s` without the marks on its letters.
+priv fn bare_of(s: str) -> str {
     let bare = ""
-    for c in out.chars() { push_bare(mut bare, c) }
+    for c in s.chars() { push_bare(mut bare, c) }
     bare
 }
 
@@ -253,6 +264,27 @@ priv fn push_bare(mut out: str, c: std.text.Char) {
     }
 }
 
+/// How `a` and `b` are ordered in a dictionary: letters decide first, then the marks on them, then
+/// their case with small letters in front. `cased` and `marked` tell whether the last two matter.
+priv fn ordered(a: str, b: str, cased: bool, marked: bool) -> Ordering {
+    let low = std.text.lower(a)
+    let high = std.text.lower(b)
+    let first = bare_of(low).cmp(bare_of(high))
+    if !(first is .Equal) { return first }
+    if marked {
+        let second = low.cmp(high)
+        if !(second is .Equal) { return second }
+    }
+    if !cased { return .Equal }
+    let x = scalars(if marked { a.clone() } else { bare_of(a) })
+    let y = scalars(if marked { b.clone() } else { bare_of(b) })
+    for i in 0..std.num.min(x.len(), y.len()) {
+        // Capitals come before small letters in Unicode.
+        if x[i] != y[i] { return if x[i] > y[i] { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
 /// A comparison that ignores what the collator `by` ignores.
 priv fn collated(op: Op, a: bloodmap.Value, b: bloodmap.Value, by: bloodmap.Value) -> bool fails { TypeError } {
     if !(a is .Str(_)) || !(b is .Str(_)) {
@@ -262,22 +294,23 @@ priv fn collated(op: Op, a: bloodmap.Value, b: bloodmap.Value, by: bloodmap.Valu
             _ => compare(op, a, b)?
         }
     }
-    let x: bloodmap.Value = .Str(folded(a.text(), by))
-    let y: bloodmap.Value = .Str(folded(b.text(), by))
+    let order = ordered(a.text(), b.text(), by.field("case-sensitive") is .Bool(true), by.field("diacritic-sensitive") is .Bool(true))
     match op {
-        .Eq => x.same(y)
-        .Ne => !x.same(y)
-        _ => compare(op, x, y)?
+        .Eq => order is .Equal
+        .Ne => !(order is .Equal)
+        .Lt => order is .Less
+        .Le => !(order is .Greater)
+        .Gt => order is .Greater
+        _ => !(order is .Less)
     }
 }
 
-/// Whether every character of `s` can be drawn as it stands: scripts that join or reorder their
-/// letters cannot.
+/// Whether every character of `s` is drawn the way it should be. Scripts that put their letters
+/// together in ways only their fonts know are not, such as those of India and Khmer.
 priv fn is_drawable(s: str) -> bool {
     for c in s.chars() {
         let cp: u32 = c
-        if cp >= 0x590 && cp < 0xe00 || cp >= 0xf00 && cp < 0x10a0 || cp >= 0x1780 && cp < 0x1800 { return false }
-        if cp >= 0xfb1d && cp < 0xfe00 || cp >= 0xfe70 && cp < 0xff00 { return false }
+        if cp >= 0x700 && cp < 0x750 || cp >= 0x780 && cp < 0x8a0 || cp >= 0x900 && cp < 0xe00 || cp >= 0xf00 && cp < 0x10a0 || cp >= 0x1780 && cp < 0x18b0 { return false }
     }
     true
 }
@@ -349,7 +382,7 @@ priv fn first_of(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> b
         let v = a.eval(at, src)?
         match op {
             .ToNumber => { if to_number(v) is .Some(n) { return .Num(n) } }
-            .ToColor => { if color_of(v) is .Some(c) { return .Color(c) } }
+            .ToColor => { if made_color(v) is .Some(c) { return .Color(c) } }
             .AsString => { if v is .Str(_) { return v } }
             .AsNumber => { if v is .Num(_) { return v } }
             .AsBoolean => { if v is .Bool(_) { return v } }
@@ -406,16 +439,27 @@ priv fn slice_text(s: str, from: f64, to: Option<f64>) -> str {
     out
 }
 
+/// What to look for in a text.
+priv fn sought(v: bloodmap.Value) -> str fails { TypeError } {
+    match v {
+        .Null => "null"
+        .Str(_) | .Num(_) | .Bool(_) => v.text()
+        _ => fail TypeError {}
+    }
+}
+
 /// Where `what` is in `all`, looking from item `from` on; -1 when it is not.
 priv fn index_of(what: bloodmap.Value, all: bloodmap.Value, from: f64) -> bloodmap.Value fails { TypeError } {
+    let _ = sought(what)?
     if all is .List(xs) {
         let (a, b) = bounds_of(from, .None, xs.len())
         for i in a..b { if xs[i].same(what) { return .Num(i.to_f64()) } }
         return .Num(-1.0)
     }
     let hay = scalars(as_text(all)?)
-    let needle = scalars(what.text())
-    let (a, b) = bounds_of(from, .None, hay.len())
+    let needle = scalars(sought(what)?)
+    // In text there is nothing before the start.
+    let (a, b) = bounds_of(std.f64.max(from, 0.0), .None, hay.len())
     for i in a..b + 1 {
         if i + needle.len() > hay.len() { break }
         let hit = true
@@ -491,6 +535,7 @@ priv fn call(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> blood
             }
             fail TypeError {}
         }
+        .StateOf => src.state(at.feature, as_text(args[0].eval(at, src)?)?)
         .Format => formatted(args, at, src)?
         .NumberFormat => {
             let x = num(args[0].eval(at, src)?)?
@@ -511,9 +556,14 @@ priv fn call(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> blood
         }
         .IndexOf if args.len() > 2 => index_of(args[0].eval(at, src)?, args[1].eval(at, src)?, num(args[2].eval(at, src)?)?)?
         .Min | .Max | .Add | .Mul => {
-            let acc = num(args[0].eval(at, src)?)?
-            for i in 1..args.len() {
-                let x = num(args[i].eval(at, src)?)?
+            let acc: f64 = match op {
+                .Min => std.f64.INFINITY
+                .Max => std.f64.NEG_INFINITY
+                .Add => 0.0
+                _ => 1.0
+            }
+            for a in args {
+                let x = num(a.eval(at, src)?)?
                 acc = match op {
                     .Min => std.f64.min(acc, x)
                     .Max => std.f64.max(acc, x)
@@ -550,17 +600,26 @@ priv fn call(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> blood
     }
 }
 
+/// The type of `v` as `typeof` writes it.
+priv fn type_of(v: bloodmap.Value) -> str {
+    let .List(xs) = v else { return v.type_name() }
+    let kind = if xs.is_empty() { "value" } else { xs[0].type_name() }
+    if !(kind == "number" || kind == "string" || kind == "boolean") || !xs.all({ x => x.type_name() == kind }) { kind = "value" }
+    "array<$kind, ${xs.len()}>"
+}
+
 priv fn unary(op: Op, a: bloodmap.Value) -> bloodmap.Value fails { TypeError } {
     match op {
         .Not => .Bool(!bool_of(a)?)
         .ToString => .Str(a.text())
         .ToBoolean => .Bool(a.truthy())
-        .TypeOf => .Str(a.type_name())
+        .TypeOf => .Str(type_of(a))
         .Image => .Image(names_in(a))
         .IsSupported => .Bool(is_drawable(a.text()))
         .Locale => .Str(a.field("locale").text())
         .ToRgba => {
-            let .Some(c) = color_of(a) else { fail TypeError {} }
+            let .Some(c0) = made_color(a) else { fail TypeError {} }
+            let c = c0.shown()
             .List([.Num(c.r * 255.0), .Num(c.g * 255.0), .Num(c.b * 255.0), .Num(c.a)])
         }
         .Upcase => .Str(std.text.upper(as_text(a)?))
@@ -580,13 +639,31 @@ priv fn binary(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> bloodmap.Value f
         .Ne => .Bool(!a.same(b))
         .Lt | .Le | .Gt | .Ge => .Bool(compare(op, a, b)?)
         .In => match b {
-            .Str(hay) => .Bool(hay.contains(a.text()))
-            .List(xs) => .Bool(xs.any { x => x.same(a) })
+            .Str(hay) => {
+                let what = sought(a)?
+                .Bool(!hay.is_empty() && hay.contains(what))
+            }
+            .List(xs) => {
+                let _ = sought(a)?
+                .Bool(xs.any { x => x.same(a) })
+            }
             .Null => .Bool(false)
             _ => fail TypeError {}
         }
         .IndexOf => index_of(a, b, 0.0)?
-        .Split => .List([.Str(p.clone()) for p in std.text.split(as_text(a)?, as_text(b)?)])
+        .Split => {
+            let by = as_text(b)?
+            if by.is_empty() {
+                let out: Vec<bloodmap.Value> = []
+                for c in scalars(as_text(a)?) {
+                    let one = ""
+                    std.text.push_scalar(mut one, c)
+                    out.push(.Str(one))
+                }
+                return .List(move out)
+            }
+            .List([.Str(p.clone()) for p in std.text.split(as_text(a)?, by)])
+        }
         .Join => {
             let .List(xs) = a else { fail TypeError {} }
             .Str(std.text.join([x.text() for x in xs], as_text(b)?))
@@ -624,6 +701,7 @@ priv fn binary(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> bloodmap.Value f
 pub fn Expr.is_settled(e: Expr) -> bool {
     match e {
         .Zoom | .Pitch | .Bearing | .Camera | .Input | .State(_) | .Global(_) => false
+        .Call { op, .. } if op is .StateOf => false
         .Call { args, .. } | .Match { args, .. } | .Ramp { args, .. } => args.all { a => a.is_settled() }
         _ => true
     }
@@ -674,7 +752,7 @@ pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
         .Call { op, args } => {
             let next = [a.during(m, nowhere) for a in args]
             if op is .Case { return trimmed(move next) }
-            let fixed = next.all { a => a is .Lit(_) }
+            let fixed = !(op is .StateOf) && next.all { a => a is .Lit(_) }
             settle(.Call { op, args: move next }, fixed, m.zoom, nowhere)
         }
         .Match { labels, args } => {

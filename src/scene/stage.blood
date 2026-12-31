@@ -75,9 +75,11 @@ pub fn Ball.new(cam: Camera, round: f64) -> Ball {
     let at = bloodmap.tile.mercator(cam.lng, cam.lat)
     let g = cam.matrix(0.0)
     let up = cam.matrix(1.0)
-    let (u, e, s) = on_sphere(at)
+    // The poles themselves have no east and south.
+    let up_north = std.f64.sin(std.f64.clamp(cam.lat, -89.99, 89.99) * std.f64.PI / 180.0)
+    let (u, e, s) = on_sphere(bloodmap.tile.Pt { y: 0.5 - std.f64.ln((1.0 + up_north) / (1.0 - up_north)) / (4.0 * std.f64.PI), ..at })
     let long = std.f64.sqrt(dot(e, e))
-    let radius = ws / long
+    let radius = ws / (std.f64.TAU * cam.girth())
     let by_e = V3 { x: g.a / ws, y: g.d / ws, z: g.g / ws }
     let by_s = V3 { x: g.b / ws, y: g.e / ws, z: g.h / ws }
     let by_u = V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }
@@ -133,16 +135,28 @@ pub fn Ball.faces(b: Ball, p: bloodmap.tile.Pt) -> bool {
     dot(n, b.eye) >= 1.0
 }
 
-/// What the air around the ball is painted by.
-pub fn Ball.glow(b: Ball, color: bloodmap.color.Rgba, space: bloodmap.color.Rgba, width: f64, height: f64) -> bloodmap.gfx.Glow {
+/// What the air around the ball is painted by, on a picture of that size. The sun is on the other side
+/// of the ball from where `at` says the light of the map is: degrees clockwise from the top and
+/// degrees off straight up, on the map around latitude and longitude 0 or on the screen.
+pub fn Ball.glow(b: Ball, strength: f64, at: (f64, f64), on_map: bool, width: f64, height: f64) -> bloodmap.gfx.Glow {
     let across = b.turned(cross(b.row(0), b.row(1)))
     let right = b.turned(times(cross(b.row(2), b.row(1)), -1.0))
     let down = b.turned(times(cross(b.row(0), b.row(2)), -1.0))
     // Away from the camera.
     let mid = plus(across, plus(times(right, width / 2.0), times(down, height / 2.0)))
-    let way = if dot(mid, b.u) > 0.0 { -1.0 } else { 1.0 }
-    bloodmap.gfx.Glow { eye: b.eye.parts(), from: times(across, way).parts(), right: times(right, way).parts(), down: times(down, way).parts(), color, space }
+    let way = if dot(mid, b.eye) > 0.0 { -1.0 } else { 1.0 }
+    let (sa, ca) = std.f64.sin_cos(at.0 * std.f64.PI / 180.0)
+    let (sp, cp) = std.f64.sin_cos(at.1 * std.f64.PI / 180.0)
+    let sun = if on_map { V3 { x: sp * sa, y: sp * ca, z: -cp } } else {
+        let r = unit_of(times(right, way))
+        let d = unit_of(times(down, way))
+        let v = unit_of(times(mid, -way))
+        plus(plus(times(r, sp * sa), times(d, sp * ca)), times(v, -cp))
+    }
+    bloodmap.gfx.Glow { eye: b.eye.parts(), from: times(across, way).parts(), right: times(right, way).parts(), down: times(down, way).parts(), sun: sun.parts(), strength }
 }
+
+priv fn unit_of(a: V3) -> V3 { times(a, 1.0 / std.f64.sqrt(std.f64.max(dot(a, a), 1.0e-300))) }
 
 priv fn V3.parts(a: V3) -> (f64, f64, f64) { (a.x, a.y, a.z) }
 
@@ -213,7 +227,7 @@ pub fn Stage.flat(cam: Camera) -> Stage {
 /// How round the world is at this zoom: 1 for a globe, 0 for a flat map.
 pub fn World.roundness(w: World, cam: Camera) -> f64 {
     let .Some(e) = w.style.projection else { return 0.0 }
-    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom: cam.zoom, feature: 0 }, w.nowhere)
+    let v: Option<bloodmap.Value> = try e.during(w.moment(cam), w.nowhere).eval(bloodmap.style.At { zoom: cam.zoom, feature: 0 }, w.nowhere)
     // Between two projections a value is the list of both and how far along it is.
     if v is .Some(.List(xs)) {
         if xs.len() == 3 {
@@ -224,22 +238,63 @@ pub fn World.roundness(w: World, cam: Camera) -> f64 {
     if v is .Some(x) { ball_like(x.text(), cam.zoom) } else { 0.0 }
 }
 
+/// How many pixels a pixel of the map becomes on the ball where it is largest on screen.
+pub fn Stage.widest(s: Stage) -> f64 {
+    let .Some(b) = s.ball else { return 1.0 }
+    let at = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let most = 1.0
+    for i in 0..33u64 {
+        let y = s.seen.y0 + (s.seen.y1 - s.seen.y0) * i.to_f64() / 32.0
+        let (q, _, _) = on_sphere(bloodmap.tile.Pt { x: at.x, y })
+        let away = plus(b.eye, times(q, -1.0))
+        let lean = dot(away, q) / std.f64.sqrt(dot(away, away))
+        most = std.f64.max(most, s.shrunk(y) * std.f64.max(lean, 0.0))
+    }
+    most
+}
+
+/// How much smaller the map is at world row `y` than at the centre of the view: 1 wherever it is flat.
+pub fn Stage.shrunk(s: Stage, y: f64) -> f64 {
+    let .Some(b) = s.ball else { return 1.0 }
+    // The width of a row of the map is that of the parallel it stands for.
+    let own = std.f64.cosh((0.5 - y) * std.f64.TAU)
+    let middle = 1.0 / s.cam.girth()
+    1.0 + (std.f64.max(middle / own, 0.02) - 1.0) * b.round
+}
+
+/// How high the camera is, in radii of the earth.
+pub fn Camera.rise(cam: Camera) -> f64 {
+    DISTANCE * cam.height.to_f64() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / (cam.world() / std.f64.TAU / cam.girth())
+}
+
+/// How much of a sky there is: all of it on a flat map and deep in the air of a ball, none in space.
+pub fn World.skyward(w: World, cam: Camera) -> f64 {
+    let round = w.roundness(cam)
+    if round <= 0.0 { return 1.0 }
+    // Some 85 kilometres up there is no blue left overhead.
+    let t = std.f64.clamp(cam.rise() / 0.0134, 0.0, 1.0)
+    1.0 - t * t * (3.0 - 2.0 * t) * round
+}
+
+/// How much there is to see of the air around the ball, which nobody sees who is in it.
+pub fn Camera.beyond_air(cam: Camera) -> f64 { std.f64.clamp((cam.rise() - 0.04) / 0.05, 0.0, 1.0) }
+
 priv fn ball_like(name: str, zoom: f64) -> f64 {
     match name {
         "vertical-perspective" => 1.0
         // Turns flat where nobody can see the difference any more.
-        "globe" => std.f64.clamp((12.0 - zoom) / 2.0, 0.0, 1.0)
+        "globe" => std.f64.clamp(12.0 - zoom, 0.0, 1.0)
         _ => 0.0
     }
 }
 
 /// The ground as `cam` sees it, with whatever elevation has arrived.
 pub fn World.stage(w: World, cam0: Camera) -> Stage {
-    let cam = cam0.sane()
+    let round = w.roundness(cam0.sane())
+    let cam = if round > 0.0 { cam0.sane() } else { cam0.sane().inside() }
     let terrain = if w.style.terrain is .Some((source, lift)) { lift > 0.0 && w.source(source).is_some() } else { false }
     // Over real ground the camera looks at the ground, not at sea level.
     let out = Stage.flat(if terrain { Camera { altitude: 0.0, ..cam } } else { cam })
-    let round = w.roundness(cam)
     if round > 0.0 { out.ball = .Some(Ball.new(out.cam, round)) }
     if !terrain { return out }
     let .Some((source, lift)) = w.style.terrain else { return out }
@@ -253,8 +308,30 @@ pub fn World.stage(w: World, cam0: Camera) -> Stage {
     }
     land.levels.sort_by { a, b => b.cmp(a) }
     out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.mercator(cam.lng, cam.lat)) ?? 0.0 }
+    // From inside a mountain there is nothing to see.
+    let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.base)
+    if up is .Some(higher) {
+        let (from, base) = (out.ball, out.base)
+        out = Stage.flat(higher)
+        out.base = base
+        if from.is_some() { out.ball = .Some(Ball.new(out.cam, round)) }
+    }
     out.land = .Some(move land)
     out
+}
+
+/// How far above the ground the camera stays, as a share of its distance to what it looks at.
+const CLEARANCE: f64 = 0.04
+
+/// The camera that looks at the same place from right above the `ground` it would be in: metres above
+/// sea level, like the `base` of the centre. `.None` when it is above it already.
+priv fn above_ground(cam: Camera, base: f64, metre: f64, ground: f64) -> Option<Camera> {
+    let (sin, cos) = std.f64.sin_cos(cam.pitch * std.f64.PI / 180.0)
+    let far = DISTANCE * cam.height.to_f64() / metre
+    let least = ground - base + far * CLEARANCE
+    if far * cos >= least { return .None }
+    let now = std.f64.hypot(far * sin, least)
+    .Some(Camera { pitch: std.f64.atan2(far * sin, least) * 180.0 / std.f64.PI, zoom: cam.zoom + std.f64.log2(far / now), ..cam })
 }
 
 /// Settles which tiles of the sources of `layers` to draw, which every one of them asks for.
@@ -344,14 +421,18 @@ pub fn Stage.under(s: Stage, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
 
 /// The tiles of the ball that are on screen, coarser where it is farther away. Those on the far side
 /// of a pole can be reached both ways around the world: with `once` only the shorter one counts.
-priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, once: bool) -> Vec<TileId> {
+priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool, once: bool) -> Vec<TileId> {
     let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size)
-    let level = if tile_size == 512.0 { ideal } else { ideal + 0.5 }
+    let level = if even { ideal + 0.5 } else { ideal }
     let (reach, top) = b.cap()
     let middle = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
-    let own = std.f64.cos(s.cam.lat * std.f64.PI / 180.0)
+    let own = s.cam.girth()
     let width = s.cam.width.to_f64() * s.cam.scale
     let height = s.cam.height.to_f64() * s.cam.scale
+    // For pictures: how large a piece of ground seen from the camera is, next to one at the centre.
+    let across = DISTANCE * s.cam.height.to_f64() / (s.cam.world() / std.f64.TAU * (1.0 / own))
+    let tall = std.f64.sqrt(dot(b.eye, b.eye))
+    let foot = s.cam.foot()
     let found: Vec<(f64, TileId)> = []
     let open: Vec<TileId> = [TileId { z: 0, x: 0, y: 0 }]
     while !open.is_empty() {
@@ -369,14 +450,26 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
         let whole = true
         let flattest = 0.0
         let turned = -1.0e9
+        let under = std.f64.abs(foot.x - std.f64.round(foot.x - (t.x.to_f64() + 0.5) / n) - (t.x.to_f64() + 0.5) / n) <= 0.5 / n && std.f64.abs(foot.y - (t.y.to_f64() + 0.5) / n) <= 0.5 / n
+        let largest = if under { -std.f64.log2(std.f64.max(tall - 1.0, 1.0e-9) / across) } else { -1.0e9 }
+        // The outermost tiles go on to the poles.
+        let north = if t.y == 0 { 1.0 } else { 0.0 }
+        let south = if (t.y + 1).to_f64() >= n { 1.0 } else { 0.0 }
         for i in 0..steps + 1 {
-            for k in 0..steps + 1 {
-                let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / steps.to_f64()) / n, y: (t.y.to_f64() + k.to_f64() / steps.to_f64()) / n }
+            for k in 0..steps + 1 + (north + south).to_u64() {
+                let down = k.to_f64() - north
+                let y = if down < 0.0 { -3.0 } else if down > steps.to_f64() { 4.0 } else { (t.y.to_f64() + down / steps.to_f64()) / n }
+                let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / steps.to_f64()) / n, y }
                 let (q, dx, _) = on_sphere(p)
                 wide = std.f64.min(wide, dot(q, mid))
                 flattest = std.f64.max(flattest, std.f64.sqrt(dot(dx, dx)) / std.f64.TAU)
                 turned = std.f64.max(turned, dot(q, b.eye))
                 if dot(q, b.eye) < 1.0 { whole = false }
+                if even {
+                    let away = std.f64.sqrt(std.f64.max(tall * tall + 1.0 - 2.0 * dot(q, b.eye), 1.0e-18))
+                    let lean = std.f64.max((dot(q, b.eye) - 1.0) / away, 0.05)
+                    largest = std.f64.max(largest, std.f64.log2(lean) / 2.0 - std.f64.log2(away / across))
+                }
                 p.x += std.f64.round(middle.x - p.x)
                 let mat = b.near(p, 0.0)
                 let far = mat.w(p.x, p.y)
@@ -397,7 +490,9 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
         if b.round >= 1.0 && reach > 0.6 && turned < 1.0 - 0.02 * std.f64.sqrt(dot(b.eye, b.eye)) { continue }
         let give = (x1 - x0 + y1 - y0) * 0.1 / steps.to_f64()
         if whole && (x1 + give < 0.0 || y1 + give < 0.0 || x0 - give > width || y0 - give > height) { continue }
-        let want = level + std.f64.min(std.f64.log2(std.f64.max(flattest / own, 0.01)), 1.0) - std.f64.log2(std.f64.max(near / SHARP, 1.0))
+        // The map is finer than needed towards the poles, but not by much on the scale of a tile.
+        let spread = std.f64.log2(std.f64.max(flattest / own, 0.01))
+        let want = level + (if spread > 0.0 { std.f64.min(spread, 1.0) } else { std.f64.min(spread + 1.0, 0.0) }) + if even && b.round >= 1.0 { largest + 0.075 } else { -std.f64.log2(std.f64.max(near / SHARP, 1.0)) }
         let most = std.num.min(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), max_zoom)
         if t.z >= std.num.max(most, min_zoom) {
             let x = t.x.to_f64() / n
@@ -418,15 +513,16 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
 const WAY: f64 = 0.625
 
 /// The tiles to build the ground from, none of them twice.
-pub fn Stage.mesh(s: Stage) -> Vec<TileId> { if s.ball is .Some(b) { s.cover_ball(b, 512.0, 2, 22, true) } else { s.cover(512.0, 0, 22) } }
+pub fn Stage.mesh(s: Stage) -> Vec<TileId> { if s.ball is .Some(b) { s.cover_ball(b, 512.0, 2, 22, false, true) } else { s.cover(512.0, 0, 22, false) } }
 
-/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest first.
-pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> {
+/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest first; `even` for
+/// pictures.
+pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool) -> Vec<TileId> {
     if s.ball is .Some(b) {
-        let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if tile_size == 512.0 { 0.0 } else { 0.5 }
-        return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, false) }
+        let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if even { 0.5 } else { 0.0 }
+        return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, even, false) }
     }
-    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, tile_size, min_zoom, max_zoom)
+    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, tile_size, min_zoom, max_zoom, even)
 }
 
 /// How much more ground than fits a flat screen, as a share of its height, hills can bring into view.
@@ -464,7 +560,18 @@ test "a globe shows its near side only" {
     let cam = Camera { lng: 0.0, lat: 0.0, zoom: 2.0, width: 1200, height: 1200 }
     let s = Stage.flat(cam)
     let b = Ball.new(cam, 1.0)
-    let all = s.cover_ball(b, 512.0, 0, 14, true)
+    let all = s.cover_ball(b, 512.0, 0, 14, false, true)
     // The far half of the world is not there.
     assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
+}
+
+test "the camera climbs out of a mountain" {
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 12.0, pitch: 80.0, width: 800, height: 600 }
+    let metre = cam.per_metre()
+    assert above_ground(cam, 100.0, metre, 100.0) is .None
+    let .Some(c) = above_ground(cam, 100.0, metre, 6000.0) else { fail std.Malformed { at: 0 } }
+    let (a, b) = (cam.foot(), c.foot())
+    // It is still over the same spot, and high enough there.
+    assert std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) < 1.0e-9 && c.pitch < 80.0
+    assert DISTANCE * 600.0 / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
 }

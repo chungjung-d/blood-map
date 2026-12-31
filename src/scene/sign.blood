@@ -18,7 +18,12 @@ pub struct Sign {
     halo: f64
     blur: f64
     opacity: f64
+    /// Whether it goes around a text that runs down.
+    down: bool = false
 }
+
+/// The same icon to go around `text`. Its size is that of what does not stretch then.
+pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, icon: Icon { ratio: s.icon.ratio / std.f64.max(s.size, 0.01), ..s.icon }, down: text.down, ..s } }
 
 pub fn World.sign_of(w: World, d: Desk, names: Vec<str>, f: u64, src: bloodmap.tile.Layer) -> Option<Sign> {
     if names.is_empty() { return .None }
@@ -100,6 +105,13 @@ priv fn Stretch.keep_shape(s: Stretch, mut b: bloodmap.gfx.Bounds, wide: f64, ta
     }
 }
 
+/// `a..b`, or `least` long about the anchor when it is shorter than that.
+priv fn at_least(a: f64, b: f64, least: f64) -> (f64, f64) {
+    if b - a >= least || b <= a { return (a, b) }
+    let from = a * least / (b - a)
+    (from, from + least)
+}
+
 /// How many texels before `x` stretch.
 priv fn loose(zones: Vec<(f64, f64)>, x: f64) -> f64 {
     let sum = 0.0
@@ -123,17 +135,22 @@ priv fn cuts(zones: Vec<(f64, f64)>, side: f64, from: f64, to: f64, a: f64, b: f
     [(x, a + (loose(zones, x) - before) * k + (x - loose(zones, x) - from + before) / ratio) for x in marks]
 }
 
-/// The pieces of the icon when its content is to fill `box`.
+/// The pieces of the icon when its content is to fill `box`. Around a text that runs down they are
+/// given as if that ran to the right.
 pub fn World.pieces(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> Vec<Patch9> {
     let i = s.icon
-    let whole: Vec<Patch9> = [Patch9 { src: i.src, to: box }]
+    let to = if s.down { before_turn(box) } else { box }
+    let whole: Vec<Patch9> = [Patch9 { src: i.src, to }]
     let .Some(at) = i.stretch else { return whole }
     let how = w.stretches[at]
     let (l, t, r, b) = how.content ?? (0.0, 0.0, i.src.w, i.src.h)
-    let to = box
     how.keep_shape(mut to, r - l, b - t)
-    let xs = cuts(if how.x.is_empty() { [(0.0, i.src.w)] } else { how.x.clone() }, i.src.w, l, r, to.x0, to.x1, i.ratio)
-    let ys = cuts(if how.y.is_empty() { [(0.0, i.src.h)] } else { how.y.clone() }, i.src.h, t, b, to.y0, to.y1, i.ratio)
+    let across: Vec<(f64, f64)> = if how.x.is_empty() { [(0.0, i.src.w)] } else { how.x.clone() }
+    let below: Vec<(f64, f64)> = if how.y.is_empty() { [(0.0, i.src.h)] } else { how.y.clone() }
+    let (x0, x1) = at_least(to.x0, to.x1, (r - l - loose(across, r) + loose(across, l)) / i.ratio)
+    let (y0, y1) = at_least(to.y0, to.y1, (b - t - loose(below, b) + loose(below, t)) / i.ratio)
+    let xs = cuts(across, i.src.w, l, r, x0, x1, i.ratio)
+    let ys = cuts(below, i.src.h, t, b, y0, y1, i.ratio)
     let out: Vec<Patch9> = []
     for y in 1..ys.len() {
         for x in 1..xs.len() {
@@ -144,6 +161,19 @@ pub fn World.pieces(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> Vec<Patch9> 
     }
     out
 }
+
+/// The room an icon takes when its content is to fill `box`.
+pub fn World.outside(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> bloodmap.gfx.Bounds {
+    let out = box
+    for p in w.pieces(s, box) {
+        let b = if s.down { bloodmap.gfx.Bounds { x0: -p.to.y1, y0: p.to.x0, x1: -p.to.y0, y1: p.to.x1 } } else { p.to }
+        out = bloodmap.gfx.Bounds { x0: std.f64.min(out.x0, b.x0), y0: std.f64.min(out.y0, b.y0), x1: std.f64.max(out.x1, b.x1), y1: std.f64.max(out.y1, b.y1) }
+    }
+    out
+}
+
+/// A box around text that runs down as it is before the quarter turn.
+priv fn before_turn(b: bloodmap.gfx.Bounds) -> bloodmap.gfx.Bounds { bloodmap.gfx.Bounds { x0: b.y0, y0: -b.x1, x1: b.y1, y1: -b.x0 } }
 
 test "only the middle of an icon stretches" {
     // 40 texels at 2 to a pixel, of which 10 to 30 stretch, around a text 50 pixels wide.

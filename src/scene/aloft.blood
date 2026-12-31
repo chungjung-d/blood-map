@@ -16,7 +16,7 @@ priv struct Bead { x: f64, y: f64, near: f64, half: f64 }
 priv struct Thread { half: f64, color: bloodmap.color.Rgba, ramp: Vec<bloodmap.color.Rgba>, round: bool, cut: bool }
 
 /// Draws the lines as ribbons that face the viewer. They hide each other and are hidden by hills.
-pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) {
     let by = shift_of(w, props, "line-translate", shot.cam)
     let width = props.dial("line-width", 1.0)
     let color = props.tint("line-color", bloodmap.color.BLACK)

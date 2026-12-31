@@ -18,7 +18,8 @@ pub fn from_hex(v: u32) -> Rgba {
     }
 }
 
-/// Channel-wise mix in premultiplied space, so fading to `transparent` keeps its hue.
+/// Channel-wise mix in premultiplied space, so fading to `transparent` keeps its hue. Styles mix by
+/// `blend`, which does not.
 pub fn Rgba.mix(a: Rgba, b: Rgba, t: f64) -> Rgba {
     let alpha = a.a + (b.a - a.a) * t
     if alpha <= 0.0 { return CLEAR }
@@ -51,17 +52,27 @@ priv fn parse_hex(s: str) -> Option<Rgba> {
     .Some(Rgba { a: (v & 255).to_f64() / 255.0, ..base })
 }
 
-/// A CSS number, with `%` scaled so that 100% is `full`.
-priv fn component(s: str, full: f64) -> Option<f64> {
+/// A CSS number, with `%` scaled so that 100% is `full`. An angle may have a unit.
+priv fn component(s: str, full: f64, angle: bool) -> Option<f64> {
     if s == "none" { return .Some(0.0) }
     if s.ends_with("%") {
         let digits: view str = s[0..s.len() - 1]
         let .Some(v): Option<f64> = try std.num.parse_f64(digits) else { return .None }
         return .Some(v / 100.0 * full)
     }
-    let bare = s.replace("deg", "")
-    try std.num.parse_f64(bare)
+    for (unit, k) in ANGLES {
+        if !angle || !s.ends_with(unit) { continue }
+        let digits = s.replace(unit, "")
+        let .Some(v): Option<f64> = try std.num.parse_f64(digits) else { return .None }
+        return .Some(v * k)
+    }
+    let .Some(v): Option<f64> = try std.num.parse_f64(s) else { return .None }
+    // What is far out of range stays so without becoming infinite on the way.
+    .Some(std.f64.clamp(v, -1.0e9, 1.0e9))
 }
+
+/// Units of angles, in degrees. `grad` comes before `rad`, which it ends with.
+const ANGLES: [(str, f64); 4] = [("deg", 1.0), ("grad", 0.9), ("rad", 57.295_779_513_082_32), ("turn", 360.0)]
 
 priv fn hue(p: f64, q: f64, turn: f64) -> f64 {
     let t = std.f64.rem_euclid(turn, 1.0)
@@ -106,11 +117,16 @@ priv fn parse_call(s: str) -> Option<Rgba> {
         parts = [parts[i].clone() for i in 1..parts.len()]
     }
     if parts.len() < 3 { return .None }
+    if name.contains("lab") || name.contains("lch") || name.starts_with("display") {
+        // The newer notations take no commas, and the opacity after a slash.
+        let slashes = std.text.split(body, "/").len() - 1
+        if body.contains(",") || parts.len() > 4 || slashes != parts.len() - 3 { return .None }
+    }
     let full = full_of(name)
-    let .Some(x) = component(parts[0], full.0) else { return .None }
-    let .Some(y) = component(parts[1], full.1) else { return .None }
-    let .Some(z) = component(parts[2], full.2) else { return .None }
-    let a = unit(if parts.len() > 3 { component(parts[3], 1.0) ?? 1.0 } else { 1.0 })
+    let .Some(x) = component(parts[0], full.0, name.starts_with("h")) else { return .None }
+    let .Some(y) = component(parts[1], full.1, false) else { return .None }
+    let .Some(z) = component(parts[2], full.2, name.ends_with("lch")) else { return .None }
+    let a = unit(if parts.len() > 3 { component(parts[3], 1.0, false) ?? 1.0 } else { 1.0 })
     match name {
         "rgb" | "rgba" => .Some(Rgba { r: unit(x / 255.0), g: unit(y / 255.0), b: unit(z / 255.0), a })
         "hsl" | "hsla" => .Some(from_hsl(x, unit(y), unit(z), a))

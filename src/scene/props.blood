@@ -3,13 +3,31 @@ namespace bloodmap.scene
 
 pub struct Props { pub map: Map<str, bloodmap.style.Expr>, pub zoom: f64 }
 
-pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props { Props { map: l.during(m, nowhere), zoom: m.zoom } }
-
-pub fn Props.of(all: Map<str, bloodmap.style.Expr>, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props {
-    let map: Map<str, bloodmap.style.Expr> = Map.with_capacity(all.len())
-    all.for_each { k, e => map.insert(k.clone(), e.during(m, nowhere)) }
+/// The properties of `l` at `m`. How things are laid out goes by the last whole zoom level, as it is
+/// worked out once for every tile; how they look, and their sizes, change all the way.
+pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props {
+    let map = l.during(m, nowhere)
+    let whole = std.f64.floor(m.zoom)
+    if whole != m.zoom && map.keys().any({ k => is_layout(k) }) {
+        let settled = l.during(bloodmap.style.Moment { zoom: whole, ..m.clone() }, nowhere)
+        for k in settled.keys() { if is_layout(k) { map.insert(k.clone(), settled.get_cloned(k) ?? .Invalid) } }
+    }
     Props { map, zoom: m.zoom }
 }
+
+/// Whether property `key` says how something is laid out.
+priv fn is_layout(key: str) -> bool {
+    match key {
+        "line-cap" | "line-join" | "line-miter-limit" | "line-round-limit" => return true
+        "icon-size" | "text-size" | "icon-color" | "text-color" | "icon-opacity" | "text-opacity" => return false
+        _ => ()
+    }
+    if key.ends_with("-sort-key") || key.starts_with("symbol-") { return true }
+    if !key.starts_with("icon-") && !key.starts_with("text-") { return false }
+    !key.contains("-halo-") && !key.contains("-translate")
+}
+
+pub fn Props.of(all: Map<str, bloodmap.style.Expr>, fades: Map<str, bloodmap.style.Fade>, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props { Props { map: bloodmap.style.all_during(all, fades, m, nowhere), zoom: m.zoom } }
 
 /// Property `key` for feature `f`. `.None` when unset, null or of the wrong type.
 pub fn Props.value(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Option<bloodmap.Value> {
@@ -38,7 +56,7 @@ pub fn Props.text(p: Props, key: str, fallback: str, f: u64, src: bloodmap.tile.
 
 pub fn Props.color(p: Props, key: str, fallback: bloodmap.color.Rgba, f: u64, src: bloodmap.tile.Layer) -> bloodmap.color.Rgba {
     let .Some(v) = p.value(key, f, src) else { return fallback }
-    bloodmap.style.color_of(v) ?? fallback
+    if bloodmap.style.color_of(v) is .Some(c) { c.shown() } else { fallback }
 }
 
 /// A list of numbers; `[]` when unset.
@@ -107,7 +125,7 @@ pub struct Tint { pub fixed: bloodmap.color.Rgba, priv by: Option<bloodmap.style
 pub fn Props.tint(p: Props, key: str, fallback: bloodmap.color.Rgba) -> Tint {
     let .Some(e) = p.map.get_view(key) else { return Tint { fixed: fallback, by: .None } }
     match e {
-        .Lit(v) => Tint { fixed: bloodmap.style.color_of(v) ?? fallback, by: .None }
+        .Lit(v) => Tint { fixed: (bloodmap.style.color_of(v) ?? fallback).shown(), by: .None }
         _ => Tint { fixed: fallback, by: .Some(e.to_owned()) }
     }
 }
@@ -119,7 +137,7 @@ pub fn Tint.along(t: Tint, zoom: f64, f: u64, src: bloodmap.tile.Layer, input: f
     let .Some(e) = t.by else { return t.fixed }
     let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f, input }, src)
     let .Some(got) = v else { return t.fixed }
-    bloodmap.style.color_of(got) ?? t.fixed
+    (bloodmap.style.color_of(got) ?? t.fixed).shown()
 }
 
 /// The same for names, such as the shape of a line's ends.

@@ -1,0 +1,272 @@
+/// `bloodmap.conform`: draws the render tests of MapLibre GL JS and compares the pictures with the
+/// expected ones. The tests are not part of this package; they are in `test/integration` of its
+/// repository, github.com/maplibre/maplibre-gl-js.
+namespace bloodmap.conform
+
+/// Compare with the render tests of MapLibre GL JS.
+@derive(cli.Command)
+pub struct Conform {
+    @cli.Command(help: "The directory test/integration of maplibre-gl-js")
+    tests: str
+    @cli.Command(help: "Only tests whose name contains this", default: "")
+    only: str
+    @cli.Command(help: "Also save every picture in this directory", default: "")
+    out: str
+    @cli.Command(help: "List the tests with more than this share of their pixels off; below 0 also those skipped", default: "0.01", allow_hyphen_values: true)
+    limit: str
+}
+
+/// Test assets under `root` as `local://` addresses.
+priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
+    fn load(urls: Vec<str>, _how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
+        let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
+        for u0 in urls {
+            let u = u0.replace("http://localhost:2900/", "local://")
+            let path = if u.starts_with("local://") { "$root/${u[8..]}".replace("%20", " ").replace("%2C", ",") } else { u.clone() }
+            let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+            match move got {
+                .Some(b) => out.push(.Ok(move b))
+                .None => if u.contains("sparse204") { out.push(.Ok([])) } else { out.push(.Err(bloodmap.host.LoadError { url: u.clone(), why: "HTTP 404" })) }
+            }
+        }
+        out
+    }
+}
+
+/// What tests need that cannot be here: programs of their own, other servers, drawings for
+/// debugging.
+priv const OUT_OF_REACH: [(str, str); 9] = [
+    ("\"custom\"", "draws with a program of its own")
+    ("addCustomLayer", "draws with a program of its own")
+    ("\"canvas\"", "shows a canvas")
+    ("\"video\"", "shows a video")
+    ("\"identity\", \"", "uses another projection")
+    ("collisionDebug", "shows debugging marks")
+    ("\"debug\"", "shows debugging marks")
+    ("showOverdrawInspector", "shows debugging marks")
+    ("https://", "needs the network")
+]
+
+priv fn num_in(j: std.json.Value, key: str, usual: f64) -> f64 { bloodmap.style.number_of(j, key, usual) }
+
+/// How far two colours are apart, as pixelmatch counts it, both over white.
+priv fn delta(a: u32, b: [u8]) -> f64 {
+    let aa = (a >> 24).to_f64()
+    let r1 = (a & 255).to_f64() + 255.0 - aa
+    let g1 = ((a >> 8) & 255).to_f64() + 255.0 - aa
+    let b1 = ((a >> 16) & 255).to_f64() + 255.0 - aa
+    let k = b[3].to_f64() / 255.0
+    let r = r1 - (b[0].to_f64() * k + 255.0 * (1.0 - k))
+    let g = g1 - (b[1].to_f64() * k + 255.0 * (1.0 - k))
+    let c = b1 - (b[2].to_f64() * k + 255.0 * (1.0 - k))
+    let y = r * 0.29889531 + g * 0.58662247 + c * 0.11448223
+    let i = r * 0.59597799 - g * 0.27417610 - c * 0.32180189
+    let q = r * 0.21147017 - g * 0.52261711 + c * 0.31114694
+    0.5053 * y * y + 0.299 * i * i + 0.1957 * q * q
+}
+
+/// The share of pixels that differ, and of those that differ from every neighbour too.
+priv fn compared(f: bloodmap.gfx.Frame, want: image.Image) -> (f64, f64) {
+    let w = f.width
+    let h = f.height
+    if want.w.to_u64() != w || want.h.to_u64() != h { return (1.0, 1.0) }
+    let most = 35215.0 * 0.1285 * 0.1285
+    let off: u64 = 0
+    let far: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let at = y * w + x
+            if delta(f.px[at], want.pixels.view_of()[at * 4..at * 4 + 4]) <= most { continue }
+            off += 1
+            let near = false
+            for dy in 0..3u64 {
+                for dx in 0..3u64 {
+                    if y + dy < 1 || x + dx < 1 || y + dy > h || x + dx > w { continue }
+                    let k = (y + dy - 1) * w + x + dx - 1
+                    if delta(f.px[at], want.pixels.view_of()[k * 4..k * 4 + 4]) <= most { near = true }
+                }
+            }
+            if !near { far += 1 }
+        }
+    }
+    (off.to_f64() / (w * h).to_f64(), far.to_f64() / (w * h).to_f64())
+}
+
+/// What came of a test: the share of pixels that are off, or why it says nothing.
+priv enum Verdict { Off(f64), Skipped(str), Broken(str) }
+
+/// Draws the test in `dir` and saves the picture as `out`, if that is not empty.
+priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.Fs, std.tasks.Tasks, bloodmap.gfx.Renderer } {
+    let got: Option<Vec<u8>> = try std.sys.Fs.read("$dir/style.json")
+    let .Some(bytes) = got else { return .Broken("no style") }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
+    let .Some(j) = parsed else { return .Broken("bad JSON") }
+    let text: Option<str> = try std.bytes.to_str(bytes)
+    if text is .Some(t) { for (word, why) in OUT_OF_REACH { if t.contains(word) { return .Skipped(why.clone()) } } }
+    let spec: std.json.Value = if j.get_view("metadata") is .Some(m) { if m.get_view("test") is .Some(t) { t.to_owned() } else { .Null } } else { .Null }
+    let opened: Option<bloodmap.host.Engine> = try bloodmap.host.Engine.open("$dir/style.json", num_in(spec, "pixelRatio", 1.0))
+    let .Some(e) = move opened else { return .Broken("does not open") }
+    let (lng, lat) = e.world.style.center ?? (0.0, 0.0)
+    let cam = bloodmap.scene.Camera {
+        lng, lat
+        zoom: e.world.style.zoom ?? 0.0
+        bearing: e.world.style.bearing
+        pitch: std.f64.min(e.world.style.pitch, num_in(spec, "maxPitch", 60.0))
+        roll: e.world.style.roll
+        altitude: e.world.style.altitude
+        width: num_in(spec, "width", 512.0).to_u64()
+        height: num_in(spec, "height", 512.0).to_u64()
+        scale: num_in(spec, "pixelRatio", 1.0)
+    }.sane()
+    let now = 1000.0
+    e.tick(now)
+    e.prepare(cam)
+    let timed = false
+    if spec.get_view("operations") is .Some(ops) {
+        for i in 0..ops.len() {
+            let .Some(op) = ops.at_view(i) else { continue }
+            let .Some(first) = op.at_view(0) else { continue }
+            let name = first.as_str() ?? ""
+            let a = if op.at_view(1) is .Some(v) { v.to_owned() } else { std.json.Value.Null }
+            let b = if op.at_view(2) is .Some(v) { v.to_owned() } else { std.json.Value.Null }
+            let c = if op.at_view(3) is .Some(v) { v.to_owned() } else { std.json.Value.Null }
+            let s = a.as_str() ?? ""
+            now += 1.0
+            e.tick(now)
+            match name {
+                "wait" | "idle" | "sleep" | "redraw" => {
+                    e.prepare(cam)
+                    timed = a.as_f64().is_some() && name == "wait"
+                    now += if a.as_f64() is .Some(ms) { ms } else { 2000.0 }
+                    e.tick(now)
+                }
+                "setPaintProperty" | "setLayoutProperty" => { let _ = try e.set_property(s, b.as_str() ?? "", c) }
+                "addLayer" => { let _ = try e.add_layer(a, b.as_str() ?? "") }
+                "removeLayer" => { let _ = try e.remove_layer(s) }
+                "addSource" => { let _ = try e.add_source(s, b) }
+                "removeSource" => e.remove_source(s)
+                "setFilter" => { let _ = try e.set_filter(s, b) }
+                "removeImage" => e.remove_image(s)
+                "setLayerZoomRange" => { let _ = try e.set_zoom_range(s, b.as_f64() ?? 0.0, c.as_f64() ?? 24.0) }
+                "setGlobalStateProperty" => e.set_global_state(s, b)
+                "setLight" => e.set_light(a)
+                "setTerrain" => { let _ = try e.set_terrain(a) }
+                "setFeatureState" => e.set_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" }, b)
+                "removeFeatureState" => e.remove_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" })
+                "setZoom" => { cam.zoom = a.as_f64() ?? 0.0 }
+                "setPitch" => { cam.pitch = a.as_f64() ?? 0.0 }
+                "setBearing" => { cam.bearing = a.as_f64() ?? 0.0 }
+                "setCenter" => { if bloodmap.Value.from_json(a) is .List(xs) { if xs.len() > 1 { if xs[0] is .Num(x) && xs[1] is .Num(y) {
+                    cam.lng = x
+                    cam.lat = y
+                } } } }
+                "addImage" => {
+                    let path = "local://${(b.as_str() ?? "").replace("./", "")}"
+                    let loaded = bloodmap.host.Files.load([path], .Fixed)
+                    if loaded[0] is .Ok(data) { let _ = try e.add_image(s, data, c) }
+                }
+                "setStyle" => {
+                    let text = if s.starts_with("local://") { bloodmap.host.Files.load([s], .Fixed) } else { [] }
+                    let made: Option<bloodmap.style.Style> = if text.is_empty() { try bloodmap.style.read(std.bytes.of_str("$a")) } else if text[0] is .Ok(t) { try bloodmap.style.read(t) } else { .None }
+                    if made is .Some(style) {
+                        let next: Option<bloodmap.host.Engine> = try bloodmap.host.Engine.with_style("$dir/style.json", style, cam.scale)
+                        match move next {
+                            .Some(n) => { e = move n }
+                            .None => ()
+                        }
+                        e.tick(now)
+                    }
+                }
+                _ => return .Skipped("uses $name")
+            }
+        }
+    }
+    cam = cam.sane()
+    e.prepare(cam)
+    if !timed { now += 5000.0 }
+    e.tick(now)
+    let f = bloodmap.gfx.Renderer.draw(e.world.compose(cam), e.world.assets)
+    let made: Option<Vec<u8>> = try bloodmap.host.png(f)
+    if made is .Some(p) && !out.is_empty() { let _ = try std.sys.Fs.write(out, p) }
+    let best = (1.0f64, 1.0f64)
+    let any = false
+    for name in ["expected.png", "expected-1.png", "expected-2.png", "expected-3.png", "expected-4.png", "expected-5.png", "expected-swiftshader.png"] {
+        let read: Option<Vec<u8>> = try std.sys.Fs.read("$dir/$name")
+        let .Some(raw) = read else { continue }
+        let pic: Option<image.Image> = try image.decode(raw, .default())
+        let .Some(want) = pic else { continue }
+        any = true
+        let d = compared(f, want)
+        if d.1 < best.1 || (d.1 == best.1 && d.0 < best.0) { best = d }
+    }
+    if !any { return .Skipped("no picture to compare with") }
+    .Off(best.1)
+}
+
+/// Every directory under `dir` with a test in it.
+priv fn tests_in(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    // A file has nothing in it, so this ends by itself.
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let .Some(entries) = all else { return }
+    let names: Vec<str> = [e.name.clone() for e in entries]
+    if names.contains("style.json") {
+        out.push(dir.clone())
+        return
+    }
+    names.sort()
+    for n in names { tests_in("$dir/$n", mut out) }
+}
+
+priv fn percent(part: u64, all: u64) -> str { std.text.fmt_f64_fixed(part.to_f64() * 100.0 / std.num.max(all, 1).to_f64(), 1) }
+
+priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, bloodmap.gfx.Renderer } fails { bloodmap.host.BadArgument, std.sys.IoError } {
+    let limit = bloodmap.host.number(c.limit, "--limit")?
+    let root = "${c.tests}/render/tests"
+    let all: Vec<str> = []
+    tests_in(root, mut all)
+    if all.is_empty() { fail bloodmap.host.BadArgument { what: "there are no tests in $root" } }
+    let done: u64 = 0
+    let within: [u64; 4] = [0, 0, 0, 0]
+    let skipped: u64 = 0
+    provide { Assets("${c.tests}/assets") } {
+        for dir in all {
+            let name = dir[root.len() + 1..].clone()
+            if !name.contains(c.only) { continue }
+            match run(dir, if c.out.is_empty() { "" } else { "${c.out}/${name.replace("/", "~")}.png" }) {
+                .Off(share) => {
+                    done += 1
+                    for i in 0..4u64 { if share <= [0.0f64, 0.002, 0.01, 0.05][i] { within[i] += 1 } }
+                    if share > limit { std.sys.Stdio.write_out("${percent((share * 10000.0).to_u64(), 10000)}%  $name\n")? }
+                }
+                .Skipped(why) => {
+                    skipped += 1
+                    if limit < 0.0 { std.sys.Stdio.write_out("skipped: $why  $name\n")? }
+                }
+                .Broken(why) => {
+                    done += 1
+                    std.sys.Stdio.write_out("$why  $name\n")?
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("\n$done tests drawn, $skipped skipped. Pixels unlike any of the expected ones next to them:\n")?
+    for i in 0..4u64 { std.sys.Stdio.write_out("  ${["none", "at most 0.2%", "at most 1%", "at most 5%"][i]}: ${within[i]} (${percent(within[i], done)}%)\n")? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodmap.soft.Cpu } {
+        try {
+            compare(cli.parse<Conform>(std.os.args())?)?
+            0
+        } catch {
+            bloodmap.host.BadArgument { what } => complain(what),
+            std.sys.IoError { path, .. } => complain("cannot write $path"),
+            u => cli.report(u),
+        }
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("conform: $what")
+    1
+}

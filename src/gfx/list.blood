@@ -19,7 +19,7 @@ pub struct Bounds { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
 /// How the outline of a distance field is drawn: `scale` device pixels to a texel, `grow` device
 /// pixels fatter, the last `blur` of them fading.
 @derive(Copy)
-pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64 }
+pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64, pub hollow: bool = false }
 
 pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
 
@@ -53,25 +53,26 @@ pub struct Knot { pub x: f32, pub y: f32, pub z: f32, pub u: f32, pub v: f32, pu
 @derive(Copy)
 pub struct Fold { pub upper: u32, pub lower: u32, pub cells: u32, pub y0: f32, pub y1: f32, pub loose: bool }
 
-/// The air around a ball of radius 1. The ray through device pixel `(x, y)` leaves `eye` along
-/// `from + right x + down y`, everything relative to the middle of the ball.
+/// The air around a ball of radius 1, lit from far away in the direction of `sun`. The ray through
+/// device pixel `(x, y)` leaves `eye` along `from + right x + down y`, everything relative to the
+/// middle of the ball. `strength` goes from 0 to 1.
 @derive(Copy)
 pub struct Glow {
     pub eye: (f64, f64, f64)
     pub from: (f64, f64, f64)
     pub right: (f64, f64, f64)
     pub down: (f64, f64, f64)
-    pub color: bloodmap.color.Rgba
-    /// What is behind it all.
-    pub space: bloodmap.color.Rgba
+    pub sun: (f64, f64, f64)
+    pub strength: f64
 }
 
 @derive(Copy)
 pub enum Cmd {
     Clear { color: bloodmap.color.Rgba }
     /// Fills the union of contours `from..to`. Outlines wound the other way cut holes. A `crisp`
-    /// shape covers pixels wholly or not at all.
-    Fill { from: u64, to: u64, color: bloodmap.color.Rgba, crisp: bool = false }
+    /// shape covers pixels wholly or not at all. With a `fence`, one more than an index into
+    /// `fences`, only pixels with their middle inside it are painted.
+    Fill { from: u64, to: u64, color: bloodmap.color.Rgba, crisp: bool = false, fence: u32 = 0 }
     /// Paints `faces[from..to]`. Only inside a `Begin` with `solid`, where nearer faces hide
     /// farther ones whatever the order, and faces that share an edge join without a seam.
     Faces { from: u64, to: u64 }
@@ -96,7 +97,7 @@ pub enum Cmd {
     /// Paints `stamps[from..to]` in order, all out of one texture.
     Stamps { from: u64, to: u64, texture: u64 }
     /// Draws a signed-distance glyph, `grow` device pixels fatter than its outline.
-    Glyph { glyph: u64, inv: Mat3, bounds: Bounds, color: bloodmap.color.Rgba, scale: f64, grow: f64, blur: f64 }
+    Glyph { glyph: u64, inv: Mat3, bounds: Bounds, color: bloodmap.color.Rgba, scale: f64, grow: f64, blur: f64, hollow: bool }
     /// Blends each row of the picture with its own colour: `tints[from + y]` for row `y`. In a
     /// picture turned by an angle rows run across it: the one of pixel `(x, y)` is
     /// `turn.0 x + turn.1 y + turn.2`. A `bare` one leaves the ground of `Land` alone.
@@ -134,6 +135,8 @@ pub struct List {
     pub inks: Vec<u32>
     pub fields: Vec<Field>
     pub skins: Vec<Skin>
+    /// Quadrilaterals, none of them bent inwards.
+    pub fences: Vec<(V2, V2, V2, V2)>
     pub knots: Vec<Knot>
     pub folds: Vec<Fold>
     pub glows: Vec<Glow>
@@ -143,10 +146,71 @@ pub struct List {
 }
 
 pub fn List.new(width: u64, height: u64) -> List {
-    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
 }
 
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
+
+/// The same, but `by` pixels larger all around: outlines that share an edge then leave no gap where
+/// both cover half a pixel. Their inside is on the right going along them, with y down. Sides that
+/// are `still`, by the number of the point they begin at, stay where they are; none are when it is
+/// empty.
+pub fn List.close_wide(mut l: List, by: f64, still: [bool]) {
+    let from = l.open
+    let n = l.pts.len() - from
+    if n >= 3 {
+        let grow = by.to_f32()
+        let first = l.pts[from]
+        let end = n
+        while end > 1 && l.pts[from + end - 1].x == first.x && l.pts[from + end - 1].y == first.y { end -= 1 }
+        let on: u64 = 1
+        while on < end && l.pts[from + on].x == first.x && l.pts[from + on].y == first.y { on += 1 }
+        // The sides into and out of the first point.
+        let (ax, ay) = heading(l.pts[from + end - 1], first)
+        let am = if still.is_empty() || !still[end - 1] { grow } else { 0.0 }
+        let here = first
+        let i: u64 = 0
+        let home = first
+        while i < end {
+            // Points on top of each other move together.
+            let k = i + 1
+            while k < end && l.pts[from + k].x == here.x && l.pts[from + k].y == here.y { k += 1 }
+            let next = if k < end { l.pts[from + k] } else { first }
+            let (bx, by_) = heading(here, next)
+            let bm = if still.is_empty() || !still[k - 1] { grow } else { 0.0 }
+            let c = ax * bx + ay * by_
+            let free = 1.0 - c * c
+            // Where the two sides meet once both have moved, but sharp corners do not run away.
+            let (x, y) = if free < 0.1 || c < -0.6 {
+                let m = (am + bm) / 2.0
+                let len = std.f32.max(std.f32.sqrt(2.0 + 2.0 * c), 0.7)
+                ((ay + by_) * m / len, (-ax - bx) * m / len)
+            } else {
+                let u = (am - bm * c) / free
+                let v = (bm - am * c) / free
+                (ay * u + by_ * v, -ax * u - bx * v)
+            }
+            let to = V2 { x: here.x + x, y: here.y + y }
+            for j in i..k { l.pts[from + j] = to }
+            if i == 0 { home = to }
+            ax = bx
+            ay = by_
+            am = bm
+            here = next
+            i = k
+        }
+        for j in end..n { l.pts[from + j] = home }
+    }
+    l.close()
+}
+
+/// The unit vector from `a` to `b`.
+priv fn heading(a: V2, b: V2) -> (f32, f32) {
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let len = std.f32.sqrt(x * x + y * y)
+    if len <= 0.0 { (0.0, 0.0) } else { (x / len, y / len) }
+}
 
 /// Closes the outline made of the points added since the last one, dropping degenerate ones.
 pub fn List.close(mut l: List) {
@@ -182,6 +246,12 @@ pub fn List.mark(l: List) -> u64 { l.contours.len() }
 pub fn List.fill(mut l: List, from: u64, color: bloodmap.color.Rgba) {
     let to = l.contours.len()
     if to > from && color.a > 0.0 { l.cmds.push(.Fill { from, to, color }) }
+}
+
+/// The same behind a fence.
+pub fn List.fenced(mut l: List, from: u64, color: bloodmap.color.Rgba, fence: u32) {
+    let to = l.contours.len()
+    if to > from && color.a > 0.0 { l.cmds.push(.Fill { from, to, color, fence }) }
 }
 
 /// Adds a face made of every contour since `from`.
@@ -249,9 +319,9 @@ pub fn List.join(mut l: List, other: List) {
     let base = l.contours.len()
     l.append(other)
     if n == 0 || n >= l.cmds.len() { return }
-    if l.cmds[n - 1] is .Fill { from, to, color, crisp } {
-        if l.cmds[n] is .Fill { from: next, to: end, color: same, .. } {
-            if to == base && next == base && color == same {
+    if l.cmds[n - 1] is .Fill { from, to, color, crisp, fence } {
+        if l.cmds[n] is .Fill { from: next, to: end, color: same, fence: other, .. } {
+            if fence == 0 && other == 0 && to == base && next == base && color == same {
                 l.cmds[n - 1] = .Fill { from, to: end, color, crisp }
                 let _ = try l.cmds.remove(n)
             }
@@ -283,6 +353,8 @@ pub fn List.append(mut l: List, other: List) {
     let by = pts.to_u32()
     for c in other.contours { l.contours.push(Contour { from: c.from + by, to: c.to + by, y0: c.y0, y1: c.y1 }) }
     let on = base.to_u32()
+    let fences = l.fences.len().to_u32()
+    l.fences.append_copy(other.fences)
     let skins = l.skins.len().to_u32()
     l.skins.append_copy(other.skins)
     for f in other.faces { l.faces.push(Face { from: f.from + on, to: f.to + on, skin: if f.skin > 0 { f.skin + skins } else { 0 }, ..f }) }
@@ -297,7 +369,7 @@ pub fn List.append(mut l: List, other: List) {
     l.open = l.pts.len()
     for c in other.cmds {
         l.cmds.push(match c {
-            .Fill { from, to, color, crisp } => .Fill { from: from + base, to: to + base, color, crisp }
+            .Fill { from, to, color, crisp, fence } => .Fill { from: from + base, to: to + base, color, crisp, fence: if fence > 0 { fence + fences } else { 0 } }
             .Faces { from, to } => .Faces { from: from + faces, to: to + faces }
             .Pattern { from, to, texture, src, inv, opacity, ink } => .Pattern { from: from + base, to: to + base, texture, src, inv, opacity, ink }
             .Along { from, to, steps: s, end, inv, half, blur, strip, opacity } => .Along {
@@ -308,7 +380,7 @@ pub fn List.append(mut l: List, other: List) {
                 inv,
                 half,
                 blur,
-                strip: if strip is .Ramp { lut, length } { .Ramp { lut: lut + inks, length } } else { strip },
+                strip: if strip is .Ramp { lut, start, length } { .Ramp { lut: lut + inks, start, length } } else { strip },
                 opacity,
             }
             .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => .Image { texture, src, inv, bounds, opacity, tiled, tone: if tone > 0 { tone + tones.to_u32() } else { 0 }, sharp, ink, edge }
@@ -381,7 +453,26 @@ pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [] }
 /// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
 pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }
 
-/// The picture as bytes: red, green, blue, alpha.
+/// The same over a colour that shows wherever nothing covers it, for places that cannot take a
+/// picture one can see through.
+pub fn Frame.over(f: Frame, back: (u8, u8, u8)) -> Vec<u8> needs { std.tasks.Tasks } {
+    let chunk: u64 = 65_536
+    let (r, g, b): (u32, u32, u32) = (back.0.to_u32(), back.1.to_u32(), back.2.to_u32())
+    let out: Vec<u8> = Vec.filled(f.px.len() * 4, 255)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part =>
+        for k in 0..part.len() / 4 {
+            let p = f.px[i * chunk + k]
+            // Colours are multiplied by their alpha already.
+            let gap = 255 - (p >> 24)
+            part[k * 4] = std.num.min((p & 255) + (r * gap + 127) / 255, 255).to_u8()
+            part[k * 4 + 1] = std.num.min(((p >> 8) & 255) + (g * gap + 127) / 255, 255).to_u8()
+            part[k * 4 + 2] = std.num.min(((p >> 16) & 255) + (b * gap + 127) / 255, 255).to_u8()
+        }
+    })
+    out
+}
+
+/// The picture as bytes: red, green, blue, alpha. Colours are multiplied by it.
 pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
     let chunk: u64 = 65_536
     let out: Vec<u8> = Vec.filled(f.px.len() * 4, 0)
@@ -400,4 +491,17 @@ pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
 /// Turns display lists into pixels. Swap the layer to swap the renderer.
 pub shareable service Renderer {
     fn draw(list: List, assets: Assets) -> Frame
+}
+
+test "outlines grow all around" {
+    let l = List.new(100, 100)
+    for (x, y) in [(10.0f64, 10.0f64), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0), (10.0, 10.0)] { l.point(x, y) }
+    l.close_wide(0.5, [])
+    let c = l.contours[0]
+    let corners = [(l.pts[i].x, l.pts[i].y) for i in 0..5u64]
+    assert corners == [(9.5, 9.5), (20.5, 9.5), (20.5, 20.5), (9.5, 20.5), (9.5, 9.5)] && c.y0 == 9.5 && c.y1 == 20.5
+    // But not where they are cut off.
+    for (x, y) in [(10.0f64, 10.0f64), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)] { l.point(x, y) }
+    l.close_wide(0.5, [false, true, false, false])
+    assert [(l.pts[i].x, l.pts[i].y) for i in 5..9u64] == [(9.5, 9.5), (20.0, 9.5), (20.0, 20.5), (9.5, 20.5)]
 }

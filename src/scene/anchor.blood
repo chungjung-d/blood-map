@@ -69,58 +69,168 @@ pub struct Anchor {
     clear: f64
     /// CSS pixels to a tile unit.
     unit: f64
+    /// Which tile of the zoom level it would be in, when the data comes in one piece.
+    cell: u64
     /// The line on the ground, in tile units, and on screen.
     flat: Option<Road>
     seen: Option<Road>
 }
 
-/// The visual middle of a polygon's outer ring.
-priv fn centroid(ring: [bloodmap.tile.Pt]) -> bloodmap.tile.Pt {
-    let area = 0.0
-    let x = 0.0
-    let y = 0.0
-    let o = ring[0]
-    for i in 1..ring.len() {
-        let a = ring[i - 1]
-        let b = ring[i]
-        let k = (a.x - o.x) * (b.y - o.y) - (b.x - o.x) * (a.y - o.y)
-        area += k
-        x += (a.x + b.x - 2.0 * o.x) * k
-        y += (a.y + b.y - 2.0 * o.y) * k
+/// How far `(x, y)` is inside the rings; negative outside.
+priv fn depth_in(src: bloodmap.tile.Layer, rings: (u64, u64), x: f64, y: f64) -> f64 {
+    let odd = false
+    let best = 1.0e300
+    for part in rings.0..rings.1 {
+        let ring = src.part(part)
+        for i in 1..ring.len() {
+            let a = ring[i - 1]
+            let b = ring[i]
+            if (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x { odd = !odd }
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len2 = dx * dx + dy * dy
+            let t = if len2 > 0.0 { std.f64.clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+            let ex = x - a.x - dx * t
+            let ey = y - a.y - dy * t
+            best = std.f64.min(best, ex * ex + ey * ey)
+        }
     }
-    if area == 0.0 { return o }
-    bloodmap.tile.Pt { x: o.x + x / area / 3.0, y: o.y + y / area / 3.0 }
+    std.f64.sqrt(best) * if odd { 1.0 } else { -1.0 }
+}
+
+/// The point of a polygon that is farthest from its border, to within `least` units: where a label
+/// has the most room.
+priv fn deepest(src: bloodmap.tile.Layer, rings: (u64, u64), least: f64) -> bloodmap.tile.Pt {
+    let box = bloodmap.tile.Box2.empty()
+    for q in src.part(rings.0) { box = box.with(q) }
+    let size = std.f64.min(box.x1 - box.x0, box.y1 - box.y0)
+    if size <= 0.0 { return bloodmap.tile.Pt { x: box.x0, y: box.y0 } }
+    // Squares by the depth of their middle, the half of their side and the most depth they can have.
+    let open: Vec<(f64, f64, f64, f64)> = []
+    let half = size / 2.0
+    let x = box.x0
+    while x < box.x1 {
+        let y = box.y0
+        while y < box.y1 {
+            let d = depth_in(src, rings, x + half, y + half)
+            open.push((x + half, y + half, half, d + half * 1.414_213_562))
+            y += size
+        }
+        x += size
+    }
+    let at = bloodmap.tile.Pt { x: (box.x0 + box.x1) / 2.0, y: (box.y0 + box.y1) / 2.0 }
+    let best = depth_in(src, rings, at.x, at.y)
+    for _ in 0..500 {
+        // The most promising one.
+        let top: u64 = 0
+        for i in 1..open.len() { if open[i].3 > open[top].3 { top = i } }
+        if open.is_empty() { break }
+        let (cx, cy, h, most) = open[top]
+        open[top] = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        if most - best <= least { break }
+        let k = h / 2.0
+        let near: [(f64, f64); 4] = [(cx - k, cy - k), (cx + k, cy - k), (cx - k, cy + k), (cx + k, cy + k)]
+        let d = most - h * 1.414_213_562
+        if d > best {
+            best = d
+            at = bloodmap.tile.Pt { x: cx, y: cy }
+        }
+        for (u, v) in near { open.push((u, v, k, depth_in(src, rings, u, v) + k * 1.414_213_562)) }
+    }
+    at
 }
 
 /// Half-open, so a point on a tile edge belongs to one tile only.
 priv fn owns(b: bloodmap.tile.Box2, p: bloodmap.tile.Pt) -> bool { p.x >= b.x0 && p.x < b.x1 && p.y >= b.y0 && p.y < b.y1 }
 
 priv fn on_screen(cam: Camera, x: f64, y: f64) -> bool {
-    let m = 64.0 * cam.scale
+    // A long text reaches into view from far beside it.
+    let m = 200.0 * cam.scale
     x > -m && y > -m && x < cam.width.to_f64() * cam.scale + m && y < cam.height.to_f64() * cam.scale + m
 }
 
-/// Anchors every `spacing` tile units along `line`, or its middle when it is short; with how far
-/// along each is.
-priv fn along(line: [bloodmap.tile.Pt], spacing: f64, need: f64, middle: bool) -> Vec<(bloodmap.tile.Pt, f64)> {
-    let total = 0.0
-    for i in 1..line.len() { total += std.f64.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y) }
-    let out: Vec<(bloodmap.tile.Pt, f64)> = []
-    if total < need || total == 0.0 { return out }
-    let next = if middle || total < spacing * 1.5 { total / 2.0 } else { spacing / 2.0 }
-    let step = if middle || total < spacing * 1.5 { total } else { spacing }
+/// How symbols are strung along the lines of a feature. Lengths are tile units.
+pub struct Row {
+    pub spacing: f64
+    /// How long the symbol is, and how much of the line stays free before the first one.
+    pub label: f64
+    pub before: f64
+    /// The line may turn no more than `bend` within `window` where there is text.
+    pub window: f64
+    pub bend: f64
+    /// Only one, in the middle.
+    pub middle: bool
+}
+
+/// Whether the line is straight enough around `s` for the symbol to stand there.
+priv fn is_calm(p: Path, s: f64, r: Row) -> bool {
+    if r.window <= 0.0 { return true }
+    let from = s - r.label / 2.0
+    let to = s + r.label / 2.0
     let sum = 0.0
-    for i in 1..line.len() {
-        let a = line[i - 1]
-        let b = line[i]
-        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
-        while len > 0.0 && next <= sum + len {
-            if next > total - need / 2.0 { return out }
-            let t = (next - sum) / len
-            if next >= need / 2.0 - 1.0e-9 { out.push((bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, next)) }
-            next += step
+    let held: Vec<(f64, f64)> = []
+    let first: u64 = 0
+    for i in 1..p.pts.len() {
+        if i + 1 >= p.pts.len() || p.at[i] >= to { break }
+        if p.at[i] <= from { continue }
+        let a = p.pts[i - 1]
+        let b = p.pts[i]
+        let c = p.pts[i + 1]
+        let turn = std.f64.atan2(c.y - b.y, c.x - b.x) - std.f64.atan2(b.y - a.y, b.x - a.x)
+        turn = std.f64.abs(std.f64.rem_euclid(turn + std.f64.PI, std.f64.TAU) - std.f64.PI)
+        held.push((p.at[i], turn))
+        sum += turn
+        while p.at[i] - held[first].0 > r.window {
+            sum -= held[first].1
+            first += 1
         }
-        sum += len
+        if sum > r.bend { return false }
+    }
+    true
+}
+
+/// Places for symbols along `line`, a piece of a tile that ends at `box`, with how far along each is.
+priv fn stations(line: [bloodmap.tile.Pt], r: Row, box: bloodmap.tile.Box2) -> Vec<(bloodmap.tile.Pt, f64)> {
+    let out: Vec<(bloodmap.tile.Pt, f64)> = []
+    let .Some(p) = Path.new(line) else { return out }
+    let total = p.at[p.at.len() - 1]
+    if r.middle {
+        let (x, y, _) = p.point(total / 2.0)
+        if total >= r.label && is_calm(p, total / 2.0, r) { out.push((bloodmap.tile.Pt { x, y }, total / 2.0)) }
+        return out
+    }
+    let start = line[0]
+    // A line that comes in from the next tile goes on with the rhythm it had there.
+    let continued = start.x == box.x0 || start.x == box.x1 || start.y == box.y0 || start.y == box.y1
+    let step = if r.spacing - r.label < r.spacing / 4.0 { r.label + r.spacing / 4.0 } else { r.spacing }
+    if step <= 0.0 { return out }
+    let first = if continued { step / 2.0 } else { std.f64.rem_euclid(r.label / 2.0 + r.before, step) }
+    for start in [first, total / 2.0] {
+        let s = start
+        while s < total {
+            let (x, y, _) = p.point(s)
+            if owns(box, bloodmap.tile.Pt { x, y }) && s - r.label / 2.0 >= 0.0 && s + r.label / 2.0 <= total && is_calm(p, s, r) { out.push((bloodmap.tile.Pt { x, y }, s)) }
+            s += step
+        }
+        // When nothing fits, the middle is worth a try.
+        if !out.is_empty() || continued { break }
+    }
+    out
+}
+
+/// The pieces of `line` inside `box`.
+priv fn pieces_in(line: [bloodmap.tile.Pt], box: bloodmap.tile.Box2) -> Vec<Vec<bloodmap.tile.Pt>> {
+    let out: Vec<Vec<bloodmap.tile.Pt>> = []
+    let last: Option<bloodmap.tile.Pt> = .None
+    for i in 1..line.len() {
+        let .Some((a, b)) = trimmed(box, line[i - 1], line[i]) else {
+            last = .None
+            continue
+        }
+        let goes_on = if last is .Some(p) { p.x == a.x && p.y == a.y } else { false }
+        if goes_on { out[out.len() - 1].push(b) } else { out.push([a, b]) }
+        last = .Some(b)
     }
     out
 }
@@ -157,22 +267,27 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
     let clear = d.air.clear(far)
     if clear < FAINT || !on_screen(d.cam, x, y) { return .None }
     if !level && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
-    .Some(Anchor { at: p, mat, x, y, far, clear, unit: fit.unit, flat: .None, seen: .None })
+    .Some(Anchor { at: p, mat, x, y, far, clear, unit: fit.unit, cell: 0, flat: .None, seen: .None })
 }
 
 /// Every point the symbol of feature `f` stands at.
 pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64) -> Vec<Anchor> {
     let out: Vec<Anchor> = []
     let feature = src.features[f]
-    let stop = if feature.kind is .Point { feature.parts.1 } else { std.num.min(feature.parts.0 + 1, feature.parts.1) }
-    for part in feature.parts.0..stop {
+    let part = feature.parts.0
+    while part < feature.parts.1 {
         let run = src.part(part)
+        // A polygon and its holes are one place, a line one at its start.
+        let next = part + 1
+        if feature.kind is .Polygon { while next < feature.parts.1 && bloodmap.tile.signed_area(src.part(next)) < 0.0 { next += 1 } }
+        let rings = (part, next)
+        part = next
         if run.is_empty() { continue }
         let count = if feature.kind is .Point { run.len() } else { 1 }
         for i in 0..count {
             let p = match feature.kind {
-                .Polygon => centroid(run)
-                .Line => run[run.len() / 2]
+                .Polygon => deepest(src, rings, 2.0 / fit.unit)
+                .Line => run[0]
                 .Point => run[i]
             }
             match move d.anchor(w, fit, p, up) {
@@ -184,39 +299,63 @@ pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, 
     out
 }
 
-/// Every place along the lines of feature `f`. `need` is the length of the symbol in tile units.
-pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64, spacing: f64, need: f64) -> Vec<Anchor> {
+/// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them. Data
+/// that comes in one piece is looked at in `cells` to a side, as if it were cut into tiles.
+pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, fit: Fit, up: f64, row: Row, cells: f64) -> Vec<Anchor> {
     let out: Vec<Anchor> = []
     let feature = src.features[f]
-    let whole_zoom = fit.unit / std.f64.exp2(d.cam.zoom - std.f64.floor(d.cam.zoom))
     // The line is only looked at the way it is used.
     let flat = d.text.lies || d.icon.lies
     let seen = !d.text.lies || !d.icon.lies
+    let boxes: Vec<(u64, bloodmap.tile.Box2)> = []
+    if cells <= 1.0 { boxes.push((0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })) } else {
+        let side = src.extent / cells
+        let b = feature.bounds
+        if instead is .Some(l) { for q in l { b = b.with(q) } }
+        b = b.within(fit.view.grow(side / 2.0))
+        let y = std.f64.floor(b.y0 / side)
+        while y <= std.f64.floor(b.y1 / side) {
+            let x = std.f64.floor(b.x0 / side)
+            while x <= std.f64.floor(b.x1 / side) {
+                if boxes.len() < 400 { boxes.push(((std.f64.rem_euclid(y, 65536.0) * 65536.0 + std.f64.rem_euclid(x, 65536.0)).to_u64(), bloodmap.tile.Box2 { x0: x * side, y0: y * side, x1: (x + 1.0) * side, y1: (y + 1.0) * side })) }
+                x += 1.0
+            }
+            y += 1.0
+        }
+    }
     for part in feature.parts.0..feature.parts.1 {
-        let line = src.part(part)
-        if line.len() < 2 { continue }
-        for (p, s) in along(line, spacing / whole_zoom, need, d.centred) {
-            match move d.anchor(w, fit, p, up) {
-                .Some(a) => {
-                    if seen {
-                        match move (if d.stage.is_flat() { project(line, a.mat) } else { d.drawn(w, fit, line, up) }) {
-                            .Some(path) => {
-                                // Pitch bends lengths, so find the anchor on the projected path again.
-                                let at = nearest(path, a.x, a.y)
-                                a.seen = .Some(Road { path: move path, at })
+        let whole = if instead is .Some(l) { l.view_of() } else { src.part(part) }
+        if whole.len() < 2 { continue }
+        for (cell, box) in boxes {
+            // What is in the middle of a line may be so of all of it that the tile has.
+            let runs: Vec<Vec<bloodmap.tile.Pt>> = if row.middle && cells <= 1.0 { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
+            for line in runs {
+                for (p, s) in stations(line.view_of(), row, box) {
+                    if !owns(box, p) { continue }
+                    match move d.anchor(w, fit, p, up) {
+                        .Some(a) => {
+                            a.cell = cell
+                            if seen {
+                                match move (if d.stage.is_flat() { project(line.view_of(), a.mat) } else { d.drawn(w, fit, line.view_of(), up) }) {
+                                    .Some(path) => {
+                                        // Pitch bends lengths, so find the anchor on the projected path again.
+                                        let at = nearest(path, a.x, a.y)
+                                        a.seen = .Some(Road { path: move path, at })
+                                    }
+                                    .None => if !flat { continue }
+                                }
                             }
-                            .None => if !flat { continue }
+                            if flat {
+                                match move Path.new(line.view_of()) {
+                                    .Some(path) => { a.flat = .Some(Road { path: move path, at: s }) }
+                                    .None => ()
+                                }
+                            }
+                            out.push(move a)
                         }
+                        .None => ()
                     }
-                    if flat {
-                        match move Path.new(line) {
-                            .Some(path) => { a.flat = .Some(Road { path: move path, at: s }) }
-                            .None => ()
-                        }
-                    }
-                    out.push(move a)
                 }
-                .None => ()
             }
         }
     }
@@ -245,5 +384,21 @@ test "a path knows where it is" {
     let (x, y, a) = p.point(15.0)
     assert x == 10.0 && y == 5.0 && std.f64.abs(a - std.f64.PI / 2.0) < 1.0e-9
     assert nearest(p, 12.0, 4.0) == 14.0
-    assert along(line, 8.0, 2.0, false).len() == 2 && along(line, 8.0, 2.0, true).len() == 1
+    let box = bloodmap.tile.Box2 { x0: -5.0, y0: -5.0, x1: 50.0, y1: 50.0 }
+    let row = Row { spacing: 8.0, label: 2.0, before: 1.0, window: 0.0, bend: 1.0, middle: false }
+    // At 2, 10 and 18, or only in the middle.
+    assert stations(line, row, box).len() == 3 && stations(line, Row { middle: true, ..row }, box).len() == 1
+    // Text does not go around so sharp a corner.
+    assert [s.1 for s in stations(line, Row { window: 3.0, ..row }, box)] == [2.0, 18.0]
+    assert pieces_in(line, bloodmap.tile.Box2 { x0: 2.0, y0: -1.0, x1: 20.0, y1: 4.0 })[0].len() == 3
+}
+
+test "the deepest point of a polygon is where a label has room" {
+    // An L: its corner is the widest place.
+    let ring: Vec<(f64, f64)> = [(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (10.0, 10.0), (10.0, 30.0), (0.0, 30.0), (0.0, 0.0)]
+    let l = bloodmap.tile.Layer.new("", 100.0)
+    for (x, y) in ring { l.pts.push(bloodmap.tile.Pt { x, y }) }
+    l.end_part()
+    let p = deepest(l, (0, 1), 0.01)
+    assert depth_in(l, (0, 1), p.x, p.y) > 5.8 && depth_in(l, (0, 1), 20.0, 20.0) < 0.0
 }

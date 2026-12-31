@@ -19,8 +19,9 @@ priv fn over(dst: u32, src: u32, a: u32) -> u32 {
 
 priv fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
 
-/// One band's working state: rows `top..top + h` of a picture `w` wide.
-pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain> }
+/// One band's working state: rows `top..top + h` of a picture `w` wide. When it is `layered` there
+/// are several solid groups, and `past` says how near those painted so far come.
+pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain>, layered: bool, past: Vec<f32> }
 
 /// Where the faces of a solid group collect: allocated once, and cleared only where touched.
 pub struct Solid { px: Vec<u32>, depth: Vec<Front>, top: u64, bottom: u64, veiled: bool }
@@ -86,6 +87,31 @@ priv fn level(g: bloodmap.gfx.Sdf, x: i64, y: i64) -> f32 {
     g.dist[y.to_u64() * g.w + x.to_u64()].to_f32()
 }
 
+/// For each of `h` rows from `top` on which pixels have their middle inside `q`: from one to before
+/// another.
+priv fn fenced_rows(q: (bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2), top: f32, w: u64, h: u64) -> Vec<(u64, u64)> {
+    let ends: [(bloodmap.gfx.V2, bloodmap.gfx.V2); 4] = [(q.0, q.1), (q.1, q.2), (q.2, q.3), (q.3, q.0)]
+    let out: Vec<(u64, u64)> = Vec.with_capacity(h)
+    for i in 0..h {
+        let y = top + i.to_f32() + 0.5
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for (a, b) in ends {
+            if (a.y > y) == (b.y > y) { continue }
+            let x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)
+            lo = std.f32.min(lo, x)
+            hi = std.f32.max(hi, x)
+        }
+        if hi <= lo {
+            out.push((0, 0))
+            continue
+        }
+        let wide = w.to_f32()
+        out.push((std.f32.clamp(std.f32.ceil(lo - 0.5), 0.0, wide).to_u64(), std.f32.clamp(std.f32.ceil(hi - 0.5), 0.0, wide).to_u64()))
+    }
+    out
+}
+
 priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
     let w = b.w
     let top = b.top.to_f64()
@@ -115,11 +141,23 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         .Land { .. } => land(mut b, list, runs)
         .Cloth(scene) => lay_cloth(b, mut px, scenes[scene])
         .Haze(from) => haze(b, mut px, list.tints.view_of()[from..from + 256])
-        .Air(i) => glow(b, mut px, list.glows[i])
-        .Fill { color, crisp, .. } => {
+        .Air(i) => {
+            trim(b, mut px, list.glows[i])
+            if list.glows[i].strength > 0.0 { glow(b, mut px, list.glows[i]) }
+        }
+        .Fill { color, crisp, fence, .. } => {
             trace(mut b, list, runs)
             let src = pack(color)
             let alpha = color.a.to_f32()
+            if fence > 0 {
+                let rows = fenced_rows(list.fences[fence.to_u64() - 1], b.top.to_f32(), w, b.h)
+                b.mask.drain { y, x0, x1, c =>
+                    let a = std.num.max(x0, rows[y].0)
+                    let z = std.num.min(x1, rows[y].1)
+                    if z > a { blend(mut px[y * w + a..y * w + z], src, weight(if crisp { if c >= 0.5 { alpha } else { 0.0 } } else { c * alpha })) }
+                }
+                return
+            }
             if crisp {
                 let a = weight(alpha)
                 b.mask.drain { y, x0, x1, c => if c >= 0.5 { blend(mut px[y * w + x0..y * w + x1], src, a) } }
@@ -195,8 +233,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             let spot = spot_of(src)
             let rim = if tiled { 0.0 } else { 0.5 }
             let steps = (8.0 / 255.0 * edge.scale).to_f32()
-            let grow = (edge.grow + 0.5).to_f32()
-            let soft = (1.0 / (1.0 + edge.blur)).to_f32()
+            let shade = Rim.new(edge.grow, edge.blur, edge.hollow)
             for y in y0..y1 {
                 for x in x0..x1 {
                     let fx = x.to_f64() + 0.5
@@ -209,7 +246,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
                     let texel = sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled)
                     if ink != 0 {
-                        let c = std.f32.clamp((((texel >> 24).to_f32() - 191.25) * steps + grow) * soft, 0.0, 1.0)
+                        let c = shade.at(((texel >> 24).to_f32() - 191.25) * steps)
                         if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }
                         continue
                     }
@@ -219,13 +256,12 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         }
         .Dots { .. } => dots(mut px, w, b.h, top.to_f32(), list, runs)
         .Stamps { texture, .. } => stamps(mut px, w, b.h, top.to_f32(), list, assets.textures[texture], runs)
-        .Glyph { glyph, inv, bounds, color, scale, grow, blur } => {
+        .Glyph { glyph, inv, bounds, color, scale, grow, blur, hollow } => {
             let (x0, y0, x1, y1) = rows(b, bounds)
             let src = pack(color)
             let alpha = color.a.to_f32()
             let steps = (8.0 / 255.0 * scale).to_f32()
-            let edge = (grow + 0.5).to_f32()
-            let soft = (1.0 / (1.0 + blur)).to_f32()
+            let shade = Rim.new(grow, blur, hollow)
             if inv.g != 0.0 || inv.h != 0.0 {
                 // Text that lies on the ground.
                 for y in y0..y1 {
@@ -236,7 +272,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                         let (u, v) = inv.apply(fx, fy)
                         let d = distance(assets.glyphs[glyph], u, v)
                         if d <= 0.0 { continue }
-                        let a = weight(std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0) * alpha)
+                        let a = weight(shade.at((d - 191.25) * steps) * alpha)
                         if a > 0 { px[y * w + x] = over(px[y * w + x], src, std.num.min(a, 256)) }
                     }
                 }
@@ -248,7 +284,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let step = (x - x0).to_f64()
                     let d = distance(assets.glyphs[glyph], u0 + inv.a * step, v0 + inv.d * step)
                     if d <= 0.0 { continue }
-                    let c = std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0)
+                    let c = shade.at((d - 191.25) * steps)
                     let a = weight(c * alpha)
                     if a == 0 { continue }
                     let at = y * w + x
@@ -285,16 +321,22 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                 return
             }
             let hidden = !b.floor.is_empty()
+            if b.layered && b.past.is_empty() { b.past = Vec.filled(px.len(), 0.0) }
             for i in b.solid.top * w..std.num.max(b.solid.bottom, b.solid.top) * w {
                 let ink = b.solid.px[i]
                 if ink == 0 { continue }
                 b.solid.px[i] = 0
-                if !hidden && !b.solid.veiled {
+                if !hidden && !b.solid.veiled && !b.layered {
                     px[i] = layer(px[i], ink, a)
                     continue
                 }
                 let front = b.solid.depth[i]
                 if hidden { if front.z + front.give < b.floor[i].z * 0.998 { continue } }
+                if b.layered {
+                    // What stands in something of another layer shows where it comes out of it.
+                    if front.z + front.give < b.past[i] * 0.9995 { continue }
+                    if front.cover >= 0.5 { b.past[i] = std.f32.max(b.past[i], front.z) }
+                }
                 px[i] = layer(px[i], ink, weight(group.opacity.to_f32() * front.veil))
             }
         }
@@ -372,6 +414,10 @@ priv fn stamp(mut ink: [u32], mut depth: [Front], src: u32, c: f32, near: bloodm
             // Behind or beside: only what is still uncovered shows.
             ink[i] = dst + over(0, src, std.num.min(a, 255 - full))
             if front.cover < 0.5 { depth[i] = Front { z, give, cover: c, veil } }
+        } else if c >= 0.996 && front.cover >= 0.996 && give < front.give * 0.5 && z >= front.z - front.give - give {
+            // Both are here: a wall that ends at a roof of the same height does not show through it.
+            ink[i] = src
+            depth[i] = Front { z, give, cover: c, veil }
         } else if front.cover < 0.996 && z >= front.z - front.give - give {
             // The front surface goes on here, over something drawn earlier behind it.
             let more = std.f32.min(c, 1.0 - front.cover)
@@ -551,7 +597,7 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
             .Dots { from: d0, to: d1 } => {
                 for i in std.num.max(d0, p.lo)..std.num.min(d1, p.hi) {
                     let d = list.dots[i]
-                    let r = d.r + d.rim + 0.5
+                    let r = d.r + d.rim
                     note(mut out, cmd, i, (d.y - r).to_f64(), (d.y + r).to_f64())
                 }
             }
@@ -569,7 +615,24 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
     out
 }
 
-/// A band with more shapes than this is split again, into strips of `STRIP` rows. Near the horizon
+/// How a shape known by the distance to its edge is filled: grown by some pixels, blurred, and
+/// empty where the shape itself will be seen through.
+@derive(Copy)
+priv struct Rim { grow: f32, half: f32, hollow: bool }
+
+priv fn Rim.new(grow: f64, blur: f64, hollow: bool) -> Rim { Rim { grow: grow.to_f32(), half: if blur > 0.0 { (blur * 1.19 + 0.8).to_f32() } else { 0.0 }, hollow } }
+
+/// How much of a pixel `d` pixels inside the edge is covered.
+priv fn Rim.at(r: Rim, d: f32) -> f32 {
+    let c = if r.half > 0.0 {
+        let t = std.f32.clamp((d + r.grow + r.half) / (2.0 * r.half), 0.0, 1.0)
+        t * t * (3.0 - 2.0 * t)
+    } else { std.f32.clamp(d + r.grow + 0.5, 0.0, 1.0) }
+    // The hole starts a little inside, so that nothing shines through at the edge.
+    if r.hollow { std.f32.min(c, 1.0 - std.f32.clamp(d - 0.35, 0.0, 1.0)) } else { c }
+}
+
+/// A band with more shapes than this, and more than its share, is split again, into strips of `STRIP` rows. Near the horizon
 /// of a tilted view most of a map falls into one or two bands.
 const CROWD: u64 = 3000
 const STRIP: u64 = 4
@@ -580,7 +643,7 @@ priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32,
     match cmd {
         .Dots { .. } => {
             let d = list.dots[i]
-            let reach = d.r + d.rim + 0.5
+            let reach = d.r + d.rim
             d.y + reach > y0 && d.y - reach < y1
         }
         .Faces { .. } => list.faces[i].y1 > y0 && list.faces[i].y0 < y1
@@ -592,11 +655,11 @@ priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32,
 
 /// Paints rows `top..` of a picture `w` wide, `rows` being the pixels, with what `bins` hold for
 /// band `i`. `sift` when they also hold shapes of other rows.
-priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool) {
+priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) {
     let h = rows.len() / w
     let y0 = top.to_f32()
     let y1 = (top + h).to_f32()
-    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [] }
+    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [], layered, past: [] }
     // A command that was cut up is put back together before it runs.
     let split: Vec<u32> = []
     let last: u32 = 0
@@ -632,13 +695,21 @@ priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodma
     let pieces = cuts(list)
     let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, n) })
     let px: Vec<u32> = Vec.filled(w * list.height, 0)
+    let loads: Vec<u64> = Vec.filled(n, 0)
+    let all: u64 = 0
+    for b in bins { for i in 0..n { loads[i] += b[i].runs.len() } }
+    for l in loads { all += l }
+    // Splitting costs something for every shape, so only bands that others would wait for are split.
+    // Icons are different: in thin strips more of them are seen to hide each other.
+    let solids: u64 = 0
+    for c in list.cmds { if c is .Begin { solid, .. } { if solid { solids += 1 } } }
+    let layered = solids > 1
+    let crowd = if list.stamps.len() > CROWD { CROWD } else { std.num.max(CROWD, all / 24) }
     std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * BAND, { i, mut part =>
-        let shapes: u64 = 0
-        for g in 0..bins.len() { shapes += bins[g][i].runs.len() }
-        if shapes <= CROWD {
-            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false)
+        if loads[i] <= crowd {
+            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false, layered)
         } else {
-            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true) })
+            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true, layered) })
         }
     })
     bloodmap.gfx.Frame { width: w, height: list.height, px }

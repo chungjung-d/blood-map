@@ -224,38 +224,177 @@ pub fn haze(b: Band, mut px: [u32], tints: [bloodmap.color.Rgba]) {
 
 priv fn product(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { a.0 * b.0 + a.1 * b.1 + a.2 * b.2 }
 
-/// How thick the air around a globe is, in its radii.
-const AIR: f64 = 0.06
+/// Air like that of the earth, for a ball of radius 1: how high it reaches, how much of red, green and
+/// blue it scatters over a radius at the ground, how much haze does of all, and how fast both thin
+/// out with height.
+const REACH: f64 = 1.015_696
+const BLUE: (f64, f64, f64) = (35.0405, 82.823, 142.7104)
+const HAZE: f64 = 133.791
+const THIN: f64 = 796.375
+const THIN_HAZE: f64 = 5309.1667
+/// How strongly haze scatters straight on, and how bright the sun is.
+const AHEAD: f64 = 0.758
+const SUN: f64 = 22.0
+/// Steps along a ray through the air, and from each of them towards the sun.
+const STEPS: u64 = 5
+const SUNWARD: u64 = 3
 
-/// Paints what is around a globe, and smooths its edge.
+/// Light that the air adds.
+@derive(Copy)
+priv struct Veiled { r: f64, g: f64, b: f64 }
+
+const EMPTY: Veiled = Veiled { r: 0.0, g: 0.0, b: 0.0 }
+
+/// Where the ray from `o` along the unit vector `d` enters and leaves a ball of radius `r`.
+priv fn through_ball(o: (f64, f64, f64), d: (f64, f64, f64), r: f64) -> Option<(f64, f64)> {
+    let b = product(o, d)
+    let left = b * b - product(o, o) + r * r
+    if left < 0.0 { return .None }
+    let root = std.f64.sqrt(left)
+    .Some((-b - root, -b + root))
+}
+
+priv fn onward(o: (f64, f64, f64), d: (f64, f64, f64), t: f64) -> (f64, f64, f64) { (o.0 + d.0 * t, o.1 + d.1 * t, o.2 + d.2 * t) }
+
+/// Sunlight scattered once on its way along a ray, which ends at the ground when it `lands`.
+priv fn scattered(g: bloodmap.gfx.Glow, d: (f64, f64, f64), lands: bool) -> Veiled {
+    let .Some((t0, t1)) = through_ball(g.eye, d, REACH) else { return EMPTY }
+    if t1 <= 0.0 { return EMPTY }
+    let from = std.f64.max(t0, 0.0)
+    let to = t1
+    if lands {
+        // At the very edge the ray only grazes the ground.
+        let b = -product(g.eye, d)
+        to = if through_ball(g.eye, d, 1.0) is .Some((near, _)) { near } else { b }
+    }
+    if to <= from { return EMPTY }
+    let step = (to - from) / STEPS.to_f64()
+    let deep = 0.0
+    let deep_haze = 0.0
+    let sum = (0.0f64, 0.0f64, 0.0f64)
+    let sum_haze = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..STEPS {
+        let p = onward(g.eye, d, from + (i.to_f64() + 0.5) * step)
+        let up = std.f64.sqrt(product(p, p)) - 1.0
+        let thick = std.f64.exp(-up * THIN) * step
+        let thick_haze = std.f64.exp(-up * THIN_HAZE) * step
+        deep += thick
+        deep_haze += thick_haze
+        let .Some((_, out)) = through_ball(p, g.sun, REACH) else { continue }
+        let stride = out / SUNWARD.to_f64()
+        let far = 0.0
+        let far_haze = 0.0
+        for k in 0..SUNWARD {
+            let q = onward(p, g.sun, (k.to_f64() + 0.5) * stride)
+            let high = std.f64.sqrt(product(q, q)) - 1.0
+            far += std.f64.exp(std.f64.min(-high * THIN, 60.0)) * stride
+            far_haze += std.f64.exp(std.f64.min(-high * THIN_HAZE, 60.0)) * stride
+        }
+        let haze = HAZE * (deep_haze + far_haze)
+        let r = std.f64.exp(-(haze + BLUE.0 * (deep + far)))
+        let gr = std.f64.exp(-(haze + BLUE.1 * (deep + far)))
+        let bl = std.f64.exp(-(haze + BLUE.2 * (deep + far)))
+        sum = (sum.0 + thick * r, sum.1 + thick * gr, sum.2 + thick * bl)
+        sum_haze = (sum_haze.0 + thick_haze * r, sum_haze.1 + thick_haze * gr, sum_haze.2 + thick_haze * bl)
+    }
+    let mu = product(d, g.sun)
+    let gg = AHEAD * AHEAD
+    let even = 3.0 / (16.0 * std.f64.PI) * (1.0 + mu * mu)
+    let ahead = 3.0 / (8.0 * std.f64.PI) * ((1.0 - gg) * (mu * mu + 1.0)) / (std.f64.pow(1.0 + gg - 2.0 * mu * AHEAD, 1.5) * (2.0 + gg))
+    let shown: (f64, f64, f64) = (
+        SUN * (even * BLUE.0 * sum.0 + ahead * HAZE * sum_haze.0),
+        SUN * (even * BLUE.1 * sum.1 + ahead * HAZE * sum_haze.1),
+        SUN * (even * BLUE.2 * sum.2 + ahead * HAZE * sum_haze.2),
+    )
+    Veiled { r: exposed(shown.0), g: exposed(shown.1), b: exposed(shown.2) }
+}
+
+/// Light as a screen shows it.
+priv fn exposed(x: f64) -> f64 { std.f64.pow(1.0 - std.f64.exp(-x), 1.0 / 2.2) }
+
+priv fn mixed_air(a: Veiled, b: Veiled, t: f64) -> Veiled { Veiled { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+
+/// `v` over the premultiplied `dst`, `strength` of 1 strong. Light is added the way slides on one
+/// screen are, so that bright ground stays as it is.
+priv fn aired(dst: u32, v: Veiled, strength: f64) -> u32 {
+    let k = strength * 255.0
+    let r0 = v.r * k
+    let g0 = v.g * k
+    let b0 = v.b * k
+    let r = r0 + (dst & 255).to_f64() * (1.0 - r0 / 255.0)
+    let g = g0 + ((dst >> 8) & 255).to_f64() * (1.0 - g0 / 255.0)
+    let b = b0 + ((dst >> 16) & 255).to_f64() * (1.0 - b0 / 255.0)
+    let most = std.f64.max(r0, std.f64.max(g0, b0))
+    let a = most + (dst >> 24).to_f64() * (1.0 - most / 255.0)
+    (r + 0.5).to_u32() | ((g + 0.5).to_u32() << 8) | ((b + 0.5).to_u32() << 16) | ((a + 0.5).to_u32() << 24)
+}
+
+/// Pixels between the rays that are followed; the others lie between.
+const COARSE: u64 = 4
+
+/// Paints the air around a globe.
 pub fn glow(b: Band, mut px: [u32], g: bloodmap.gfx.Glow) {
-    let space = pack(g.space)
-    let color = pack(g.color)
+    let far = product(g.eye, g.eye)
+    let cols = b.w / COARSE + 2
+    let rows = b.h / COARSE + 2
+    // For each of these rays what the air does, and how far from the middle of the ball it passes.
+    let grid: Vec<(Veiled, f64)> = Vec.with_capacity(cols * rows)
+    for j in 0..rows {
+        for i in 0..cols {
+            let (d, near) = ray_at(g, far, (i * COARSE).to_f64(), (b.top + j * COARSE).to_f64())
+            grid.push((if near < 1.0 || near < REACH { scattered(g, d, near < 1.0) } else { EMPTY }, near))
+        }
+    }
+    for y in 0..b.h {
+        let j = y / COARSE
+        let ty = ((y % COARSE).to_f64() + 0.5) / COARSE.to_f64()
+        for x in 0..b.w {
+            let i = x / COARSE
+            let (v0, n0) = grid[j * cols + i]
+            let (v1, n1) = grid[j * cols + i + 1]
+            let (v2, n2) = grid[(j + 1) * cols + i]
+            let (v3, n3) = grid[(j + 1) * cols + i + 1]
+            let least = std.f64.min(std.f64.min(n0, n1), std.f64.min(n2, n3))
+            let most = std.f64.max(std.f64.max(n0, n1), std.f64.max(n2, n3))
+            if least > REACH { continue }
+            let at = y * b.w + x
+            if most < 0.995 {
+                let tx = ((x % COARSE).to_f64() + 0.5) / COARSE.to_f64()
+                px[at] = aired(px[at], mixed_air(mixed_air(v0, v1, tx), mixed_air(v2, v3, tx), ty), g.strength)
+                continue
+            }
+            let (d, near) = ray_at(g, far, x.to_f64() + 0.5, (b.top + y).to_f64() + 0.5)
+            if near < REACH { px[at] = aired(px[at], scattered(g, d, near < 1.0), g.strength) }
+        }
+    }
+}
+
+/// The unit vector along the ray through a pixel, and how close it comes to the middle of the ball;
+/// more than any air reaches when the ball is behind.
+priv fn ray_at(g: bloodmap.gfx.Glow, far: f64, fx: f64, fy: f64) -> ((f64, f64, f64), f64) {
+    let v = (g.from.0 + g.right.0 * fx + g.down.0 * fy, g.from.1 + g.right.1 * fx + g.down.1 * fy, g.from.2 + g.right.2 * fx + g.down.2 * fy)
+    let k = 1.0 / std.f64.sqrt(product(v, v))
+    let d = (v.0 * k, v.1 * k, v.2 * k)
+    let t = -product(g.eye, d)
+    if t <= 0.0 { return (d, 1.0e9) }
+    (d, std.f64.sqrt(std.f64.max(far - t * t, 0.0)))
+}
+
+/// Smooths the edge of a globe: pixels at its rim that it covers only in part.
+pub fn trim(b: Band, mut px: [u32], g: bloodmap.gfx.Glow) {
     let far = product(g.eye, g.eye)
     let step = std.f64.sqrt(product(g.right, g.right))
     for y in 0..b.h {
-        let fy = (b.top + y).to_f64() + 0.5
         for x in 0..b.w {
-            let fx = x.to_f64() + 0.5
             let at = y * b.w + x
-            let v = (g.from.0 + g.right.0 * fx + g.down.0 * fy, g.from.1 + g.right.1 * fx + g.down.1 * fy, g.from.2 + g.right.2 * fx + g.down.2 * fy)
-            let t = -product(g.eye, v) / product(v, v)
-            // How close to the middle of the ball the ray comes.
-            let near2 = far + t * product(g.eye, v)
-            let ground = !b.floor.is_empty() && b.floor[at].z > 0.0
-            if ground && near2 < 0.7 && t > 0.0 { continue }
-            let near = if t > 0.0 { std.f64.sqrt(std.f64.max(near2, 0.0)) } else { std.f64.sqrt(far) }
-            let out = over(space, color, weight((g.color.a * std.f64.exp(-std.f64.max(near - 1.0, 0.0) / AIR)).to_f32()))
-            if !ground {
-                px[at] = out
-                continue
-            }
-            // Towards its edge one looks through more and more air.
-            let rim = std.f64.min(near, 1.0)
-            let k = rim * rim * rim * rim
-            let through = over(px[at], color, weight((g.color.a * 0.75 * k * k * k).to_f32()))
-            let inside = std.f64.clamp((1.0 - near) / std.f64.max(t * step, 1.0e-9) + 0.5, 0.0, 1.0)
-            px[at] = if inside >= 1.0 { through } else { over(out, through, weight(inside.to_f32())) }
+            if b.floor.is_empty() || b.floor[at].z <= 0.0 { continue }
+            let (_, near) = ray_at(g, far, x.to_f64() + 0.5, (b.top + y).to_f64() + 0.5)
+            if near < 0.9 { continue }
+            // How long a pixel is where the ray passes.
+            let v = (g.from.0 + g.right.0 * x.to_f64() + g.down.0 * (b.top + y).to_f64(), g.from.1 + g.right.1 * x.to_f64() + g.down.1 * (b.top + y).to_f64(), g.from.2 + g.right.2 * x.to_f64() + g.down.2 * (b.top + y).to_f64())
+            let long = std.f64.sqrt(std.f64.max(far - near * near, 0.0)) / std.f64.sqrt(product(v, v)) * step
+            let inside = std.f64.clamp((1.0 - near) / std.f64.max(long, 1.0e-12) + 0.5, 0.0, 1.0)
+            if inside < 1.0 { px[at] = over(0, px[at], weight(inside.to_f32())) }
         }
     }
 }

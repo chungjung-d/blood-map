@@ -25,6 +25,9 @@ pub struct Layer {
 /// A property on its way from an earlier value to the one in `Layer.props`.
 pub struct Fade { pub from: Expr, pub start: f64, pub span: f64 }
 
+/// A font file and the characters it is for, as ranges with both ends included.
+pub struct FontFile { pub url: str, pub ranges: Vec<(u32, u32)> }
+
 pub struct Style {
     pub name: str
     pub sources: Vec<Source>
@@ -32,6 +35,8 @@ pub struct Style {
     /// Prefix of the icon names and address of every sprite.
     pub sprites: Vec<(str, str)>
     pub glyphs: str
+    /// Font files for the names in `text-font`.
+    pub fonts: Map<str, Vec<FontFile>>
     pub center: Option<(f64, f64)>
     pub zoom: Option<f64>
     pub bearing: f64
@@ -47,6 +52,9 @@ pub struct Style {
     pub terrain: Option<(str, f64)>
     /// The `sky` properties; empty when the style has none.
     pub sky: Map<str, Expr>
+    /// Changes of the light and the sky under way.
+    pub light_fades: Map<str, Fade>
+    pub sky_fades: Map<str, Fade>
     /// How changes happen unless a layer says otherwise: duration and delay in milliseconds.
     pub glide: (f64, f64)
     /// Defaults of the global state.
@@ -95,15 +103,18 @@ priv fn note(mut warnings: Vec<str>, move text: str) {
     if !warnings.contains(text) { warnings.push(text) }
 }
 
-priv fn read_props(j: std.json.Value, group: str, id: str, mut props: Map<str, Expr>, mut warnings: Vec<str>) {
-    let .Some(g) = j.get_view(group) else { return }
-    let .Object { keys, values } = g else { return }
+priv fn read_props(g: Option<view std.json.Value>, id: str, mut props: Map<str, Expr>, mut warnings: Vec<str>) {
+    let .Some(.Object { keys, values }) = g else { return }
     for i in 0..keys.len() {
         let key = keys.get(i)
         if key.ends_with("-transition") { continue }
         let compiled: Result<Expr, Unsupported> = try property(key, values.get(i))
         match compiled {
-            .Ok(e) => props.insert(key.clone(), e.clone())
+            .Ok(e) => {
+                props.insert(key.clone(), e.clone())
+                // It is drawn as well as can be, but whoever wrote it should know.
+                if is_call(values.get(i)) { if flaw_of(values.get(i), wanted(key), .Property) is .Some(what) { note(mut warnings, "layer `$id`, `$key`: $what") } }
+            }
             .Err(e) => note(mut warnings, "layer `$id`, `$key`: ${e.what} is not supported")
         }
     }
@@ -135,11 +146,14 @@ pub fn Layer.set(mut l: Layer, key: str, move to: Expr, usual: (f64, f64), now: 
 }
 
 /// The properties of `l` at moment `m`, with changes under way mixed in.
-pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
-    let out: Map<str, Expr> = Map.with_capacity(l.props.len())
-    l.props.for_each { k, e =>
+pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> { all_during(l.props, l.fades, m, nowhere) }
+
+/// `props` at moment `m`, with the changes `fades` under way mixed in.
+pub fn all_during(props: Map<str, Expr>, fades: Map<str, Fade>, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.with_capacity(props.len())
+    props.for_each { k, e =>
         let now: Expr = e.during(m, nowhere)
-        if l.fades.get_view(k) is .Some(f) {
+        if fades.get_view(k) is .Some(f) {
             let t = (m.now - f.start) / f.span
             if t < 1.0 {
                 let both: Vec<Expr> = [.Lit(.Num(std.f64.max(t, 0.0))), f.from.clone(), now]
@@ -149,6 +163,57 @@ pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<st
         out.insert(k.clone(), now)
     }
     out
+}
+
+/// What a property of the light or the sky is when the style does not say.
+priv fn usual_of(key: str) -> Option<Expr> {
+    match key {
+        "light-color" | "horizon-color" | "fog-color" => .Some(.Lit(.Str("#ffffff")))
+        "sky-color" => .Some(.Lit(.Str("#88c6fc")))
+        "light-intensity" | "fog-ground-blend" => .Some(.Lit(.Num(0.5)))
+        "light-position" => .Some(.Lit(.List([.Num(1.15), .Num(210.0), .Num(30.0)])))
+        "horizon-fog-blend" | "sky-horizon-blend" | "atmosphere-blend" => .Some(.Lit(.Num(0.8)))
+        _ => .None
+    }
+}
+
+/// Makes `next` the properties `now` drawn out over `glide`, and says which are changing.
+priv fn drift(old: Map<str, Expr>, mut next: Map<str, Expr>, glide: (f64, f64), now: f64) -> Map<str, Fade> {
+    let out: Map<str, Fade> = Map.new()
+    if glide.0 <= 0.0 { return out }
+    for key in old.keys() { if !next.contains(key) { if usual_of(key) is .Some(e) { next.insert(key.clone(), e) } } }
+    for key in next.keys() {
+        let .Some(usual) = usual_of(key) else { continue }
+        let from = if old.get_view(key) is .Some(e) { e.to_owned() } else { usual }
+        out.insert(key.clone(), Fade { from, start: now + glide.1, span: glide.0 })
+    }
+    out
+}
+
+/// Changes the light, gradually from `now` on.
+pub fn Style.relight(mut s: Style, move next: Map<str, Expr>, now: f64) {
+    s.light_fades = drift(s.light, mut next, s.glide, now)
+    s.light = move next
+}
+
+/// Changes the sky the same way, unless it comes or goes altogether.
+pub fn Style.recolor_sky(mut s: Style, move next: Map<str, Expr>, now: f64) {
+    s.sky_fades = if s.sky.is_empty() || next.is_empty() { Map.new() } else { drift(s.sky, mut next, s.glide, now) }
+    s.sky = move next
+}
+
+/// Whether the light or the sky is still changing at `now`.
+pub fn Style.is_fading(s: Style, now: f64) -> bool {
+    let out = false
+    s.light_fades.for_each { _, f => if now < f.start + f.span { out = true } }
+    s.sky_fades.for_each { _, f => if now < f.start + f.span { out = true } }
+    out
+}
+
+/// How long changes of property `key` take from now on, given like `KEY-transition` in a style; null
+/// for as long as those of other properties.
+pub fn Layer.set_glide(mut l: Layer, key: str, j: std.json.Value, usual: (f64, f64)) {
+    if j.is_null() { let _ = l.glides.remove(key) } else { l.glides.insert(key.clone(), glide_of(j, usual)) }
 }
 
 /// Whether any change is still under way at `now`.
@@ -167,8 +232,8 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
         return .None
     }
     let props: Map<str, Expr> = Map.new()
-    read_props(j, "layout", id, mut props, mut warnings)
-    read_props(j, "paint", id, mut props, mut warnings)
+    read_props(j.get_view("layout"), id, mut props, mut warnings)
+    read_props(j.get_view("paint"), id, mut props, mut warnings)
     let glides: Map<str, (f64, f64)> = Map.new()
     if j.get_view("paint") is .Some(.Object { keys, values }) {
         for i in 0..keys.len() {
@@ -192,7 +257,8 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
         kind,
         source: text_of(j, "source"),
         source_layer: text_of(j, "source-layer"),
-        min_zoom: number_of(j, "minzoom", 0.0),
+        // The camera can go below zoom 0, and layers without a limit come along.
+        min_zoom: number_of(j, "minzoom", -100.0),
         max_zoom: number_of(j, "maxzoom", 24.0),
         filter: keep,
         props,
@@ -201,10 +267,39 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
     })
 }
 
-/// The `light` of a style, its properties named like those of a layer.
-pub fn read_light(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Expr> {
+/// Reads an entry that takes everything but its paint from another one, as older styles have them.
+priv fn Layer.from_ref(j: std.json.Value, all: std.json.Value, mut warnings: Vec<str>) -> Option<Layer> {
+    let id = text_of(j, "id")
+    for i in 0..all.len() {
+        let .Some(other) = all.at_view(i) else { continue }
+        if text_of(other, "id") != text_of(j, "ref") { continue }
+        let quiet: Vec<str> = []
+        match move Layer.from_json(other, mut quiet) {
+            .Some(l) => {
+                l.id = id
+                l.props = Map.new()
+                read_props(other.get_view("layout"), l.id, mut l.props, mut warnings)
+                read_props(j.get_view("paint"), l.id, mut l.props, mut warnings)
+                return .Some(move l)
+            }
+            .None => return .None
+        }
+    }
+    note(mut warnings, "layer `$id` refers to one that is not there")
+    .None
+}
+
+/// The `sky` of a style.
+pub fn read_sky(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Map<str, Expr> {
     let out: Map<str, Expr> = Map.new()
-    let .Some(.Object { keys, values }) = j.get_view("light") else { return out }
+    read_props(j, "sky", mut out, mut warnings)
+    out
+}
+
+/// The `light` of a style, its properties named like those of a layer.
+pub fn read_light(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.new()
+    let .Some(.Object { keys, values }) = j else { return out }
     for i in 0..keys.len() {
         if keys.get(i).ends_with("-transition") { continue }
         let key = "light-${keys.get(i)}"
@@ -218,8 +313,8 @@ pub fn read_light(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Expr> {
 }
 
 /// The `projection` of a style.
-pub fn read_projection(j: std.json.Value, mut warnings: Vec<str>) -> Option<Expr> {
-    let .Some(p) = j.get_view("projection") else { return .None }
+pub fn read_projection(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Option<Expr> {
+    let .Some(p) = j else { return .None }
     let .Some(kind) = p.get_view("type") else { return .None }
     let compiled: Result<Expr, Unsupported> = try property("projection-type", kind)
     match compiled {
@@ -232,10 +327,48 @@ pub fn read_projection(j: std.json.Value, mut warnings: Vec<str>) -> Option<Expr
 }
 
 /// The `terrain` of a style.
-pub fn read_terrain(j: std.json.Value) -> Option<(str, f64)> {
-    let .Some(t) = j.get_view("terrain") else { return .None }
+pub fn read_terrain(j: Option<view std.json.Value>) -> Option<(str, f64)> {
+    let .Some(t) = j else { return .None }
     let source = text_of(t, "source")
     if source.is_empty() { .None } else { .Some((source, number_of(t, "exaggeration", 1.0))) }
+}
+
+/// A range such as `U+26`, `U+0-7F` or `U+4??`.
+priv fn unicode_range(text: str) -> Option<(u32, u32)> {
+    let bare = text.trim().replace("u+", "U+")
+    if !bare.starts_with("U+") { return .None }
+    let digits = bare.replace("U+", "")
+    let ends = digits.split("-")
+    let hex: (str, str) = (ends[0].replace("?", "0"), if ends.len() > 1 { ends[1].clone() } else { ends[0].replace("?", "F") })
+    let from: Option<u64> = try std.num.parse_u64_radix(hex.0, 16)
+    let to: Option<u64> = try std.num.parse_u64_radix(hex.1, 16)
+    if from is .Some(a) && to is .Some(b) && a <= b && b <= 0x10ffff { .Some((a.to_u32(), b.to_u32())) } else { .None }
+}
+
+/// The `font-faces` of a style.
+priv fn read_fonts(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Vec<FontFile>> {
+    let out: Map<str, Vec<FontFile>> = Map.new()
+    let .Some(.Object { keys, values }) = j.get_view("font-faces") else { return out }
+    for i in 0..keys.len() {
+        let v = values.get(i)
+        let files: Vec<FontFile> = []
+        let one = v.as_str()
+        if one is .Some(url) { files.push(FontFile { url, ranges: [(0, 0x10ffff)] }) }
+        let count = if v.is_array() { v.len() } else { 0 }
+        for k in 0..count {
+            let .Some(f) = v.at_view(k) else { continue }
+            let ranges: Vec<(u32, u32)> = []
+            if f.get_view("unicode-range") is .Some(all) {
+                for n in 0..all.len() {
+                    let text = if all.at_view(n) is .Some(t) { t.as_str() ?? "" } else { "" }
+                    if unicode_range(text) is .Some(r) { ranges.push(r) } else { note(mut warnings, "font `${keys.get(i)}`: the range `$text` is not understood") }
+                }
+            } else { ranges.push((0, 0x10ffff)) }
+            files.push(FontFile { url: text_of(f, "url"), ranges })
+        }
+        out.insert(keys.get(i).clone(), files)
+    }
+    out
 }
 
 priv fn read_sprites(j: std.json.Value) -> Vec<(str, str)> {
@@ -272,7 +405,7 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
     let .Some(entries) = j.get_view("layers") else { fail .Missing("layers") }
     for i in 0..entries.len() {
         let .Some(entry) = entries.at_view(i) else { continue }
-        match move Layer.from_json(entry, mut warnings) {
+        match move (if text_of(entry, "ref").is_empty() { Layer.from_json(entry, mut warnings) } else { Layer.from_ref(entry, entries, mut warnings) }) {
             .Some(l) => {
                 l.serial = i + 1
                 layers.push(move l)
@@ -285,22 +418,22 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         if c.at_view(0) is .Some(x) { if c.at_view(1) is .Some(y) { center = .Some((x.as_f64() ?? 0.0, y.as_f64() ?? 0.0)) } }
     }
     let zoom: Option<f64> = if j.get_view("zoom") is .Some(z) { z.as_f64() } else { .None }
-    let sky: Map<str, Expr> = Map.new()
-    read_props(j, "sky", "sky", mut sky, mut warnings)
+    let sky = read_sky(j.get_view("sky"), mut warnings)
     let state: Map<str, bloodmap.Value> = Map.new()
     if j.get_view("state") is .Some(.Object { keys, values }) {
         for i in 0..keys.len() {
             if values.get(i).get_view("default") is .Some(v) { state.insert(keys.get(i).clone(), bloodmap.Value.from_json(v)) }
         }
     }
-    let light = read_light(j, mut warnings)
-    let projection = read_projection(j, mut warnings)
+    let light = read_light(j.get_view("light"), mut warnings)
+    let projection = read_projection(j.get_view("projection"), mut warnings)
     Style {
         name: text_of(j, "name"),
         sources,
         layers,
         sprites: read_sprites(j),
         glyphs: text_of(j, "glyphs"),
+        fonts: read_fonts(j, mut warnings),
         center,
         zoom,
         bearing: number_of(j, "bearing", 0.0),
@@ -309,10 +442,19 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         altitude: number_of(j, "centerAltitude", 0.0),
         light,
         projection,
-        terrain: read_terrain(j),
+        terrain: read_terrain(j.get_view("terrain")),
         sky,
         glide: if j.get_view("transition") is .Some(t) { glide_of(t, (300.0, 0.0)) } else { (300.0, 0.0) },
         state,
+        light_fades: Map.new(),
+        sky_fades: Map.new(),
         warnings,
     }
+}
+
+test "font files and the characters they are for" {
+    let w: Vec<str> = []
+    let j = std.json.Value.parse(r#"{"font-faces":{"A":"a.ttf","B":[{"url":"k.ttf","unicode-range":["U+1780-17FF","U+4??","nope"]}]}}"#)?
+    let f = read_fonts(j, mut w)
+    assert f.get("A")?[0].ranges == [(0, 0x10ffff)] && f.get("B")?[0].ranges == [(0x1780, 0x17ff), (0x400, 0x4ff)] && w.len() == 1
 }

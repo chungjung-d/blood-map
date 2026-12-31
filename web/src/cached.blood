@@ -1,0 +1,90 @@
+/// `bloodmap.web`: styles, tiles, fonts and pictures over HTTP, with a copy of each on disk.
+namespace bloodmap.web
+
+/// Where downloads are kept: `BLOODMAP_CACHE`, else `~/.cache/bloodmap`.
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODMAP_CACHE") is .Some(d) { return d }
+    if std.sys.Env.var("HOME") is .Some(h) { return "$h/.cache/bloodmap" }
+    ""
+}
+
+/// How to load for a program that was started with `args`. Only encrypted addresses of other
+/// computers are allowed, unless the program was given one that begins with `http://`: whoever types
+/// that has a server of their own running, and its style names more addresses like it.
+pub fn config(args: Vec<str>) -> http.ClientReactorConfig {
+    let plain = args.any({ a => a.starts_with("http://") || a.starts_with("--style=http://") })
+    http.ClientReactorConfig { allow_http: plain, allow_private_ips: plain, ..http.ClientReactorConfig.default() }
+}
+
+test "plain addresses are only for those who ask for one" {
+    assert !config(["--style", "https://a.org/style.json"]).allow_http
+    let own = config(["--style", "http://localhost:3000/style.json"])
+    assert own.allow_http && own.allow_private_ips
+}
+
+/// Requests in flight at once.
+const AT_ONCE: u64 = 12
+
+/// Loads over HTTP through a cache directory; an empty `dir` turns the cache off.
+pub layer Cached(move dir: str): bloodmap.host.Files needs { http.Client, std.sys.Fs } {
+    fn load(urls: Vec<str>, how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
+        let slots: Vec<str> = [cache_path(dir, u) for u in urls]
+        let found: Vec<Option<Vec<u8>>> = []
+        let asks: Vec<http.ClientRequest> = []
+        let asked: Vec<u64> = []
+        for i in 0..urls.len() {
+            let kept: Option<Vec<u8>> = .None
+            if bloodmap.host.is_remote(urls[i]) && how == .Fixed && !dir.is_empty() { kept = try std.sys.Fs.read(slots[i]) }
+            if bloodmap.host.is_remote(urls[i]) && kept.is_none() {
+                asks.push(http.ClientRequest.get(urls[i]).with_max_response_bytes(67_108_864))
+                asked.push(i)
+            }
+            found.push(move kept)
+        }
+        let errors: Vec<str> = Vec.filled(urls.len(), "")
+        let replies = http.Client.execute_all(asks.view_of(), AT_ONCE)
+        for k in 0..replies.len() {
+            let i = asked[k]
+            match replies[k] {
+                .Ok(r) => {
+                    // 204 means there is nothing in it, which is an answer too.
+                    if r.status == 200 || r.status == 204 {
+                        found[i] = .Some(r.body.clone())
+                        if !dir.is_empty() && how != .Never { save(slots[i], r.body) }
+                    } else {
+                        errors[i] = "HTTP ${r.status}"
+                    }
+                }
+                .Err(e) => { errors[i] = e.describe() }
+            }
+            if found[i].is_none() && how == .Current && !dir.is_empty() { found[i] = try std.sys.Fs.read(slots[i]) }
+        }
+        let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
+        for i in 0..urls.len() {
+            if !bloodmap.host.is_remote(urls[i]) {
+                out.push(bloodmap.host.read_local(urls[i]))
+                continue
+            }
+            match std.mem.take(mut found[i]) {
+                .Some(b) => out.push(.Ok(b))
+                .None => out.push(.Err(bloodmap.host.LoadError { url: urls[i].clone(), why: errors[i].clone() }))
+            }
+        }
+        out
+    }
+}
+
+priv fn cache_path(dir: str, url: str) -> str {
+    let name = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(url)))
+    "$dir/${name[0..2]}/$name"
+}
+
+/// Keeps a copy. A cache that cannot be written only costs a download next time.
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } {
+    let parent = std.path.parent(path) ?? "."
+    let done: Option<()> = try {
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.write_atomic(path, bytes)?
+    }
+    if done.is_none() { return }
+}

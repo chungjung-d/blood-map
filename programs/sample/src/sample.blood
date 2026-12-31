@@ -1,5 +1,5 @@
 /// Made-up maps for measuring: the same every run, and nothing to download.
-namespace bloodmap.bench
+namespace bloodmap.sample
 
 /// A small repeatable random generator (xorshift64*).
 pub struct Dice { state: u64 }
@@ -22,7 +22,10 @@ pub const LNG: f64 = 126.978
 pub const LAT: f64 = 37.5665
 
 /// `n` points in thirty towns within about 20 km, with a `kind` (0 to 4) and a `size` each.
-pub fn towns(n: u64) -> bloodmap.tile.Tile {
+pub fn towns(n: u64) -> bloodmap.tile.Tile { gathered(n, .None) }
+
+/// The same, grouped as `how` says.
+pub fn gathered(n: u64, how: Option<bloodmap.style.Clustering>) -> bloodmap.tile.Tile {
     let dice = Dice.new(7)
     let centers: Vec<(f64, f64, f64)> = [(LNG + dice.bell() * 0.13, LAT + dice.bell() * 0.1, 0.008 + dice.roll() * 0.04) for _ in 0..30]
     let l = bloodmap.tile.Layer.new("", bloodmap.tile.GEOJSON_EXTENT)
@@ -40,7 +43,7 @@ pub fn towns(n: u64) -> bloodmap.tile.Tile {
         l.end_part()
         l.features.push(bloodmap.tile.Feature { id: i.to_f64(), has_id: true, kind: .Point, tags: (tag, tag + 4), parts: (part, part + 1), bounds: bloodmap.tile.Box2.empty().with(p) })
     }
-    l.build_index()
+    if how is .Some(c) { l.cluster(c) } else { l.build_index() }
     bloodmap.tile.Tile.new([move l])
 }
 

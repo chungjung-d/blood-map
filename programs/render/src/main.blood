@@ -1,5 +1,5 @@
 /// `bloodmap`: renders MapLibre styles to pictures and serves an interactive map.
-namespace bloodmap
+namespace bloodmap.render
 
 /// Draw maps from MapLibre styles.
 @derive(cli.Command)
@@ -24,6 +24,8 @@ pub struct Render {
     out: str
     @cli.Command(help: "Draw the frame this many times and report the average", default: "1")
     repeat: str
+    @cli.Command(help: "Draw the world as a globe")
+    globe: bool
     @cli.Command(help: "Report what each layer costs")
     explain: bool
 }
@@ -39,7 +41,9 @@ priv fn millis(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1.0e6, 1) 
 
 priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bloodmap.host.BadArgument, bloodmap.host.LoadError, std.sys.IoError, image.Error } {
     let t0 = std.time.Timer.start()
-    let e = bloodmap.host.Engine.open(r.style)?
+    let e = bloodmap.host.Engine.open(r.style, bloodmap.host.number(r.scale, "--scale")?)?
+    e.world.dressed = true
+    if r.globe { e.set_globe(true) }
     let cam = camera(r, e.world.style)?
     let t1 = t0.elapsed_ms()
     e.prepare(cam)
@@ -104,9 +108,9 @@ priv fn explain(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera) needs {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live } {
-        provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
+        provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
-                provide { bloodmap.host.Files.Cached(bloodmap.host.cache_dir()) } {
+                provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
                     try {
                         render(cli.parse<Render>(std.os.args())?)?
                         0

@@ -1,0 +1,160 @@
+/// Glyphs from font files, in the form that glyph servers send them: distance fields 24 pixels to
+/// the em, whose outline is at 191.25 with 8 pixels to every 255 steps.
+namespace bloodmap.font
+
+const EM: f64 = 24.0
+/// Pixels around every glyph.
+const BORDER: i64 = 3
+/// How far from the outline a field reaches before it is 0.
+const REACH: f64 = 6.0
+/// Servers measure from the ascender of the fonts that maps mostly use, so these do too.
+const ASCENDER: f64 = 25.65
+
+/// One font file and the characters to take from it, as ranges with both ends included.
+pub struct Face { pub bytes: Vec<u8>, pub ranges: Vec<(u32, u32)> }
+
+/// A piece of an outline, in pixels, y up.
+@derive(Copy)
+priv struct Side { x0: f64, y0: f64, x1: f64, y1: f64 }
+
+/// Takes an outline down as straight pieces. `from` is where the current loop started.
+priv struct Tracer { scale: f64, x: f64, y: f64, from: (f64, f64), sides: Vec<Side> }
+
+priv fn Tracer.to(mut t: Tracer, x: f64, y: f64) {
+    t.sides.push(Side { x0: t.x, y0: t.y, x1: x, y1: y })
+    t.x = x
+    t.y = y
+}
+
+/// How many straight pieces a curve through these points takes.
+priv fn pieces(length: f64) -> u64 { std.f64.clamp(std.f64.ceil(std.f64.sqrt(length) * 1.6), 2.0, 12.0).to_u64() }
+
+impl text.font.OutlineSink for Tracer {
+    fn move_to(mut sink: Tracer, x: f32, y: f32) {
+        sink.x = x.to_f64() * sink.scale
+        sink.y = y.to_f64() * sink.scale
+        sink.from = (sink.x, sink.y)
+    }
+    fn line_to(mut sink: Tracer, x: f32, y: f32) { sink.to(x.to_f64() * sink.scale, y.to_f64() * sink.scale) }
+    fn quad_to(mut sink: Tracer, cx: f32, cy: f32, x: f32, y: f32) {
+        let k = sink.scale
+        let (ax, ay, bx, by, dx, dy) = (sink.x, sink.y, cx.to_f64() * k, cy.to_f64() * k, x.to_f64() * k, y.to_f64() * k)
+        let n = pieces(std.f64.hypot(bx - ax, by - ay) + std.f64.hypot(dx - bx, dy - by))
+        for i in 1..n + 1 {
+            let t = i.to_f64() / n.to_f64()
+            let u = 1.0 - t
+            sink.to(u * u * ax + 2.0 * u * t * bx + t * t * dx, u * u * ay + 2.0 * u * t * by + t * t * dy)
+        }
+    }
+    fn cubic_to(mut sink: Tracer, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        let k = sink.scale
+        let (ax, ay, bx, by) = (sink.x, sink.y, c1x.to_f64() * k, c1y.to_f64() * k)
+        let (cx, cy, dx, dy) = (c2x.to_f64() * k, c2y.to_f64() * k, x.to_f64() * k, y.to_f64() * k)
+        let n = pieces(std.f64.hypot(bx - ax, by - ay) + std.f64.hypot(cx - bx, cy - by) + std.f64.hypot(dx - cx, dy - cy))
+        for i in 1..n + 1 {
+            let t = i.to_f64() / n.to_f64()
+            let u = 1.0 - t
+            sink.to(u * u * u * ax + 3.0 * u * u * t * bx + 3.0 * u * t * t * cx + t * t * t * dx, u * u * u * ay + 3.0 * u * u * t * by + 3.0 * u * t * t * cy + t * t * t * dy)
+        }
+    }
+    fn close(mut sink: Tracer) { if sink.x != sink.from.0 || sink.y != sink.from.1 { sink.to(sink.from.0, sink.from.1) } }
+}
+
+/// The distance field of an outline over `w` by `h` pixels, the top left one with its corner at
+/// `(left, top)`.
+priv fn field(sides: Vec<Side>, left: f64, top: f64, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h)
+    let near: Vec<Side> = []
+    for j in 0..h {
+        let y = top - j.to_f64() - 0.5
+        near.clear()
+        for s in sides { if std.f64.max(s.y0, s.y1) > y - REACH && std.f64.min(s.y0, s.y1) < y + REACH { near.push(s) } }
+        for i in 0..w {
+            let x = left + i.to_f64() + 0.5
+            let best = REACH * REACH
+            let turns: i64 = 0
+            for s in near {
+                let dx = s.x1 - s.x0
+                let dy = s.y1 - s.y0
+                let len2 = dx * dx + dy * dy
+                let t = if len2 > 0.0 { std.f64.clamp(((x - s.x0) * dx + (y - s.y0) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+                let ex = x - s.x0 - dx * t
+                let ey = y - s.y0 - dy * t
+                best = std.f64.min(best, ex * ex + ey * ey)
+                if (s.y0 <= y) != (s.y1 <= y) {
+                    if s.x0 + dx * (y - s.y0) / dy > x { turns += if dy > 0.0 { 1 } else { -1 } }
+                }
+            }
+            let d = std.f64.sqrt(best) * if turns != 0 { 1.0 } else { -1.0 }
+            out.push(std.f64.clamp(191.25 + d * 255.0 / 8.0 + 0.5, 0.0, 255.0).to_u8())
+        }
+    }
+    out
+}
+
+/// Writes glyph `id` of `face` as the character `code`.
+priv fn letter(face: text.font.Face, id: text.font.GlyphId, code: u32, mut scratch: text.font.Scratch) -> Vec<u8> {
+    let scale = EM / face.metrics().units_per_em.to_f64()
+    let t = Tracer { scale, x: 0.0, y: 0.0, from: (0.0, 0.0), sides: [] }
+    let drawn: Option<()> = try face.outline_into(id, mut scratch, mut t)
+    if drawn.is_none() { t.sides.clear() }
+    let out = proto.Writer.new()
+    out.present_uint32(1, code)
+    let x0 = 1.0e9
+    let y0 = 1.0e9
+    let x1 = -1.0e9
+    let y1 = -1.0e9
+    for s in t.sides {
+        x0 = std.f64.min(x0, std.f64.min(s.x0, s.x1))
+        x1 = std.f64.max(x1, std.f64.max(s.x0, s.x1))
+        y0 = std.f64.min(y0, std.f64.min(s.y0, s.y1))
+        y1 = std.f64.max(y1, std.f64.max(s.y0, s.y1))
+    }
+    if x1 > x0 && y1 > y0 && x1 - x0 < 250.0 && y1 - y0 < 250.0 {
+        let left = std.f64.floor(x0).to_i64()
+        let top = std.f64.ceil(y1).to_i64()
+        let w = (std.f64.ceil(x1).to_i64() - left).to_u64()
+        let h = (top - std.f64.floor(y0).to_i64()).to_u64()
+        let dist = field(t.sides, (left - BORDER).to_f64(), (top + BORDER).to_f64(), w + 6, h + 6)
+        out.bytes(2, dist.view_of())
+        out.present_uint32(3, w.to_u32())
+        out.present_uint32(4, h.to_u32())
+        out.present_sint32(5, left.to_i32())
+        out.present_sint32(6, (top - std.f64.round(ASCENDER).to_i64()).to_i32())
+    }
+    out.present_uint32(7, std.f64.round(face.advance_width(id).to_f64() * scale).to_u32())
+    out.finish()
+}
+
+/// The 256 characters from `from` on, as far as `faces` have them, as a glyph server would send
+/// them. The first face that has a character wins.
+pub fn letters(faces: [Face], from: u32) -> Vec<u8> {
+    let stack = proto.Writer.new()
+    stack.string(1, "local")
+    let done: Set<u32> = Set.new()
+    let scratch = text.font.Scratch.new()
+    for f in faces {
+        let got: Option<text.font.Face> = try text.font.Face.from_bytes(f.bytes)
+        let .Some(face) = got else { continue }
+        for code in from..from + 256 {
+            if done.contains(code) || !f.ranges.any({ r => code >= r.0 && code <= r.1 }) { continue }
+            let .Some(id) = face.glyph_id(code) else { continue }
+            if id == text.font.GlyphId.NOTDEF { continue }
+            done.insert(code)
+            stack.message(3, letter(face, id, code, mut scratch).view_of())
+        }
+    }
+    let all = proto.Writer.new()
+    all.message(1, stack.finish().view_of())
+    all.finish()
+}
+
+test "a square makes a field with its edge where it belongs" {
+    let sides: Vec<Side> = [
+        Side { x0: 0.0, y0: 0.0, x1: 10.0, y1: 0.0 }, Side { x0: 10.0, y0: 0.0, x1: 10.0, y1: 10.0 }
+        Side { x0: 10.0, y0: 10.0, x1: 0.0, y1: 10.0 }, Side { x0: 0.0, y0: 10.0, x1: 0.0, y1: 0.0 }
+    ]
+    let f = field(sides, -3.0, 13.0, 16, 16)
+    // Half a pixel inside and outside the left edge, and the middle.
+    assert f[8 * 16 + 3] == 207 && f[8 * 16 + 2] == 175 && f[8 * 16 + 8] == 255 && f[0] < 100
+}

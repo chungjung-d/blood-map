@@ -16,13 +16,6 @@ pub fn two(text: str, sep: str, what: str) -> (f64, f64) fails { BadArgument } {
     (number(parts[0], what)?, number(parts[1], what)?)
 }
 
-/// Where downloads are kept: `BLOODMAP_CACHE`, else `~/.cache/bloodmap`.
-pub fn cache_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("BLOODMAP_CACHE") is .Some(d) { return d }
-    if std.sys.Env.var("HOME") is .Some(h) { return "$h/.cache/bloodmap" }
-    ""
-}
-
 /// Where to look, as typed; what is left empty is up to the style.
 pub struct Look { pub center: str, pub zoom: str, pub bearing: str, pub pitch: str, pub roll: str }
 

@@ -1,0 +1,320 @@
+/// Which way text runs: the Unicode bidirectional algorithm, but for the old invisible characters
+/// that embed and override (isolates are followed).
+///
+/// https://www.unicode.org/reports/tr9/; the names of the rules are those used there.
+namespace bloodmap.script
+
+@derive(Copy, Eq)
+priv enum Class { L, R, Al, En, An, Es, Et, Cs, Nsm, On, Ws, B }
+
+priv fn class_of(c: u32) -> Class {
+    if c < 0x80 {
+        if c == '\n' { return .B }
+        if c >= '0' && c <= '9' { return .En }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return .L }
+        if c == ' ' || c == '\t' { return .Ws }
+        if c == '+' || c == '-' { return .Es }
+        if c == '#' || c == '$' || c == '%' { return .Et }
+        if c == ',' || c == '.' || c == '/' || c == ':' { return .Cs }
+        return .On
+    }
+    if is_mark(c) { return .Nsm }
+    if c < 0x590 {
+        if c == 0xa0 { return .Cs }
+        if (c >= 0xa2 && c <= 0xa5) || c == 0xb0 || c == 0xb1 { return .Et }
+        if c == 0xb2 || c == 0xb3 || c == 0xb9 { return .En }
+        if c < 0xc0 && c != 0xaa && c != 0xb5 && c != 0xba { return .On }
+        return if c == 0xd7 || c == 0xf7 { .On } else { .L }
+    }
+    if c < 0x600 || (c >= 0x7c0 && c <= 0x85f) || c == 0x200f || (c >= 0xfb1d && c <= 0xfb4f) || (c >= 0x10800 && c <= 0x10fff) { return .R }
+    if c < 0x900 {
+        if (c >= 0x660 && c <= 0x669) || c == 0x66b || c == 0x66c || c <= 0x605 || c == 0x6dd { return .An }
+        if c >= 0x6f0 && c <= 0x6f9 { return .En }
+        if c == 0x66a { return .Et }
+        if c == 0x60c { return .Cs }
+        return if c == 0x606 || c == 0x607 || c == 0x60e || c == 0x60f || c == 0x6de || c == 0x6e9 { .On } else { .Al }
+    }
+    if (c >= 0xfb50 && c <= 0xfdff && c != 0xfd3e && c != 0xfd3f) || (c >= 0xfe70 && c <= 0xfefe) || (c >= 0x1ee00 && c <= 0x1eeff) { return .Al }
+    if c >= 0x2000 && c <= 0x2bff {
+        if c <= 0x200a || c == 0x2028 || c == 0x205f { return .Ws }
+        if (c >= 0x2030 && c <= 0x2034) || (c >= 0x20a0 && c <= 0x20cf) || c == 0x2213 { return .Et }
+        if c == 0x2070 || (c >= 0x2074 && c <= 0x2079) || (c >= 0x2080 && c <= 0x2089) { return .En }
+        return if c == 0x200e { .L } else { .On }
+    }
+    if c == 0x3000 { return .Ws }
+    if (c >= 0x3001 && c <= 0x3020) || c == 0x30fb || c == 0xfffc || (c >= 0x1f000 && c <= 0x1faff) { return .On }
+    .L
+}
+
+/// Whether any of it runs from right to left.
+pub fn runs_left(cps: [u32]) -> bool {
+    for c in cps {
+        if c < 0x590 { continue }
+        let k = class_of(c)
+        if k == .R || k == .Al || k == .An { return true }
+    }
+    false
+}
+
+priv fn is_neutral(c: Class) -> bool { c == .On || c == .Ws || c == .Cs || c == .Es || c == .Et || c == .B }
+
+/// How deep each character is nested in text of the other direction: odd ones run to the left.
+pub fn levels(cps: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    while from < cps.len() {
+        let to = from
+        while to < cps.len() && cps[to] != '\n' { to += 1 }
+        if to < cps.len() { to += 1 }
+        paragraph(cps[from..to], mut out)
+        from = to
+    }
+    out
+}
+
+/// Whether `c` is an invisible character that is only there to steer all this.
+pub fn is_steering(c: u32) -> bool { c == 0x61c || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) }
+
+/// Where the isolate that begins at `at` ends: at its closing character, or the end of it all.
+priv fn end_of_isolate(cps: [u32], at: u64) -> u64 {
+    let depth: u64 = 1
+    for i in at + 1..cps.len() {
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 { depth += 1 }
+        if cps[i] == 0x2069 {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    cps.len()
+}
+
+/// P2, P3: the first letter outside of isolates decides.
+priv fn base_of(cps: [u32]) -> u8 {
+    let i: u64 = 0
+    while i < cps.len() {
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 {
+            i = end_of_isolate(cps, i)
+            continue
+        }
+        let k = class_of(cps[i])
+        if k == .L { return 0 }
+        if k == .R || k == .Al { return 1 }
+        i += 1
+    }
+    0
+}
+
+priv fn paragraph(cps: [u32], mut out: Vec<u8>) {
+    if !cps.any({ c => c >= 0x2066 && c <= 0x2068 }) {
+        flat(cps, base_of(cps), mut out)
+        return
+    }
+    isolated(cps, base_of(cps), mut out)
+}
+
+/// A paragraph with isolates: to what is around them they are like one unknown character.
+priv fn isolated(cps: [u32], base: u8, mut out: Vec<u8>) {
+    let kept: Vec<u32> = []
+    let holes: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < cps.len() {
+        kept.push(cps[i])
+        if cps[i] >= 0x2066 && cps[i] <= 0x2068 {
+            let end = end_of_isolate(cps, i)
+            holes.push((i + 1, end))
+            i = end
+        } else { i += 1 }
+    }
+    let around: Vec<u8> = []
+    flat(kept.view_of(), base, mut around)
+    let next: u64 = 0
+    i = 0
+    for level in around {
+        out.push(level)
+        if cps[i] < 0x2066 || cps[i] > 0x2068 {
+            i += 1
+            continue
+        }
+        let (from, to) = holes[next]
+        next += 1
+        let own: u8 = if cps[i] == 0x2066 { 0 } else if cps[i] == 0x2067 { 1 } else { base_of(cps[from..to]) }
+        let inside: Vec<u8> = []
+        isolated(cps[from..to], own, mut inside)
+        // The next level up that runs the same way.
+        let up = if (level + 1) % 2 == own { level + 1 } else { level + 2 }
+        for l in inside { out.push(l + up - own) }
+        i = to
+    }
+}
+
+/// The levels of text without isolates in a paragraph that runs as `base` says.
+priv fn flat(cps: [u32], base: u8, mut out: Vec<u8>) {
+    let kinds = [class_of(c) for c in cps]
+    let n = kinds.len()
+    let around: Class = if base == 1 { .R } else { .L }
+    // W1 to W3: marks are like what they are on, digits after Arabic letters are Arabic ones.
+    let last = around
+    let strong = around
+    for i in 0..n {
+        if kinds[i] == .Nsm { kinds[i] = last }
+        if kinds[i] == .L || kinds[i] == .R || kinds[i] == .Al { strong = kinds[i] }
+        if kinds[i] == .En && strong == .Al { kinds[i] = .An }
+        last = kinds[i]
+    }
+    for i in 0..n { if kinds[i] == .Al { kinds[i] = .R } }
+    // W4: one separator between two numbers.
+    for i in 1..std.num.max(n, 1) {
+        if i + 1 >= n { break }
+        let a = kinds[i - 1]
+        let b = kinds[i + 1]
+        if a == .En && b == .En && (kinds[i] == .Es || kinds[i] == .Cs) { kinds[i] = .En }
+        if a == .An && b == .An && kinds[i] == .Cs { kinds[i] = .An }
+    }
+    // W5: signs next to a number.
+    for i in 0..n {
+        if kinds[i] != .Et { continue }
+        let end = i
+        while end < n && kinds[end] == .Et { end += 1 }
+        if (i > 0 && kinds[i - 1] == .En) || (end < n && kinds[end] == .En) { for k in i..end { kinds[k] = .En } }
+    }
+    // W7: digits in text that runs to the right are part of it.
+    strong = around
+    for i in 0..n {
+        if kinds[i] == .L || kinds[i] == .R { strong = kinds[i] }
+        if kinds[i] == .En && strong == .L { kinds[i] = .L }
+    }
+    // N0: a pair of brackets goes with what is in it.
+    let open: Vec<(u64, u32)> = []
+    for i in 0..n {
+        if !is_neutral(kinds[i]) { continue }
+        if closer_of(cps[i]) is .Some(c) {
+            open.push((i, c))
+            continue
+        }
+        let k = open.len()
+        while k > 0 && open[k - 1].1 != cps[i] { k -= 1 }
+        if k == 0 { continue }
+        let start = open[k - 1].0
+        open.truncate(k - 1)
+        let same = false
+        let other = false
+        for m in start + 1..i {
+            let d = run_of(kinds[m])
+            if d is .Some(x) { if x == around { same = true } else { other = true } }
+        }
+        let way: Option<Class> = if same { .Some(around) } else if other {
+            let before = around
+            for m in 0..start { if run_of(kinds[m]) is .Some(x) { before = x } }
+            if before != around { .Some(before) } else { .Some(around) }
+        } else { .None }
+        if way is .Some(w) {
+            kinds[start] = w
+            kinds[i] = w
+        }
+    }
+    // N1, N2: what is left goes with both sides if they agree, else with the paragraph.
+    let i: u64 = 0
+    while i < n {
+        if !is_neutral(kinds[i]) {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < n && is_neutral(kinds[end]) { end += 1 }
+        let a = if i > 0 { run_of(kinds[i - 1]) ?? around } else { around }
+        let b = if end < n { run_of(kinds[end]) ?? around } else { around }
+        for k in i..end { kinds[k] = if a == b { a } else { around } }
+        i = end
+    }
+    // I1, I2.
+    for k in kinds {
+        out.push(if base == 0 { if k == .R { 1 } else if k == .L { 0 } else { 2 } } else { if k == .R { 1 } else { 2 } })
+    }
+}
+
+/// The direction a letter or number counts as for what is next to it.
+priv fn run_of(c: Class) -> Option<Class> {
+    if c == .L { return .Some(.L) }
+    if c == .R || c == .En || c == .An { .Some(.R) } else { .None }
+}
+
+const PAIRS: [(u32, u32); 13] = [
+    ('(', ')'), ('[', ']'), ('{', '}'), (0xab, 0xbb), (0x2018, 0x2019), (0x201c, 0x201d), (0x2039, 0x203a)
+    (0x3008, 0x3009), (0x300a, 0x300b), (0x300c, 0x300d), (0x3010, 0x3011), (0x3014, 0x3015), ('<', '>')
+]
+
+priv fn closer_of(c: u32) -> Option<u32> {
+    for (a, b) in PAIRS { if a == c && a != '<' && a != 0x2018 && a != 0x201c { return .Some(b) } }
+    .None
+}
+
+/// What `c` looks like in text that runs to the left.
+pub fn mirrored(c: u32) -> u32 {
+    if c == 0x2018 || c == 0x2019 || c == 0x201c || c == 0x201d { return c }
+    for (a, b) in PAIRS {
+        if a == c { return b }
+        if b == c { return a }
+    }
+    c
+}
+
+/// The order in which the characters of a line are seen, from left to right (rule L2).
+pub fn seen_order(levels: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..levels.len()]
+    let most: u8 = 0
+    for l in levels { most = std.num.max(most, l) }
+    while most > 0 {
+        let i: u64 = 0
+        while i < levels.len() {
+            if levels[i] < most {
+                i += 1
+                continue
+            }
+            let end = i
+            while end < levels.len() && levels[end] >= most { end += 1 }
+            // Runs of deeper levels have been turned already; the whole stretch turns again.
+            let a = i
+            let b = end
+            while a + 1 < b {
+                b -= 1
+                let held = out[a]
+                out[a] = out[b]
+                out[b] = held
+                a += 1
+            }
+            i = end
+        }
+        most -= 1
+    }
+    out
+}
+
+/// `text` as it is seen, upper case standing for Hebrew letters.
+priv fn seen(text: str) -> str {
+    let cps: Vec<u32> = []
+    for c in text.chars() {
+        let cp: u32 = c
+        cps.push(if cp >= 'A' && cp <= 'Z' { cp - 'A' + 0x5d0 } else { cp })
+    }
+    let deep = levels(cps)
+    let out = ""
+    for i in seen_order(deep) {
+        if is_steering(cps[i]) { continue }
+        let c = if deep[i] % 2 == 1 { mirrored(cps[i]) } else { cps[i] }
+        push(mut out, if c >= 0x5d0 && c < 0x5ea { c - 0x5d0 + 'A' } else { c })
+    }
+    out
+}
+
+test "text that runs both ways" {
+    assert seen("car means CAR.") == "car means RAC."
+    assert seen("CAR MEANS car.") == ".car SNAEM RAC"
+    assert seen("ABC 123 DEF") == "FED 123 CBA"
+    assert seen("he said (ABC) now") == "he said (CBA) now"
+    assert seen("ABC (def) GHI") == "IHG (def) CBA"
+    assert seen("AB 12.5% CD") == "DC 12.5% BA"
+    assert seen("abc") == "abc" && !runs_left([97, 98])
+    // An isolate has no say in what is around it.
+    assert seen("(\u{2068}ABC\u{2069}) d ABC") == "(CBA) d CBA"
+    assert seen("AB \u{2066}c DE\u{2069} F") == "F c ED BA"
+}

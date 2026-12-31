@@ -20,7 +20,74 @@ pub struct Item {
     pub tint: u32 = 0
     /// Where it sits among larger ones: 0 at the top, 1 on the baseline.
     pub align: f64 = 1.0
+    /// Odd when it is part of text that runs to the left.
+    pub level: u8 = 0
+    /// What stands for it in text that runs down, where that is something else.
+    pub below: Option<(u32, Glyph)> = .None
 }
+
+/// How much lower than the em box pictures sit, so that they line up with the letters in it.
+const HANG: f64 = 3.0
+
+/// The form of the punctuation mark `c` for text that runs down, or `c` itself.
+pub fn turned_down(c: u32) -> u32 {
+    match c {
+        '!' | 0xff01 => 0xfe15
+        '(' | 0xff08 | 0xff5f => 0xfe35
+        ')' | 0xff09 | 0xff60 => 0xfe36
+        ',' | 0xff0c => 0xfe10
+        '-' | 0x2013 | 0xff0d => 0xfe32
+        '.' | 0x2027 | 0xff0e => 0x30fb
+        ':' | 0xff1a => 0xfe13
+        ';' | 0xff1b => 0xfe14
+        '<' | 0x3008 | 0xff1c => 0xfe3f
+        '>' | 0x3009 | 0xff1e => 0xfe40
+        '?' | 0xff1f => 0xfe16
+        '[' | 0xff3b => 0xfe47
+        ']' | 0xff3d => 0xfe48
+        '_' | 0xff3f => 0xfe33
+        '{' | 0xff5b => 0xfe37
+        '}' | 0xff5d => 0xfe38
+        '|' | 0xff5c => 0x2015
+        0x2014 => 0xfe31
+        0x2018 | 0x300e => 0xfe43
+        0x2019 | 0x300f => 0xfe44
+        0x201c | 0x300c | 0xff62 => 0xfe41
+        0x201d | 0x300d | 0xff63 => 0xfe42
+        0x2026 => 0xfe19
+        0x3001 => 0xfe11
+        0x3002 | 0xff61 => 0xfe12
+        0x300a => 0xfe3d
+        0x300b => 0xfe3e
+        0x3010 => 0xfe3b
+        0x3011 => 0xfe3c
+        0x3014 => 0xfe39
+        0x3015 => 0xfe3a
+        0x3016 => 0xfe17
+        0x3017 => 0xfe18
+        0x20a9 => 0xffe6
+        '#' | 0x24 | '%' | '&' | '*' | '+' | '/' | '=' | '@' | '\\' | '^' | '`' | '~' => c + 0xfee0
+        _ => c
+    }
+}
+
+/// `text` with its punctuation for running down, except next to letters that lie on their side.
+pub fn facing_down(text: Vec<Item>) -> Vec<Item> {
+    let out = text.clone()
+    for i in 0..text.len() {
+        let .Some((cp, glyph)) = text[i].below else { continue }
+        let before = i == 0 || !lies_down(text[i - 1])
+        let after = i + 1 == text.len() || !lies_down(text[i + 1])
+        if before && after {
+            out[i].cp = cp
+            out[i].glyph = .Some(glyph)
+        }
+    }
+    out
+}
+
+/// Whether a character stays on its side in text that runs down and has no other form for it.
+priv fn lies_down(i: Item) -> bool { i.below.is_none() && i.picture == 0 && !is_blank(i.cp) && i.cp < 0x2000 && !stands_upright(i.cp) }
 
 /// One glyph or picture with its place: `(x, y)` is where the top left of its bitmap goes, relative
 /// to the anchor, and `w` by `h` is the size of the bitmap, `scale` units to a texel.
@@ -68,11 +135,23 @@ priv fn wraps_anywhere(c: u32) -> bool {
     (c >= 0x2e80 && c <= 0x312f) || (c >= 0x3190 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff)
 }
 
-priv fn may_break_after(text: Vec<Item>, i: u64) -> bool {
+/// Whether a line may end after character `i`, and how bad that would be.
+priv fn break_after(text: Vec<Item>, i: u64, spaced: bool) -> Option<f64> {
+    if i + 1 >= text.len() { return .None }
     let c = text[i].cp
-    if c == ' ' || c == '-' || c == '/' || c == 0x200b || c == 0xb7 { return true }
-    i + 1 < text.len() && wraps_anywhere(c) && wraps_anywhere(text[i + 1].cp)
+    let next = text[i + 1].cp
+    let anywhere = wraps_anywhere(c)
+    let usual = c == ' ' || c == '&' || c == ')' || c == '+' || c == '-' || c == '/' || c == 0xad || c == 0xb7 || c == 0x200b || c == 0x2010 || c == 0x2013 || c == 0x2027
+    if !(usual || anywhere || text[i].picture > 0 || (next == '(' && i + 2 < text.len())) { return .None }
+    let cost: f64 = 0.0
+    // Where a text says itself where it may break, other places are second best.
+    if anywhere && spaced { cost += 150.0 }
+    if c == '(' || c == 0xff08 { cost += 50.0 }
+    if next == ')' || next == 0xff09 { cost += 50.0 }
+    .Some(cost * cost)
 }
+
+priv fn is_blank(c: u32) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
 /// Scripts whose characters stand upright one below the other in vertical text.
 pub fn stands_upright(c: u32) -> bool {
@@ -84,13 +163,16 @@ pub fn stands_upright(c: u32) -> bool {
     (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffe7) || (c >= 0x1f000 && c <= 0x3ffff) || (c >= 0xa000 && c <= 0xa4cf)
 }
 
+/// Whether character `c` of a text that runs down stands upright: all but those that hang together.
+priv fn stands_down(c: u32) -> bool { !is_blank(c) && !(c >= 0x590 && c < 0x8a0) && !(c >= 0x900 && c < 0x10a0) && !(c >= 0x1780 && c < 0x18b0) && !(c >= 0xfb1d && c < 0xfe00) && !(c >= 0xfe70 && c < 0xff00) }
+
 /// Whether a text of these characters may run down.
 pub fn may_run_down(text: Vec<Item>) -> bool { text.any { i => stands_upright(i.cp) } }
 
 priv fn Item.advance(i: Item, s: Setting) -> f64 {
-    if i.picture > 0 { return i.w + s.spacing }
+    if i.picture > 0 { return (if s.down { i.h } else { i.w }) + s.spacing }
     let .Some(g) = i.glyph else { return 0.0 }
-    (if s.down && stands_upright(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
+    (if s.down && stands_down(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
 }
 
 /// The characters of `text` with their glyphs.
@@ -102,8 +184,10 @@ priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
     let total = 0.0
     for c in text { total += c.advance(s) }
     let forced = text.any { c => c.cp == '\n' }
-    if !forced && (max <= 0.0 || total <= max) { return [text.len()] }
-    let target = if max > 0.0 { total / std.f64.max(std.f64.ceil(total / max), 1.0) } else { 1.0e9 }
+    if !forced && total <= max { return [text.len()] }
+    // No width at all: a new line wherever there may be one.
+    let target = if max > 0.0 { total / std.f64.max(std.f64.ceil(total / max), 1.0) } else { 0.0 }
+    let spaced = text.any { c => c.cp == 0x200b }
     // Shortest path over candidate breaks, by squared distance from the target width.
     let ends: Vec<u64> = [0]
     let xs: Vec<f64> = [0.0]
@@ -111,15 +195,17 @@ priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
     let from: Vec<u64> = [0]
     let x = 0.0
     for i in 0..text.len() {
-        x += text[i].advance(s)
+        // Spaces do not make a line any longer.
+        if !is_blank(text[i].cp) { x += text[i].advance(s) }
         let last = i + 1 == text.len()
         let hard = text[i].cp == '\n'
-        if !last && !hard && !may_break_after(text, i) { continue }
+        let price = break_after(text, i, spaced)
+        if !last && !hard && price.is_none() { continue }
         let best = 1.0e300
         let via: u64 = 0
         for k in 0..ends.len() {
             let gap = x - xs[k] - target
-            let slack = if last && gap < 0.0 { gap * gap / 2.0 } else { gap * gap }
+            let slack = if last { if gap < 0.0 { gap * gap / 2.0 } else { gap * gap * 2.0 } } else { gap * gap + (price ?? 0.0) }
             if costs[k] + slack < best {
                 best = costs[k] + slack
                 via = k
@@ -148,7 +234,7 @@ priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
 /// `max` and `spacing` are in em units times `EM`, like all lengths here.
 @derive(Copy)
 pub struct Setting {
-    pub max: f64 = 0.0
+    pub max: f64 = std.f64.INFINITY
     pub spacing: f64 = 0.0
     pub line_height: f64 = 28.8
     pub justify: f64 = 0.5
@@ -168,36 +254,61 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
     let lines: Vec<(u64, f64)> = []
     let widest = 0.0
     let tall = 0.0
+    let most_high = 0.0
     let any = false
     let i: u64 = 0
     for end in ends {
         let stop = end
         while i < stop && text[i].cp == ' ' { i += 1 }
         while stop > i && (text[stop - 1].cp == ' ' || text[stop - 1].cp == '\n') { stop -= 1 }
-        // The largest thing on the line sets its height.
+        // The largest part of the line sets its height, and pictures that are higher add to that.
         let most = if i < stop { 0.0 } else { 1.0 }
-        for k in i..stop { most = std.f64.max(most, if text[k].picture > 0 { text[k].h / EM } else { text[k].scale }) }
-        let height = s.line_height * most
-        let row = tall + height / 2.0
+        let high = 0.0
+        for k in i..stop {
+            most = std.f64.max(most, text[k].scale)
+            if text[k].picture > 0 { high = std.f64.max(high, if s.down { text[k].w } else { text[k].h }) }
+        }
+        let over = std.f64.max(high - EM * most, 0.0)
+        let height = s.line_height * most + over
+        most_high = std.f64.max(most_high, height)
+        // Where the em box of the line begins.
+        let top = tall + over + s.line_height / 2.0 - 17.0
+        let row = top + 17.0 * most
         let x = 0.0
         let first = spots.len()
-        while i < stop {
-            let c = text[i]
+        let order: Vec<u64> = []
+        for k in i..stop {
+            if text[k].level > 0 {
+                order = bloodmap.script.seen_order([t.level for t in text[i..stop]])
+                break
+            }
+        }
+        for n in 0..std.num.max(stop, i) - i {
+            let c = text[if order.is_empty() { i + n } else { i + order[n] }]
             let room = c.advance(s)
-            i += 1
             if c.picture > 0 {
                 any = true
-                spots.push(Spot { sdf: 0, x, y: row - 17.0 * most + (EM * most - c.h) * c.align, w: c.w, h: c.h, mid: x + c.w / 2.0, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: false, extra: 0.0 })
+                let mid = x + (if s.down { c.h } else { c.w }) / 2.0
+                // Upright in text that runs down, it is as wide there as it is high here.
+                let y = top + HANG + if s.down { (EM * most - c.w) * c.align + c.w / 2.0 - c.h / 2.0 } else { (EM * most - c.h) * c.align }
+                spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row: if s.down { y + c.h / 2.0 } else { row }, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
             } else if c.glyph is .Some(g) {
                 any = true
-                let stands = stands_upright(c.cp)
+                let stands = if s.down { stands_down(c.cp) } else { stands_upright(c.cp) }
                 // Narrow characters stay in the middle of the room they get.
                 let slack = (room - s.spacing - g.advance * c.scale) / 2.0
+                if c.level % 2 == 1 && g.advance == 0.0 && bloodmap.script.is_mark(c.cp) {
+                    // In text that runs to the left a mark comes just before what it is on.
+                    let k = n + 1
+                    while k < order.len() && bloodmap.script.is_mark(text[i + order[k]].cp) { k += 1 }
+                    if k < order.len() { slack = (text[i + order[k]].advance(s) - s.spacing - g.w * c.scale) / 2.0 - g.left * c.scale }
+                    x -= s.spacing
+                }
                 if g.sdf is .Some(sdf) {
                     spots.push(Spot {
                         sdf,
                         x: x + slack + (g.left - BORDER) * c.scale,
-                        y: row - 17.0 * most + (most - c.scale) * EM * c.align - (g.top + BORDER) * c.scale,
+                        y: top + (most - c.scale) * EM * c.align - (g.top + BORDER) * c.scale,
                         w: g.w + BORDER * 2.0,
                         h: g.h + BORDER * 2.0,
                         mid: x + slack + g.advance * c.scale / 2.0,
@@ -224,6 +335,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
     let v = if s.down { 1.0 - s.h } else { s.v }
     let (right, below) = if s.down { (s.by.1, -s.by.0) } else { s.by }
     let dy = below - v * tall
+    // Lines of different heights are lined up by their em boxes rather than by their middles.
+    let drop = if most_high != s.line_height { 17.0 - s.line_height / 2.0 } else { 0.0 }
     for n in 0..lines.len() {
         let (first, width) = lines[n]
         let stop = if n + 1 < lines.len() { lines[n + 1].0 } else { spots.len() }
@@ -231,8 +344,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
         for k in first..stop {
             spots[k].x += dx
             spots[k].mid += dx
-            spots[k].y += dy
-            spots[k].row += dy
+            spots[k].y += dy + drop
+            spots[k].row += dy + drop
         }
     }
     .Some(Shaped { spots, x0: right - widest * h, y0: dy, x1: right + widest * (1.0 - h), y1: dy + tall, down: s.down })

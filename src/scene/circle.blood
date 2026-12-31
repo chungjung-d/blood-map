@@ -22,12 +22,13 @@ priv fn Look.of(p: Props, nowhere: bloodmap.tile.Layer) -> Look {
     }
 }
 
-/// A circle lying on the ground, as a polygon around `(x, y)` with a radius in CSS pixels.
-priv fn lying(fit: Fit, m: bloodmap.gfx.Mat3, p: bloodmap.tile.Pt, r: f64, mut list: bloodmap.gfx.List) {
+/// A circle lying on the ground, as a polygon around `(x, y)` with a radius in CSS pixels; `inward`
+/// for a hole in another one.
+priv fn lying(fit: Fit, m: bloodmap.gfx.Mat3, p: bloodmap.tile.Pt, r: f64, inward: bool, mut list: bloodmap.gfx.List) {
     let n = std.f64.clamp(std.f64.ceil(r * 1.5) + 8.0, 12.0, 96.0)
     let i = 0.0
     while i < n {
-        let (sin, cos) = std.f64.sin_cos(i / n * std.f64.TAU)
+        let (sin, cos) = std.f64.sin_cos((if inward { -i } else { i }) / n * std.f64.TAU)
         let u = p.x + cos * r / fit.unit
         let v = p.y + sin * r / fit.unit
         if m.w(u, v) < 0.1 { break }
@@ -42,7 +43,7 @@ pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     let look = Look.of(props, w.nowhere)
     let cam = shot.cam
     let s = cam.scale
-    let keep = keep_of(w, l, shot)
+    let keep = keep_of(w, l, shot.cam)
     for sheet in w.sheets(l, shot) {
         let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
         let src = tile.layers[sheet.layer]
@@ -105,16 +106,17 @@ priv fn circles(
             let size = shot.cam.scale / if look.shrink { far } else { 1.0 }
             let out = (r + rim) * size + 1.0
             if x < -out || y < -out || x > shot.width + out || y > shot.height + out { continue }
-            if look.flat && shot.cam.pitch > 0.0 {
+            if look.flat && (shot.cam.pitch > 0.0 || shot.stage.ball.is_some()) {
                 // On the ground, constant size on screen means growing with distance.
-                let k = if look.shrink { 1.0 } else { far }
+                let k = (if look.shrink { 1.0 } else { far }) / shot.stage.shrunk(fit.to_world.e * q.y + fit.to_world.f)
                 if rim > 0.0 {
                     let from = list.mark()
-                    lying(fit, mat, q, (r + rim) * k, mut list)
+                    lying(fit, mat, q, (r + rim) * k, false, mut list)
+                    if r > 0.0 { lying(fit, mat, q, r * k, true, mut list) }
                     list.fill(from, shot.fade(edge, far))
                 }
                 let from = list.mark()
-                lying(fit, mat, q, r * k, mut list)
+                lying(fit, mat, q, r * k, false, mut list)
                 list.fill(from, shot.fade(color, far))
                 continue
             }

@@ -18,16 +18,30 @@ pub struct Drape {
 }
 
 /// One tile of the mesh: corners by rows, `side + 1` to a row, then those of the hems, a row for
-/// each side of the tile that hangs down from it to close gaps to neighbours of another size.
-priv struct Tract { side: u64, at: Vec<bloodmap.tile.Pt>, knots: Vec<bloodmap.gfx.Knot>, seen: Vec<bloodmap.tile.Pt> }
+/// each side of the tile that hangs down from it to close gaps to neighbours of another size. After
+/// them come rows that go on from the top and the bottom to the poles of a globe, if they are the
+/// last before them.
+priv struct Tract { north: bool, south: bool, side: u64, at: Vec<bloodmap.tile.Pt>, knots: Vec<bloodmap.gfx.Knot>, seen: Vec<bloodmap.tile.Pt> }
+
+/// How far beyond the map the rows on the way to a pole are, in heights of the world. The last is
+/// as good as there.
+const POLAR: [f64; 6] = [0.04, 0.1, 0.2, 0.4, 0.9, 3.0]
 
 /// The largest picture to lay over the ground, in pixels.
 const CLOTH: f64 = 8.0e6
 
-/// Cells to a side of a mesh tile.
-priv fn cells(s: Stage, z: u64) -> u64 {
+/// Cells to a side of a mesh tile `near` as far away as the centre of the view at its nearest. Right
+/// before the camera they have to be small: one that reaches behind it cannot be drawn.
+priv fn cells(s: Stage, z: u64, near: f64) -> u64 {
+    if near < 0.4 && z > 3 { return 64 }
     if s.land.is_some() { return 32 }
     if z == 0 { 48 } else if z < 3 { 32 } else if z < 6 { 16 } else { 8 }
+}
+
+/// Whether the camera sees the place `row` rows on from world position `p` to a pole.
+priv fn Stage.faces(s: Stage, p: bloodmap.tile.Pt, row: u64, north: bool) -> bool {
+    let .Some(b) = s.ball else { return false }
+    b.faces(bloodmap.tile.Pt { y: if north { -POLAR[row] } else { 1.0 + POLAR[row] }, ..p })
 }
 
 priv fn knot(s: Stage, p: bloodmap.tile.Pt, height: f64) -> bloodmap.gfx.Knot {
@@ -37,15 +51,25 @@ priv fn knot(s: Stage, p: bloodmap.tile.Pt, height: f64) -> bloodmap.gfx.Knot {
 }
 
 priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32) -> Tract {
-    let n = cells(s, t.z)
     let k = 1.0 / std.f64.exp2(t.z.to_f64())
-    let out = Tract { side: n, at: [], knots: [], seen: [] }
+    let near = 1.0e9
+    for i in 0..9u64 {
+        let (_, _, far) = s.put(bloodmap.tile.Pt { x: (t.x.to_f64() + (i % 3).to_f64() / 2.0) * k, y: (t.y.to_f64() + (i / 3).to_f64() / 2.0) * k }, s.base)
+        near = std.f64.min(near, far)
+    }
+    let foot = s.cam.foot()
+    let (_, _, below) = s.put(bloodmap.tile.Pt { x: std.f64.clamp(foot.x, t.x.to_f64() * k, (t.x + 1).to_f64() * k), y: std.f64.clamp(foot.y, t.y.to_f64() * k, (t.y + 1).to_f64() * k) }, s.base)
+    near = std.f64.min(near, below)
+    let n = cells(s, t.z, near)
+    let out = Tract { north: s.ball.is_some() && t.y == 0, south: s.ball.is_some() && (t.y + 1).to_f64() * k >= 1.0, side: n, at: [], knots: [], seen: [] }
+    // Right at the end of the world the picture has half an edge.
+    let edge = if s.ball.is_some() { std.f64.min(2.0 / s.cam.world(), 0.002) } else { 0.0 }
     let tall: Vec<f64> = []
     for j in 0..n + 1 {
         for i in 0..n + 1 {
             let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / n.to_f64()) * k, y: (t.y.to_f64() + j.to_f64() / n.to_f64()) * k }
             let h = s.height(w, bloodmap.tile.Pt { y: std.f64.min(p.y, 0.999_999_999), ..p })
-            out.at.push(p)
+            out.at.push(bloodmap.tile.Pt { y: std.f64.clamp(p.y, edge, 1.0 - edge), ..p })
             tall.push(h)
             out.knots.push(knot(s, p, h))
         }
@@ -61,12 +85,20 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32) -> Tract {
                 _ => i * (n + 1) + n
             }
             let p = out.at[from]
-            // Right at the end of the world the picture has half an edge.
-            if s.ball.is_some() { p.y = std.f64.clamp(p.y, 0.002, 0.998) }
-            let end = if side == 0 && t.y == 0 { -3.0 } else if side == 1 && (t.y + 1).to_f64() * k >= 1.0 { 4.0 } else { p.y }
             out.at.push(p)
-            // The world ends short of the poles, so there the ground goes on to them.
-            out.knots.push(if s.ball.is_some() && end != p.y { knot(s, bloodmap.tile.Pt { y: end, ..p }, tall[from]) } else { knot(s, p, tall[from] - drop) })
+            out.knots.push(knot(s, p, tall[from] - drop))
+        }
+    }
+    // The world ends short of the poles, so there the ground goes on to them.
+    for pole in 0..2u64 {
+        if !(if pole == 0 { out.north } else { out.south }) { continue }
+        for beyond in POLAR {
+            for i in 0..n + 1 {
+                let from = pole * n * (n + 1) + i
+                let p = out.at[from]
+                out.at.push(p)
+                out.knots.push(knot(s, bloodmap.tile.Pt { y: if pole == 0 { -beyond } else { 1.0 + beyond }, ..p }, tall[from]))
+            }
         }
     }
     let shown: Vec<bool> = Vec.filled(n * n, false)
@@ -81,6 +113,18 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32) -> Tract {
             if std.f32.max(std.f32.max(a.x, b.x), std.f32.max(c.x, d.x)) < 0.0 || std.f32.min(std.f32.min(a.x, b.x), std.f32.min(c.x, d.x)) > width { continue }
             if std.f32.max(std.f32.max(a.y, b.y), std.f32.max(c.y, d.y)) < 0.0 || std.f32.min(std.f32.min(a.y, b.y), std.f32.min(c.y, d.y)) > height { continue }
             shown[j * n + i] = true
+        }
+    }
+    // What shows of the way to a pole takes its colours from the edge of the map.
+    if out.north || out.south {
+        let first = (n + 1) * (n + 5)
+        for i in 0..out.knots.len() - first {
+            let o = out.knots[first + i]
+            if o.z <= 0.0 || o.x < -width || o.x > width * 2.0 || o.y < -height || o.y > height * 2.0 || (i + 1) % (n + 1) == 0 { continue }
+            if s.faces(out.at[first + i], i / (n + 1) % POLAR.len(), out.at[first + i].y < 0.5) {
+                out.seen.push(out.at[first + i])
+                out.seen.push(out.at[first + i + 1])
+            }
         }
     }
     // Only the outline of what is on screen matters.
@@ -133,7 +177,8 @@ pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape>
     }
     let wide = view.x1 - view.x0
     let tall = view.y1 - view.y0
-    let k = std.f64.min(std.f64.min(1.0, std.f64.sqrt(CLOTH / (wide * tall))), 8000.0 / std.f64.max(wide, tall))
+    // Where the ball shows the map larger than it is, a larger picture is needed.
+    let k = std.f64.min(std.f64.min(Stage { seen, ..s.clone() }.widest(), std.f64.sqrt(CLOTH / (wide * tall))), 8000.0 / std.f64.max(wide, tall))
     let ground = bloodmap.gfx.Mat3 { a: k, e: k, c: 1.0 - view.x0 * k, f: 1.0 - view.y0 * k, ..bloodmap.gfx.IDENTITY }.after(best.matrix(0.0))
     let scale = best.scale * k
     let cam = Camera { scale, width: std.f64.max(std.f64.ceil((wide * k + 2.0) / scale), 1.0).to_u64(), height: std.f64.max(std.f64.ceil((tall * k + 2.0) / scale), 1.0).to_u64(), ..best }
@@ -158,6 +203,14 @@ pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape>
         let hem = base + (n + 1) * (n + 1)
         out.fold(hem, base, n, edge, true)
         out.fold(base + n * (n + 1), hem + n + 1, n, edge, true)
+        let cap = hem + 4 * (n + 1)
+        if p.north {
+            for i in 0..POLAR.len() { out.fold(cap + i * (n + 1), if i == 0 { base } else { cap + (i - 1) * (n + 1) }, n, edge, false) }
+            cap += POLAR.len() * (n + 1)
+        }
+        if p.south {
+            for i in 0..POLAR.len() { out.fold(if i == 0 { base + n * (n + 1) } else { cap + (i - 1) * (n + 1) }, cap + i * (n + 1), n, edge, false) }
+        }
         // The left and right sides need rows of their own.
         for side in 0..2u64 {
             let row = out.knots.len()

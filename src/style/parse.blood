@@ -126,7 +126,7 @@ pub fn sum_of(op: Op, key: str) -> Expr { call2(op, .Accumulated, .Get(key.clone
 /// The fewest arguments `op` can be evaluated with.
 priv fn least_args(op: Op) -> u64 {
     match op {
-        .All | .Any | .None | .Concat | .Coalesce | .List => 0
+        .All | .Any | .None | .Concat | .Coalesce | .List | .Min | .Max | .Add | .Mul => 0
         .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .In | .IndexOf | .Slice | .At | .Div | .Mod | .Pow | .Split | .Join => 2
         .Rgb => 3
         .Rgba => 4
@@ -145,7 +145,7 @@ priv fn number_at(j: std.json.Value, i: u64) -> f64 fails { Unsupported } {
 priv fn is_known(name: str) -> bool {
     if operator(name).is_some() { return true }
     match name {
-        "literal" | "semiliteral" | "zoom" | "pitch" | "bearing" | "id" | "geometry-type" | "properties" | "pi" | "e" | "ln2" => true
+        "literal" | "semiliteral" | "error" | "zoom" | "pitch" | "bearing" | "id" | "geometry-type" | "properties" | "pi" | "e" | "ln2" => true
         "get" | "has" | "feature-state" | "global-state" | "accumulated" | "distance-from-camera" => true
         "heatmap-density" | "line-progress" | "elevation" | "sky-radial-progress" | "within" | "distance" => true
         "collator" | "format" | "number-format" | "array" | "var" | "let" | "match" | "step" => true
@@ -170,8 +170,8 @@ priv fn space_of(name: str) -> bloodmap.color.Space {
     match name {
         "interpolate-hcl" | "hcl" => .Hcl
         "interpolate-lab" | "lab" => .Lab
-        "interpolate-oklab" => .Oklab
-        "interpolate-oklch" => .Oklch
+        "interpolate-oklab" | "oklab" => .Oklab
+        "interpolate-oklch" | "oklch" => .Oklch
         _ => .Rgb
     }
 }
@@ -199,7 +199,13 @@ priv fn build(j: std.json.Value, want: Want, env: Vec<Binding>) -> Expr fails { 
         "heatmap-density" | "line-progress" | "elevation" | "sky-radial-progress" => return .Input
         "accumulated" => return .Accumulated
         "properties" => return .Properties
-        "feature-state" => return .State(name_at(j, 1)?)
+        "feature-state" => {
+            let key = item(j, 1)?
+            if key.as_str() is .Some(k) { return .State(k) }
+            return call1(.StateOf, build(key, .Any, env)?)
+        }
+        // Fails whenever somebody gets to it.
+        "error" => return .Invalid
         "global-state" => return .Global(name_at(j, 1)?)
         "within" => return .Within(zone_at(j, 1)?)
         "distance" => return .Distance(zone_at(j, 1)?)
@@ -344,8 +350,10 @@ priv fn stops_function(j: std.json.Value, want: Want, smooth: bool) -> Expr fail
     let kind = text_of(j, "type")
     let fallback: Expr = if j.get_view("default") is .Some(d) { literal(d, want) } else { .Invalid }
     if kind == "identity" {
-        let op: Op = if want is .Color { .ToColor } else { .Coalesce }
-        return .Call { op, args: [.Get(key), fallback] }
+        if want is .Color { return .Call { op: .ToColor, args: [.Get(key), fallback] } }
+        // The default also stands in for what is of another type.
+        let .Lit(v) = fallback else { return .Get(key) }
+        return .Call { op: .Case, args: [call2(.Eq, call1(.TypeOf, .Get(key.clone())), call1(.TypeOf, fallback.clone())), .Get(key), fallback] }
     }
     let .Some(list) = j.get_view("stops") else { fail Unsupported { what: "an object value without `stops`" } }
     if list.len() == 0 { fail Unsupported { what: "a function without stops" } }
@@ -359,7 +367,7 @@ priv fn stops_function(j: std.json.Value, want: Want, smooth: bool) -> Expr fail
     let zooms: Vec<f64> = []
     let args: Vec<Expr> = [.Zoom]
     let i: u64 = 0
-    let is_smooth = smooth
+    let is_smooth = smooth && text_of(j, "type") != "interval"
     while i < list.len() {
         let zoom = number_of(item(item(list, i)?, 0)?, "zoom", 0.0)
         let pairs: Vec<(std.json.Value, std.json.Value)> = []
@@ -375,7 +383,7 @@ priv fn stops_function(j: std.json.Value, want: Want, smooth: bool) -> Expr fail
         zooms.push(zoom)
         args.push(one_function(j, key, pairs, fallback, want, smooth)?)
     }
-    .Ramp { curve: if is_smooth { .Exponential(number_of(j, "base", 1.0)) } else { .Step }, space: .Rgb, stops: move zooms, args: move args }
+    .Ramp { curve: if is_smooth { .Exponential(number_of(j, "base", 1.0)) } else { .Step }, space: space_of(text_of(j, "colorSpace")), stops: move zooms, args: move args }
 }
 
 priv fn is_blendable(e: Expr) -> bool { e is .Lit(.Num(_)) || e is .Lit(.Color(_)) || e is .Lit(.List(_)) }
@@ -395,7 +403,8 @@ priv fn one_function(j: std.json.Value, key: str, pairs: Vec<(std.json.Value, st
     let stops: Vec<f64> = []
     for p in pairs {
         let .Some(n) = p.0.as_f64() else { fail Unsupported { what: "a non-numeric stop" } }
-        stops.push(n)
+        // Of two stops at the same place the first one counts.
+        if stops.len() > 0 && stops[stops.len() - 1] == n { let _ = try args.remove(stops.len() + 1) } else { stops.push(n) }
     }
     let curve: Curve = if !numeric || !smooth || kind == "interval" { .Step } else { .Exponential(number_of(j, "base", 1.0)) }
     let ramp: Expr = .Ramp { curve, space: space_of(text_of(j, "colorSpace")), stops: move stops, args: move args }
@@ -420,6 +429,13 @@ pub fn property(key: str, j: std.json.Value) -> Expr fails { Unsupported } {
         return build(j, if want is .Tokens { .Any } else { want }, [])?
     }
     literal(j, want)
+}
+
+/// Whether `j` is an expression rather than a value or a list of them.
+pub fn is_call(j: std.json.Value) -> bool {
+    if !j.is_array() { return false }
+    let .Some(head) = j.at_view(0) else { return false }
+    is_known(head.as_str() ?? "")
 }
 
 priv fn takes_list(key: str) -> bool {
@@ -462,6 +478,14 @@ priv fn legacy_key(key: str) -> Expr {
     }
 }
 
+priv fn legacy_has(key: str) -> Expr {
+    match key {
+        "$$type" => .Lit(.Bool(true))
+        "$$id" => call2(.Ne, .Id, .Lit(.Null))
+        _ => .Has(key.clone())
+    }
+}
+
 priv fn legacy(j: std.json.Value) -> Expr fails { Unsupported } {
     if is_expression(j) { return build(j, .Any, [])? }
     if j.len() == 0 { return .Lit(.Bool(true)) }
@@ -473,8 +497,8 @@ priv fn legacy(j: std.json.Value) -> Expr fails { Unsupported } {
             let op: Op = if name == "all" { .All } else if name == "any" { .Any } else { .None }
             .Call { op, args: move args }
         }
-        "has" => .Has(name_at(j, 1)?)
-        "!has" => call1(.Not, .Has(name_at(j, 1)?))
+        "has" => legacy_has(name_at(j, 1)?)
+        "!has" => call1(.Not, legacy_has(name_at(j, 1)?))
         "in" | "!in" => {
             let set: Vec<bloodmap.Value> = []
             for i in 2..j.len() { set.push(bloodmap.Value.from_json(item(j, i)?)) }

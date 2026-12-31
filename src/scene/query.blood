@@ -1,0 +1,241 @@
+/// What is at a place on screen.
+namespace bloodmap.scene
+
+/// A feature as a layer shows it.
+pub struct Hit {
+    pub layer: str
+    pub source: str
+    pub source_layer: str
+    /// The id of the feature, or `.None` when it has none.
+    pub id: Option<f64>
+    pub kind: bloodmap.tile.Kind
+    /// Its properties, by name.
+    pub tags: Vec<(str, bloodmap.Value)>
+    /// Its points, lines or rings as longitudes and latitudes, cut off where its tile ends.
+    pub shape: Vec<Vec<(f64, f64)>>
+}
+
+/// Where a symbol came to be, and of which feature: its place among those of its source, its source
+/// layer there and its number in that.
+@derive(Copy)
+pub struct Note { pub box: bloodmap.gfx.Bounds, pub place: u32, pub sheet: u32, pub feature: u32 }
+
+/// The world position of the ground seen at device pixel `(x, y)`.
+pub fn Stage.pick(s: Stage, w: World, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    let .Some(p) = s.under(x, y) else { return .None }
+    if s.land.is_none() || s.ball.is_some() { return .Some(p) }
+    // Down the line of sight until it is under the ground.
+    let far = DISTANCE * s.cam.height.to_f64() / s.metre * std.f64.cos(s.cam.pitch * std.f64.PI / 180.0)
+    let above = s.base + far * 0.98
+    let below = above
+    let least = s.base - 2000.0
+    let found = false
+    for i in 1..97u64 {
+        let t = i.to_f64() / 96.0
+        below = s.base + far * 0.98 + (least - s.base - far * 0.98) * t
+        let (u, v) = s.level(p, below).inverse().apply(x, y)
+        if s.height(w, bloodmap.tile.Pt { x: u, y: v }) >= below {
+            found = true
+            break
+        }
+        above = below
+    }
+    if !found { return .Some(p) }
+    for _ in 0..24 {
+        let mid = (above + below) / 2.0
+        let (u, v) = s.level(p, mid).inverse().apply(x, y)
+        if s.height(w, bloodmap.tile.Pt { x: u, y: v }) >= mid { below = mid } else { above = mid }
+    }
+    let (u, v) = s.level(p, below).inverse().apply(x, y)
+    .Some(bloodmap.tile.Pt { x: u, y: v })
+}
+
+/// Whether `(x, y)` is inside the rings, a hole being outside.
+priv fn inside_of(src: bloodmap.tile.Layer, parts: (u64, u64), x: f64, y: f64) -> bool {
+    let odd = false
+    for part in parts.0..parts.1 {
+        let ring = src.part(part)
+        for i in 1..ring.len() {
+            let a = ring[i - 1]
+            let b = ring[i]
+            if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y) { odd = !odd }
+        }
+    }
+    odd
+}
+
+/// How far `(x, y)` is from the line from `a` to `b`.
+priv fn apart(a: (f64, f64), b: (f64, f64), x: f64, y: f64) -> f64 {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let len2 = dx * dx + dy * dy
+    let t = if len2 > 0.0 { std.f64.clamp(((x - a.0) * dx + (y - a.1) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+    std.f64.hypot(a.0 + dx * t - x, a.1 + dy * t - y)
+}
+
+/// Whether a building covers device pixel `(x, y)`: its roof or one of its walls does.
+priv fn built_at(src: bloodmap.tile.Layer, f: u64, rig: Rig, base: f64, top: f64, x: f64, y: f64) -> bool {
+    let low = rig.at(base)
+    let high = rig.at(top)
+    let feature = src.features[f]
+    let (u, v) = high.inverse().apply(x, y)
+    if high.w(u, v) > 0.0 && inside_of(src, feature.parts, u, v) { return true }
+    for part in feature.parts.0..feature.parts.1 {
+        let ring = src.part(part)
+        for i in 1..ring.len() {
+            let a = ring[i - 1]
+            let b = ring[i]
+            if std.f64.min(high.w(a.x, a.y), high.w(b.x, b.y)) < 0.05 || std.f64.min(low.w(a.x, a.y), low.w(b.x, b.y)) < 0.05 { continue }
+            let q: [(f64, f64); 4] = [low.apply(a.x, a.y), low.apply(b.x, b.y), high.apply(b.x, b.y), high.apply(a.x, a.y)]
+            let odd = false
+            for k in 0..4u64 {
+                let m = q[k]
+                let n = q[(k + 1) % 4]
+                if (m.1 > y) != (n.1 > y) && x < m.0 + (y - m.1) * (n.0 - m.0) / (n.1 - m.1) { odd = !odd }
+            }
+            if odd { return true }
+        }
+    }
+    false
+}
+
+priv fn hit_of(l: bloodmap.style.Layer, src: bloodmap.tile.Layer, f: u64) -> Hit {
+    let feature = src.features[f]
+    let tags: Vec<(str, bloodmap.Value)> = []
+    let i = feature.tags.0
+    while i + 1 < feature.tags.1 {
+        let k = src.tags[i].to_u64()
+        let v = src.tags[i + 1].to_u64()
+        if k < src.keys.len() && v < src.values.len() { tags.push((src.keys[k].clone(), src.values[v].clone())) }
+        i += 2
+    }
+    let shape: Vec<Vec<(f64, f64)>> = []
+    for part in feature.parts.0..feature.parts.1 {
+        shape.push([{
+            let d = src.degrees(p)
+            (d.x, d.y)
+        } for p in src.part(part)])
+    }
+    Hit { layer: l.id.clone(), source: l.source.clone(), source_layer: l.source_layer.clone(), id: if feature.has_id { .Some(feature.id) } else { .None }, kind: feature.kind, tags, shape }
+}
+
+/// The features drawn within `reach` CSS pixels of CSS pixel `(x, y)`, those on top first. With
+/// `only`, just those of the layers named there. Pictures, heat and hills have no features.
+pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, only: Vec<str>) -> Vec<Hit> needs { std.tasks.Tasks } {
+    let stage = w.stage(cam0)
+    let cam = stage.cam
+    let shown = [i for i in w.shown(cam) if only.is_empty() || only.contains(w.style.layers[i].id)]
+    w.lay_out(mut stage, shown)
+    let x = x0 * cam.scale
+    let y = y0 * cam.scale
+    let ground = stage.pick(w, x, y)
+    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: cam.width.to_f64() * cam.scale, height: cam.height.to_f64() * cam.scale, air: w.air(cam), above: false }
+    let symbols = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    let notes = if symbols.is_empty() { Map.new() } else { w.trace_labels(shot, symbols) }
+    let out: Vec<Hit> = []
+    for n in 0..shown.len() {
+        let at = shown[shown.len() - 1 - n]
+        let l = w.style.layers[at]
+        if l.kind is .Symbol {
+            let .Some(all) = notes.get_view(at) else { continue }
+            let places = w.places(l.source, shot.stage)
+            for k in all {
+                if x < k.box.x0 - reach * cam.scale || x > k.box.x1 + reach * cam.scale || y < k.box.y0 - reach * cam.scale || y > k.box.y1 + reach * cam.scale { continue }
+                if w.tiles.get_view(places[k.place.to_u64()].key) is .Some(t) { out.push(hit_of(l, t.layers[k.sheet.to_u64()], k.feature.to_u64())) }
+            }
+            continue
+        }
+        let props = Props.new(l, w.moment(cam), w.nowhere)
+        let prefix = match l.kind {
+            .Fill => "fill"
+            .Line => "line"
+            .Circle => "circle"
+            .Extrusion => "fill-extrusion"
+            _ => continue
+        }
+        let by = if l.kind is .Extrusion { (0.0f64, 0.0f64) } else { shift_of(w, props, "$prefix-translate", cam) }
+        for s in w.sheets(l, shot) {
+            let src = w.on(s)
+            let fit = s.fit
+            for id in w.picked(s, l, shot, 200.0) {
+                let f = id.to_u64()
+                let feature = src.features[f]
+                let found = match l.kind {
+                    .Extrusion => built_at(src, f, rig_over(w, shot, fit, feature.bounds), props.num("fill-extrusion-base", 0.0, f, src), props.num("fill-extrusion-height", 0.0, f, src), x, y)
+                    .Circle => {
+                        let near = (props.num("circle-radius", 5.0, f, src) + props.num("circle-stroke-width", 0.0, f, src) + reach) * cam.scale
+                        let hit = false
+                        for part in feature.parts.0..feature.parts.1 {
+                            for q in src.part(part) {
+                                let (u, v) = fit.to_world.apply(q.x, q.y)
+                                let p = bloodmap.tile.Pt { x: u, y: v }
+                                let (a, b, far) = shot.stage.put(p, shot.stage.height(w, p))
+                                let size = if props.text("circle-pitch-scale", "map", 0, w.nowhere) == "viewport" { near } else { near / std.f64.max(far, 0.1) }
+                                if far > 0.1 && std.f64.hypot(a / far + by.0 * cam.scale - x, b / far + by.1 * cam.scale - y) <= size { hit = true }
+                            }
+                        }
+                        hit
+                    }
+                    _ => {
+                        let .Some(g) = ground else { continue }
+                        // Where that is in the tile, and how many CSS pixels a tile unit is there.
+                        let far = std.f64.max(fit.mat.w((g.x - fit.to_world.c) / fit.to_world.a, (g.y - fit.to_world.f) / fit.to_world.e), 0.1)
+                        let unit = fit.unit
+                        let u = (g.x - fit.to_world.c) / fit.to_world.a - by.0 * far / unit
+                        let v = (g.y - fit.to_world.f) / fit.to_world.e - by.1 * far / unit
+                        let slack = reach * far / unit
+                        if u < fit.clip.x0 || v < fit.clip.y0 || u >= fit.clip.x1 || v >= fit.clip.y1 { continue }
+                        if l.kind is .Fill {
+                            feature.bounds.grow(slack).meets(bloodmap.tile.Box2 { x0: u, y0: v, x1: u, y1: v }) && (inside_of(src, feature.parts, u, v) || (slack > 0.0 && close_to(src, feature.parts, u, v, slack)))
+                        } else {
+                            let gap = props.num("line-gap-width", 0.0, f, src)
+                            let width = props.num("line-width", 1.0, f, src)
+                            let side = std.f64.abs(props.num("line-offset", 0.0, f, src))
+                            let half = (if gap > 0.0 { gap / 2.0 + width } else { width / 2.0 } + side) / unit + slack
+                            feature.bounds.grow(half).meets(bloodmap.tile.Box2 { x0: u, y0: v, x1: u, y1: v }) && close_to(src, feature.parts, u, v, half)
+                        }
+                    }
+                }
+                if found { out.push(hit_of(l, src, f)) }
+            }
+        }
+    }
+    out
+}
+
+/// Whether some line or ring among the parts comes within `by` of `(x, y)`.
+priv fn close_to(src: bloodmap.tile.Layer, parts: (u64, u64), x: f64, y: f64, by: f64) -> bool {
+    for part in parts.0..parts.1 {
+        let run = src.part(part)
+        for i in 1..run.len() { if apart((run[i - 1].x, run[i - 1].y), (run[i].x, run[i].y), x, y) <= by { return true } }
+    }
+    false
+}
+
+priv fn names(all: Vec<Hit>) -> str { std.text.join([h.layer.clone() for h in all], " ") }
+
+test "what is under a pixel" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"area","type":"fill","source":"g","filter":["==",["geometry-type"],"Polygon"]},
+        {"id":"road","type":"line","source":"g","paint":{"line-width":6},"filter":["==",["geometry-type"],"LineString"]},
+        {"id":"house","type":"fill-extrusion","source":"g","paint":{"fill-extrusion-height":200},"filter":["has","tall"]}]}"##).view_of())?
+    let w = World.new(move style)
+    let j = std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","id":7,"properties":{"name":"park"},"geometry":{"type":"Polygon","coordinates":[[[-0.01,-0.01],[0.01,-0.01],[0.01,0.01],[-0.01,0.01],[-0.01,-0.01]]]}},
+        {"type":"Feature","properties":{"name":"way"},"geometry":{"type":"LineString","coordinates":[[-0.02,0],[0.02,0]]}},
+        {"type":"Feature","properties":{"name":"tower","tall":true},"geometry":{"type":"Polygon","coordinates":[[[0.004,0.004],[0.006,0.004],[0.006,0.006],[0.004,0.006],[0.004,0.004]]]}}]}"#)?
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(j))
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 13.0, width: 600, height: 600 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let hits = w.features_at(cam, 300.0, 300.0, 0.0, [])
+        assert names(hits) == "road area"
+        assert hits[1].id == .Some(7.0) && hits[1].tags[0].1.text() == "park" && hits[1].shape[0].len() == 5
+        // Ten pixels off the road there is only the park, and beside the park nothing.
+        assert names(w.features_at(cam, 300.0, 310.0, 0.0, [])) == "area"
+        assert w.features_at(cam, 5.0, 5.0, 0.0, []).is_empty()
+        assert w.features_at(cam, 300.0, 300.0, 0.0, ["road"]).len() == 1
+        // A tilted view shows the wall of the tower over what is behind it.
+        let up = Camera { pitch: 60.0, lng: 0.005, lat: 0.003, zoom: 15.0, ..cam }
+        assert w.features_at(up, 300.0, 250.0, 0.0, [])[0].layer == "house"
+    }
+}

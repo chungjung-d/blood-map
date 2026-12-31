@@ -1,4 +1,4 @@
-/// Where bytes come from: the network, a disk cache in front of it, and local files.
+/// Where bytes come from. The package `bloodmap.web` has a layer that loads them over HTTP.
 namespace bloodmap.host
 
 pub struct LoadError { pub url: str, pub why: str }
@@ -14,13 +14,14 @@ pub enum Freshness {
 }
 
 pub shareable service Files {
-    /// One result per address, in order. Addresses without `http` are file paths.
+    /// One result per address, in order. Addresses without `http` are file paths. A `why` that begins
+    /// with `HTTP ` is the server's answer; anything else may be worth another try.
     fn load(urls: Vec<str>, how: Freshness) -> Vec<Result<Vec<u8>, LoadError>>
 }
 
-priv fn is_remote(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+pub fn is_remote(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
-priv fn read_local(path: str) -> Result<Vec<u8>, LoadError> needs { std.sys.Fs } {
+pub fn read_local(path: str) -> Result<Vec<u8>, LoadError> needs { std.sys.Fs } {
     let bare = if path.starts_with("file://") { path[7..].clone() } else { path.clone() }
     let got: Option<Vec<u8>> = try std.sys.Fs.read(bare)
     match move got {
@@ -29,71 +30,9 @@ priv fn read_local(path: str) -> Result<Vec<u8>, LoadError> needs { std.sys.Fs }
     }
 }
 
-/// Requests in flight at once.
-const AT_ONCE: u64 = 12
-
-/// Loads over HTTP through a cache directory; an empty `dir` turns the cache off.
-pub layer Files.Cached(move dir: str): Files needs { http.Client, std.sys.Fs } {
-    fn load(urls: Vec<str>, how: Freshness) -> Vec<Result<Vec<u8>, LoadError>> {
-        let slots: Vec<str> = [cache_path(dir, u) for u in urls]
-        let found: Vec<Option<Vec<u8>>> = []
-        let asks: Vec<http.ClientRequest> = []
-        let asked: Vec<u64> = []
-        for i in 0..urls.len() {
-            let kept: Option<Vec<u8>> = .None
-            if is_remote(urls[i]) && how == .Fixed && !dir.is_empty() { kept = try std.sys.Fs.read(slots[i]) }
-            if is_remote(urls[i]) && kept.is_none() {
-                asks.push(http.ClientRequest.get(urls[i]).with_max_response_bytes(67_108_864))
-                asked.push(i)
-            }
-            found.push(move kept)
-        }
-        let errors: Vec<str> = Vec.filled(urls.len(), "")
-        let replies = http.Client.execute_all(asks.view_of(), AT_ONCE)
-        for k in 0..replies.len() {
-            let i = asked[k]
-            match replies[k] {
-                .Ok(r) => {
-                    // 204 means there is nothing in it, which is an answer too.
-                    if r.status == 200 || r.status == 204 {
-                        found[i] = .Some(r.body.clone())
-                        if !dir.is_empty() && how != .Never { save(slots[i], r.body) }
-                    } else {
-                        errors[i] = "HTTP ${r.status}"
-                    }
-                }
-                .Err(e) => { errors[i] = e.describe() }
-            }
-            if found[i].is_none() && how == .Current && !dir.is_empty() { found[i] = try std.sys.Fs.read(slots[i]) }
-        }
-        let out: Vec<Result<Vec<u8>, LoadError>> = []
-        for i in 0..urls.len() {
-            if !is_remote(urls[i]) {
-                out.push(read_local(urls[i]))
-                continue
-            }
-            match std.mem.take(mut found[i]) {
-                .Some(b) => out.push(.Ok(b))
-                .None => out.push(.Err(LoadError { url: urls[i].clone(), why: errors[i].clone() }))
-            }
-        }
-        out
-    }
-}
-
-priv fn cache_path(dir: str, url: str) -> str {
-    let name = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(url)))
-    "$dir/${name[0..2]}/$name"
-}
-
-/// Keeps a copy. A cache that cannot be written only costs a download next time.
-priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } {
-    let parent = std.path.parent(path) ?? "."
-    let done: Option<()> = try {
-        std.sys.Fs.make_dir_all(parent)?
-        std.sys.Fs.write_atomic(path, bytes)?
-    }
-    if done.is_none() { return }
+/// Reads files, and nothing from the network.
+pub layer Files.Local: Files needs { std.sys.Fs } {
+    fn load(urls: Vec<str>, _how: Freshness) -> Vec<Result<Vec<u8>, LoadError>> { [if is_remote(u) { .Err(LoadError { url: u.clone(), why: "not a file" }) } else { read_local(u) } for u in urls] }
 }
 
 /// Serves fixed bytes, for tests.

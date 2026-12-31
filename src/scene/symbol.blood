@@ -37,9 +37,9 @@ priv fn says(props: Props, f: u64, src: bloodmap.tile.Layer) -> Option<Words> {
     let how = props.text("text-transform", "none", f, src)
     let parts: Vec<bloodmap.Section> = []
     if value is .Some(.Rich(sections)) {
-        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: cased(s.text, how), ..s.clone() }) } }
+        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: bloodmap.script.joined(cased(s.text, how)), ..s.clone() }) } }
     } else if value is .Some(v) {
-        let text = cased(v.text().trim(), how)
+        let text = bloodmap.script.joined(cased(v.text().trim(), how))
         if !text.is_empty() { parts.push(bloodmap.Section { text, image: [], scale: 1.0, stack: "", color: .None, align: 1.0 }) }
     }
     if parts.is_empty() && icon.is_empty() { return .None }
@@ -75,7 +75,7 @@ priv fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { 
     let props = d.props
     let width = cam.width.to_f64() * cam.scale
     let height = cam.height.to_f64() * cam.scale
-    let keep: Option<bloodmap.style.Expr> = if l.filter is .Some(e) { .Some(e.during(w.moment(cam), w.nowhere)) } else { .None }
+    let keep = keep_of(w, l, cam)
     let key = props.dial("symbol-sort-key", 0.0)
     let points = props.text("symbol-placement", "point", 0, w.nowhere) == "point"
     let patch = PATCH * cam.scale
@@ -114,17 +114,19 @@ priv fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { 
         for part in parts { out.append_copy(part) }
     }
     if props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
-    if points && is_strict(props, w.nowhere) { thin(out, cols * ((height / patch).to_u64() + 1)) } else { out }
+    // A text that may go to any side of its anchor has more chances.
+    let ways = std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, w.nowhere).len(), props.texts("text-variable-anchor-offset", 0, w.nowhere).len() / 2), 1, 16).to_u8()
+    if points && is_strict(props, w.nowhere) { thin(out, cols * ((height / patch).to_u64() + 1), RIVALS * ways) } else { out }
 }
 
 /// Leaves out symbols that stand no chance: those with several earlier ones in the same small patch.
-priv fn thin(all: Vec<Wish>, cells: u64) -> Vec<Wish> {
+priv fn thin(all: Vec<Wish>, cells: u64, rivals: u8) -> Vec<Wish> {
     let held: Vec<u8> = Vec.filled(cells, 0)
     let out: Vec<Wish> = []
     for a in all {
         if a.cell != NOWHERE {
             let c = a.cell.to_u64()
-            if held[c] >= RIVALS { continue }
+            if held[c] >= rivals { continue }
             held[c] += 1
         }
         out.push(a)
@@ -141,14 +143,19 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
         let l = w.style.layers[i]
         if l.kind is .Symbol && l.props.contains_str("text-field") {
             let d = w.desk(l, on, air)
+            let falls = l.props.contains_str("text-writing-mode")
             for wish in wishes(w, l, d) {
                 let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
                 for part in words.parts {
                     for c in code_points(part.text) {
-                        if c > 0xffff { continue }
-                        let r = GlyphRange { stack: part.stack.clone(), from: c - c % 256 }
-                        if !loaded.contains(r) { want.insert(r) }
+                        if c > 0xffff && w.style.fonts.is_empty() { continue }
+                        // Not every font has the shapes of Arabic letters; then the letter has to do.
+                        let plain = bloodmap.script.letter_of(c)
+                        for k in [c, plain, if falls { turned_down(c) } else { c }] {
+                            let r = GlyphRange { stack: part.stack.clone(), from: k - k % 256 }
+                            if !loaded.contains(r) { want.insert(r) }
+                        }
                     }
                 }
             }
@@ -173,6 +180,12 @@ pub struct Desk {
     text: Stance
     icon: Stance
     on_line: bool
+    /// Text size close up, which sets the distances along lines.
+    top_size: Dial
+    /// The deepest zoom level of the source.
+    deepest: u64
+    /// How far around a tile a line counts as part of it.
+    margin: f64
     /// Where on a line: only in its middle?
     centred: bool
     /// Labels stay inside the tile they come from.
@@ -234,6 +247,9 @@ priv fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> De
         text: w.stance(props, "text", cam, on_line, true),
         icon: w.stance(props, "icon", cam, on_line, false),
         on_line,
+        top_size: Props.new(l, bloodmap.style.Moment { zoom: 18.0, ..w.moment(cam) }, w.nowhere).dial("text-size", 16.0),
+        deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
+        margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 },
         centred: placement == "line-center",
         fenced: props.flag("symbol-avoid-edges", false, 0, w.nowhere),
         text_over: overlap_of(props, "text", w.nowhere),
@@ -251,6 +267,11 @@ const FAINT: f64 = 0.25
 /// a font has not arrived yet.
 priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, mut tints: Vec<bloodmap.color.Rgba>) -> Option<Vec<Item>> {
     let out: Vec<Item> = []
+    // Which way everything runs is decided over the whole text.
+    let all: Vec<u32> = []
+    for p in words.parts { if p.image.is_empty() { all.append_move(code_points(p.text)) } else { all.push(PICTURE) } }
+    let levels = if bloodmap.script.runs_left(all) { bloodmap.script.levels(all) } else { [] }
+    let at: u64 = 0
     for p in words.parts {
         let tint: u32 = 0
         if p.color is .Some(c) {
@@ -258,18 +279,33 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
             tint = tints.len().to_u32()
         }
         if !p.image.is_empty() {
+            at += 1
             let .Some(i) = w.icon(p.image) else { continue }
             pictures.push(i)
             // Pictures keep their size whatever the size of the text.
             let k = p.scale * EM / size / i.ratio
-            out.push(Item { cp: 0xfffc, glyph: .None, scale: p.scale, picture: pictures.len().to_u32(), w: i.src.w * k, h: i.src.h * k, tint, align: p.align })
+            out.push(Item { cp: PICTURE, glyph: .None, scale: p.scale, picture: pictures.len().to_u32(), w: i.src.w * k, h: i.src.h * k, tint, align: p.align, level: if levels.is_empty() { 0 } else { levels[at - 1] } })
             continue
         }
         let .Some(font) = w.fonts.get_view(p.stack) else { return .None }
-        for c in code_points(p.text) { out.push(Item { cp: c, glyph: font.get_cloned(c), scale: p.scale, tint, align: p.align }) }
+        for c in code_points(p.text) {
+            let level: u8 = if levels.is_empty() { 0 } else { levels[at] }
+            at += 1
+            if bloodmap.script.is_steering(c) { continue }
+            let cp = if level % 2 == 1 { bloodmap.script.mirrored(c) } else { c }
+            let glyph: Option<Glyph> = font.get_cloned(cp)
+            if glyph.is_none() { glyph = font.get_cloned(bloodmap.script.letter_of(cp)) }
+            let turned = turned_down(cp)
+            let below: Option<(u32, Glyph)> = .None
+            if turned != cp { if font.get_cloned(turned) is .Some(g) { below = .Some((turned, g)) } }
+            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level, below })
+        }
     }
     .Some(out)
 }
+
+/// The character that stands for a picture.
+const PICTURE: u32 = 0xfffc
 
 /// How far above its place text hangs, which offsets up and down make up for.
 const LOW: f64 = 7.0
@@ -304,19 +340,22 @@ priv fn anchors_for(props: Props, f: u64, src: bloodmap.tile.Layer, on_line: boo
         }
         if !out.is_empty() { return out }
     }
-    if !on_line { for name in props.texts("text-variable-anchor", f, src) { out.push((name.clone(), if radial == 0.0 && props.has("text-offset") { away(name, x, y) } else { away_by(name, radial) })) } }
+    if !on_line { for name in props.texts("text-variable-anchor", f, src) { out.push((name.clone(), if !props.has("text-radial-offset") && props.has("text-offset") { away(name, x, y) } else { away_by(name, radial) })) } }
     if !out.is_empty() { return out }
     let name = props.text("text-anchor", "center", f, src)
     [(name.clone(), if radial == 0.0 { (x, y) } else { away_by(name, radial) })]
 }
 
 /// Shapes `text` once for every anchor and direction it may use.
-priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -> Vec<Shaped> {
+priv fn options_of(d: Desk, text: Vec<Item>, size: f64, f: u64, src: bloodmap.tile.Layer) -> Vec<Shaped> {
     let props = d.props
+    let free = !d.on_line && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
+    let room = if free { props.num("text-padding", 2.0, f, src) * EM / size } else { 0.0 }
     let justify = props.text("text-justify", "center", f, src)
     let set = Setting {
-        max: if d.on_line { 0.0 } else { props.num("text-max-width", 10.0, f, src) * EM },
-        spacing: props.num("text-letter-spacing", 0.0, f, src) * EM,
+        max: if d.on_line { std.f64.INFINITY } else { props.num("text-max-width", 10.0, f, src) * EM },
+        // Letters that hang together are not pulled apart.
+        spacing: if text.any({ c => (c.cp >= 0x600 && c.cp < 0x700) || (c.cp >= 0x750 && c.cp < 0x780) || (c.cp >= 0x8a0 && c.cp < 0x900) || (c.cp >= 0xfb50 && c.cp < 0xfe00) || (c.cp >= 0xfe70 && c.cp < 0xff00) }) { 0.0 } else { props.num("text-letter-spacing", 0.0, f, src) * EM },
         line_height: props.num("text-line-height", 1.2, f, src) * EM,
         by: (0.0, 0.0),
     }
@@ -324,16 +363,20 @@ priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -
     let modes = if d.on_line { [] } else { props.texts("text-writing-mode", f, src) }
     if modes.contains("vertical") && may_run_down(text) { ways = [m == "vertical" for m in modes] }
     let out: Vec<Shaped> = []
+    let standing: Vec<Item> = if ways.contains(true) { facing_down(text) } else { [] }
     for down in ways {
-        for (name, by) in anchors_for(props, f, src, d.on_line) {
+        let places = anchors_for(props, f, src, d.on_line)
+        for (name, at) in places {
             let (h, v) = anchor_of(name)
+            // The room around a text that has the choice starts at the anchor, not the text.
+            let by = (at.0 + (1.0 - 2.0 * h) * room, at.1 + (1.0 - 2.0 * v) * room)
             let side = match justify {
                 "left" => 0.0
                 "right" => 1.0
                 "auto" => h
                 _ => 0.5
             }
-            match move shape(text, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
+            match move shape(if down { standing } else { text }, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
                 .Some(s) => out.push(move s)
                 .None => ()
             }
@@ -345,6 +388,8 @@ priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -
 /// A symbol with everything worked out that does not depend on its neighbours.
 pub struct Ready {
     text: str
+    /// The feature: its place, source layer and number.
+    origin: (u32, u32, u32)
     options: Vec<Shaped>
     /// Pictures and colours the text mentions.
     pictures: Vec<Icon>
@@ -356,8 +401,7 @@ pub struct Ready {
     text_pad: f64
     /// Degrees clockwise, as radians.
     turn: f64
-    max_angle: f64
-    /// Device pixels between repeats of one name.
+    /// Tile units between repeats of one name on lines.
     apart: f64
     ink: bloodmap.color.Rgba
     halo_ink: bloodmap.color.Rgba
@@ -368,7 +412,7 @@ pub struct Ready {
 }
 
 /// Works out one symbol, or `.None` when it has nothing to show or nowhere to go.
-priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
+priv fn ready(w: World, d: Desk, wish: Wish, line: Option<Vec<bloodmap.tile.Pt>>) -> Option<Ready> {
     let place = d.places[wish.place.to_u64()]
     let .Some(tile) = w.tiles.get_view(place.key) else { return .None }
     let src = tile.layers[wish.layer.to_u64()]
@@ -376,7 +420,8 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
     let props = d.props
     let cam = d.cam
     let fit = Fit.new(place, src.extent, cam, d.stage.ground, d.stage.seen)
-    let on_line = d.on_line && !(src.features[f].kind is .Point)
+    let on_line = d.on_line
+    if on_line && src.features[f].kind is .Point { return .None }
     let spacing = props.num("symbol-spacing", 250.0, f, src)
     let size = std.f64.max(props.num("text-size", 16.0, f, src), 0.01)
     // Most points are off screen; shaping them would be wasted.
@@ -389,18 +434,38 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
     let tints: Vec<bloodmap.color.Rgba> = []
     if !words.parts.is_empty() {
         let .Some(text) = w.spell(words, size, mut pictures, mut tints) else { return .None }
-        options = options_of(d, text, f, src)
+        options = options_of(d, text, size, f, src)
     }
+    // What goes around a text that can be on any side of its anchor is nowhere without one.
+    let homeless = options.is_empty() && d.fit != "none" && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
+    let sign: Option<Sign> = if homeless { .None } else { w.sign_of(d, words.icon, f, src) }
+    if options.is_empty() && sign.is_none() { return .None }
     if on_line {
-        let need = if options.len() > 0 && (d.text.turns || d.text.steps) { (options[0].x1 - options[0].x0) * size / EM / fit.unit } else { 0.0 }
-        anchors = roads_of(w, d, src, f, fit, up, spacing, need)
+        // Tiles are worked out for whole zoom levels; in between everything grows.
+        let whole = place.id.z >= d.deepest
+        let level = if whole { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }
+        let unit = 512.0 * std.f64.exp2(level) * fit.to_world.a
+        let top = d.top_size.at(18.0, f, src)
+        let long = if options.is_empty() { 0.0 } else { options[0].x1 - options[0].x0 }
+        if sign is .Some(s) {
+            let b = s.box()
+            long = std.f64.max(long, b.x1 - b.x0)
+        }
+        let row = Row {
+            spacing: spacing / unit
+            label: long * top / EM / unit
+            before: 2.0 * top / unit
+            window: if options.is_empty() { 0.0 } else { 0.6 * top / unit }
+            bend: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0
+            middle: d.centred
+        }
+        anchors = roads_of(w, d, src, f, line, fit, up, row, if d.deepest == 0 { std.f64.exp2(std.f64.clamp(level, 0.0, 18.0)) } else { 1.0 })
         if anchors.is_empty() { return .None }
     }
-    let sign = w.sign_of(d, words.icon, f, src)
-    if options.is_empty() && sign.is_none() { return .None }
     let opacity = props.num("text-opacity", 1.0, f, src)
     .Some(Ready {
         text: words.text(),
+        origin: (wish.place, wish.layer, wish.feature),
         options,
         pictures,
         tints,
@@ -409,8 +474,7 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
         size: size / EM,
         text_pad: props.num("text-padding", 2.0, f, src) * cam.scale,
         turn: props.num("text-rotate", 0.0, f, src) * std.f64.PI / 180.0,
-        max_angle: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0,
-        apart: spacing / 2.0 * cam.scale,
+        apart: spacing / 2.0 / (512.0 * std.f64.exp2(if place.id.z >= d.deepest { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }) * fit.to_world.a),
         ink: faded(props.color("text-color", bloodmap.color.BLACK, f, src), opacity),
         halo_ink: faded(props.color("text-halo-color", bloodmap.color.CLEAR, f, src), opacity),
         // Distance fields reach no further.
@@ -441,17 +505,168 @@ priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
     if sorted && d.props.has("icon-image") && d.props.has("text-field") { .Woven } else { .Placed }
 }
 
-/// Every symbol of layer `l` that might show, in placement order.
-priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Prepared needs { std.tasks.Tasks } {
+/// The one icon that all symbols of the layer are, when nothing about them differs from feature to
+/// feature but where they are.
+priv fn World.one_sign(w: World, d: Desk) -> Option<Sign> {
+    if d.props.has("text-field") || d.fit != "none" || !d.height.is_fixed() { return .None }
+    let same = true
+    d.props.map.for_each { k, e => if k.starts_with("icon-") && !(e is .Lit(_)) { same = false } }
+    if same { w.sign_of(d, d.props.names("icon-image", 0, w.nowhere), 0, w.nowhere) } else { .None }
+}
+
+/// Puts icon `s` wherever the features of `wanted` are, all of them, which are many as a rule. The
+/// room they take is only noted when it is `heeded`.
+priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
+    let box = s.box()
+    let up = d.height.fixed
+    let at: Option<(u32, u32)> = .None
+    let fit = Fit { mat: bloodmap.gfx.IDENTITY, to_world: bloodmap.gfx.IDENTITY, clip: bloodmap.tile.Box2.empty(), view: bloodmap.tile.Box2.empty(), unit: 1.0, scale: 1.0 }
+    for wish in wanted {
+        let place = d.places[wish.place.to_u64()]
+        let .Some(tile) = w.tiles.get_view(place.key) else { continue }
+        let src = tile.layers[wish.layer.to_u64()]
+        if at != .Some((wish.place, wish.layer)) {
+            fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
+            at = .Some((wish.place, wish.layer))
+        }
+        let f = wish.feature.to_u64()
+        let feature = src.features[f]
+        if !(feature.kind is .Point) {
+            for a in points_of(w, d, src, f, fit, up) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) }
+            continue
+        }
+        for part in feature.parts.0..feature.parts.1 { for p in src.part(part) { if d.anchor(w, fit, p, up) is .Some(a) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) } } }
+    }
+}
+
+priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
+    let .Some(h) = hang(s, box, box, a, d) else { return }
+    if heeded && !d.icon.quiet { taken.boxes.push(Held { box: h.room, strict: d.icon_over is .Never }) }
+    w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
+    if order is .Down { ink.note(a.y) }
+}
+
+/// Joins lines with the same text where one ends and the next begins: it is better to write along one
+/// long line than along many short ones. Gives the lines that take the place of those of `wanted`,
+/// an empty one where a line has gone into another.
+priv fn World.joined_lines(w: World, d: Desk, wanted: Vec<Wish>) -> Vec<Option<Vec<bloodmap.tile.Pt>>> needs { std.tasks.Tasks } {
+    let out: Vec<Option<Vec<bloodmap.tile.Pt>>> = [.None for _ in wanted]
+    let starts: Vec<u64> = [i * SYMBOLS for i in 0..(wanted.len() + SYMBOLS - 1) / SYMBOLS]
+    let texts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
+        [w.line_text(d, wanted[i]) for i in from..std.num.min(from + SYMBOLS, wanted.len())]
+    })
+    // The line that ends at a point, and the one that starts there, by text.
+    let ending: Map<str, u64> = Map.new()
+    let starting: Map<str, u64> = Map.new()
+    for i in 0..wanted.len() {
+        let text = texts[i / SYMBOLS][i % SYMBOLS]
+        if text.is_empty() { continue }
+        let wish = wanted[i]
+        let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
+        let src = tile.layers[wish.layer.to_u64()]
+        let feature = src.features[wish.feature.to_u64()]
+        let line = src.part(feature.parts.0)
+        let name = "${wish.place}/${wish.layer}/$text"
+        let a = "$name@${line[0].x},${line[0].y}"
+        let b = "$name@${line[line.len() - 1].x},${line[line.len() - 1].y}"
+        let before = ending.get_cloned(a)
+        let after = starting.get_cloned(b)
+        if before is .Some(p) && after is .Some(q) && p != q {
+            let whole = joined_at(std.mem.take(mut out[p]) ?? [], line)
+            let rest = std.mem.take(mut out[q]) ?? []
+            whole = joined_at(whole, rest.view_of())
+            let _ = ending.remove(a)
+            let _ = starting.remove(b)
+            if !rest.is_empty() {
+                let end = rest[rest.len() - 1]
+                ending.insert("$name@${end.x},${end.y}", p)
+            }
+            out[p] = .Some(move whole)
+            out[q] = .Some([])
+            out[i] = .Some([])
+            continue
+        }
+        if before is .Some(p) {
+            out[p] = .Some(joined_at(std.mem.take(mut out[p]) ?? [], line))
+            let _ = ending.remove(a)
+            ending.insert(b, p)
+            out[i] = .Some([])
+            continue
+        }
+        if after is .Some(q) {
+            let rest = std.mem.take(mut out[q]) ?? []
+            out[q] = .Some(joined_at(line.to_vec(), rest.view_of()))
+            let _ = starting.remove(b)
+            starting.insert(a, q)
+            out[i] = .Some([])
+            continue
+        }
+        out[i] = .Some(line.to_vec())
+        starting.insert(a, i)
+        ending.insert(b, i)
+    }
+    out
+}
+
+/// `a` and then `b`, which starts where `a` ends.
+priv fn joined_at(move a: Vec<bloodmap.tile.Pt>, b: [bloodmap.tile.Pt]) -> Vec<bloodmap.tile.Pt> {
+    for i in std.num.min(b.len(), if a.is_empty() { 0 } else { 1 })..b.len() { a.push(b[i]) }
+    a
+}
+
+/// What a line is labelled with, or nothing for what is not a single line.
+priv fn World.line_text(w: World, d: Desk, wish: Wish) -> str {
+    let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { return "" }
+    let src = tile.layers[wish.layer.to_u64()]
+    let feature = src.features[wish.feature.to_u64()]
+    if !(feature.kind is .Line) || feature.parts.1 != feature.parts.0 + 1 || src.part(feature.parts.0).len() < 2 { return "" }
+    if says(d.props, wish.feature.to_u64(), src) is .Some(words) { words.text() } else { "" }
+}
+
+/// Leaves out symbols on lines that are too close to an earlier one with the same text.
+priv fn spread_out(mut all: Vec<Ready>) {
+    let used: Map<str, Vec<bloodmap.tile.Pt>> = Map.new()
+    for i in 0..all.len() {
+        let r = all[i]
+        if r.text.is_empty() { continue }
+        let kept: Vec<Anchor> = []
+        for a in r.anchors {
+            let key = "${r.origin.0}/${a.cell}/${r.text}"
+            let near = if used.get_view(key) is .Some(at) { at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < r.apart }) } else { false }
+            if near { continue }
+            used.push_entry(key, a.at)
+            kept.push(a.clone())
+        }
+        all[i].anchors = move kept
+    }
+}
+
+/// How far down a symbol is, in steps of an eighth of a pixel.
+priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.anchors[0].y * 8.0).to_i64() } }
+
+/// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
+/// even when none minds the others; when it is `alone`, no other layer minds them.
+priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
     let wanted = wishes(w, l, d)
-    let loose = is_loose(d)
+    let loose = is_loose(d) && !whole
     let order = order_of(d, w.nowhere)
-    let starts: Vec<u64> = [i * SYMBOLS for i in 0..(wanted.len() + SYMBOLS - 1) / SYMBOLS]
+    let lines: Vec<Option<Vec<bloodmap.tile.Pt>>> = if d.on_line && !d.centred && d.props.has("text-field") { w.joined_lines(d, wanted) } else { [] }
+    let one: Option<Sign> = if loose { w.one_sign(d) } else { .None }
+    let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
+    let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let out: Vec<Ready> = []
+        if one is .Some(s) {
+            let ink = Inked.new()
+            let taken = Taken.new(1.0, 1.0)
+            w.stamp_all(d, s, wanted[from..std.num.min(from + share, wanted.len())], order, !alone, mut taken, mut ink)
+            return (out, ink, move taken.boxes)
+        }
         for i in from..std.num.min(from + SYMBOLS, wanted.len()) {
-            match move ready(w, d, wanted[i]) {
+            let line: Option<Vec<bloodmap.tile.Pt>> = if lines.is_empty() { .None } else { lines[i].clone() }
+            if line is .Some(l) { if l.is_empty() { continue } }
+            match move ready(w, d, wanted[i], line) {
                 .Some(r) => out.push(move r)
                 .None => ()
             }
@@ -467,11 +682,17 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) ->
     let all: Vec<Ready> = []
     let ink = Inked.new()
     let boxes: Vec<Held> = []
+    let many: u64 = 0
+    for p in parts { many += p.1.count() }
+    ink.reserve(many)
     for (some, more, held) in move parts {
         all.append_move(move some)
         ink.append(more)
         boxes.append_copy(held)
     }
+    if d.on_line { spread_out(mut all) }
+    // What covers the others is also placed before them.
+    if order is .Down && !loose { all.sort_by { a, b => depth_down(b).cmp(depth_down(a)) } }
     if loose {
         if order is .Down { ink = ink.downwards(on.cam.height.to_f64() * on.cam.scale) }
         return .Placed { ink, boxes }
@@ -482,7 +703,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) ->
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air) })
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, false, i == layers[0]) })
     let taken = Taken.new(shot.width, shot.height)
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
@@ -499,6 +720,26 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
                 out.insert(layers[i], ink)
             }
             .Nothing => ()
+        }
+    }
+    out
+}
+
+/// Where the symbols of `layers` are, by layer.
+pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true, false) })
+    let taken = Taken.new(shot.width, shot.height)
+    taken.watched = true
+    let out: Map<u64, Vec<Note>> = Map.new()
+    for k in 0..layers.len() {
+        let i = layers.len() - 1 - k
+        match move std.mem.replace(mut all[i], .Nothing) {
+            .Waiting { all: some, desk, order } => {
+                let ink = Inked.new()
+                settle(w, some, desk, order, mut taken, mut ink)
+                out.insert(layers[i], std.mem.take(mut taken.notes))
+            }
+            _ => ()
         }
     }
     out

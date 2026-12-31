@@ -50,6 +50,8 @@ pub struct Source {
     pub bounds: Option<(f64, f64, f64, f64)>
     /// Tiles the server does not have are cut out of coarser ones.
     pub sparse: bool
+    /// How far around a tile GeoJSON data counts as part of it, in widths of the tile.
+    pub margin: f64
     /// Not to be kept on disk.
     pub volatile: bool
     /// Tiles are in MapLibre's own format.
@@ -85,6 +87,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         attribution: "",
         bounds: .None,
         sparse: false,
+        margin: 0.25,
         volatile: false,
         mlt: false,
         promote: "",
@@ -128,7 +131,8 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
     s.read_tilejson(j)
     if j is .Object { keys, .. } { for i in 0..keys.len() { s.own.push(keys.get(i).clone()) } }
     s.volatile = flag_of(j, "volatile")
-    s.sparse = flag_of(j, "sparse")
+    // Pictures and heights show what is coarser where a tile is missing, as if they all said so.
+    s.sparse = flag_of(j, "sparse") || kind is .Raster || kind is .Dem
     if j.get_view("promoteId") is .Some(p) {
         s.promote = p.as_str() ?? ""
         if p is .Object { keys, values } { for i in 0..keys.len() { s.promotes.insert(keys.get(i).clone(), values.get(i).as_str() ?? "") } }
@@ -145,6 +149,7 @@ priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupporte
     s.url = text_of(j, "data")
     if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = .Some(d.to_owned()) } }
     s.generate_id = flag_of(j, "generateId")
+    s.margin = std.f64.clamp(number_of(j, "buffer", 128.0), 0.0, 512.0) / 512.0
     s.height_mode = match text_of(j, "heightMode") {
         "ground" => .Ground
         "absolute" => .Absolute

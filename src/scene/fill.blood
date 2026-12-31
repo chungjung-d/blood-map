@@ -20,6 +20,15 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
     let fit = s.fit
     let mat = moved(fit.mat, shift_of(w, props, "fill-translate", shot.cam), shot.cam.scale)
     let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, fit.unit * shot.cam.scale)
+    // What is seen through is painted feature by feature, so that those on top of others show.
+    let past = src.extent * BEYOND
+    let wide = bloodmap.gfx.Pen.new(mat, fit.clip.grow(past), fit.view.grow(past), fit.unit * shot.cam.scale)
+    // Neighbours meet without a seam, and smooth edges are outside of the shape.
+    if props.flag("fill-antialias", true, 0, w.nowhere) && !props.has("fill-outline-color") {
+        pen.swell = 0.5
+        wide.swell = 0.5
+    }
+    let fence: Option<u32> = .None
     let bend = props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere)
     let crisp = !props.flag("fill-antialias", true, 0, w.nowhere)
     for id in in_order(w.picked(s, l, shot, 0.0), props, "fill-sort-key", src) {
@@ -30,7 +39,7 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
         if size * fit.unit * shot.cam.scale / far < TINY || shot.air.clear(far) < GONE { continue }
         let opacity = props.num("fill-opacity", 1.0, f, src)
         let pattern = props.names("fill-pattern", f, src)
-        if !pattern.is_empty() {
+        if props.has("fill-pattern") {
             run.flush(mut list)
             let from = list.mark()
             lay_shape(mut pen, mut list, src, f, fit, bend)
@@ -48,11 +57,21 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
         }
         let color = shot.fade(faded(props.color("fill-color", bloodmap.color.BLACK, f, src), opacity), far)
         if color.a <= 0.0 { continue }
+        if color.a < 1.0 {
+            run.flush(mut list)
+            let inside = fence ?? fence_of(fit, mut list)
+            fence = .Some(inside)
+            let from = list.mark()
+            if inside > 0 { lay_shape(mut wide, mut list, src, f, fit, bend) } else { lay_shape(mut pen, mut list, src, f, fit, bend) }
+            list.fenced(from, color, inside)
+            run.from = list.mark()
+            continue
+        }
         run.switch(mut list, color)
         lay_shape(mut pen, mut list, src, f, fit, bend)
     }
     run.flush(mut list)
-    if crisp { for i in 0..list.cmds.len() { if list.cmds[i] is .Fill { from, to, color } { list.cmds[i] = .Fill { from, to, color, crisp } } } }
+    if crisp { for i in 0..list.cmds.len() { if list.cmds[i] is .Fill { from, to, color, fence } { list.cmds[i] = .Fill { from, to, color, crisp, fence } } } }
     list
 }
 
