@@ -308,8 +308,30 @@ pub fn World.stage(w: World, cam0: Camera) -> Stage {
     }
     land.levels.sort_by { a, b => b.cmp(a) }
     out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.mercator(cam.lng, cam.lat)) ?? 0.0 }
+    // From inside a mountain there is nothing to see.
+    let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.base)
+    if up is .Some(higher) {
+        let (from, base) = (out.ball, out.base)
+        out = Stage.flat(higher)
+        out.base = base
+        if from.is_some() { out.ball = .Some(Ball.new(out.cam, round)) }
+    }
     out.land = .Some(move land)
     out
+}
+
+/// How far above the ground the camera stays, as a share of its distance to what it looks at.
+const CLEARANCE: f64 = 0.04
+
+/// The camera that looks at the same place from right above the `ground` it would be in: metres above
+/// sea level, like the `base` of the centre. `.None` when it is above it already.
+priv fn above_ground(cam: Camera, base: f64, metre: f64, ground: f64) -> Option<Camera> {
+    let (sin, cos) = std.f64.sin_cos(cam.pitch * std.f64.PI / 180.0)
+    let far = DISTANCE * cam.height.to_f64() / metre
+    let least = ground - base + far * CLEARANCE
+    if far * cos >= least { return .None }
+    let now = std.f64.hypot(far * sin, least)
+    .Some(Camera { pitch: std.f64.atan2(far * sin, least) * 180.0 / std.f64.PI, zoom: cam.zoom + std.f64.log2(far / now), ..cam })
 }
 
 /// Settles which tiles of the sources of `layers` to draw, which every one of them asks for.
@@ -541,4 +563,15 @@ test "a globe shows its near side only" {
     let all = s.cover_ball(b, 512.0, 0, 14, false, true)
     // The far half of the world is not there.
     assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
+}
+
+test "the camera climbs out of a mountain" {
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 12.0, pitch: 80.0, width: 800, height: 600 }
+    let metre = cam.per_metre()
+    assert above_ground(cam, 100.0, metre, 100.0) is .None
+    let .Some(c) = above_ground(cam, 100.0, metre, 6000.0) else { fail std.Malformed { at: 0 } }
+    let (a, b) = (cam.foot(), c.foot())
+    // It is still over the same spot, and high enough there.
+    assert std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) < 1.0e-9 && c.pitch < 80.0
+    assert DISTANCE * 600.0 / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
 }
