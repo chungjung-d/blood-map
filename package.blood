@@ -1,7 +1,6 @@
 Package {
     name: "bloodmap"
     version: "0.1.0"
-    caps: [.Fs, .Scheduler]
     deps: [
         Dep { name: "image", source: .Blood },
         Dep { name: "proto", source: .Blood },
