@@ -37,9 +37,9 @@ priv fn says(props: Props, f: u64, src: bloodmap.tile.Layer) -> Option<Words> {
     let how = props.text("text-transform", "none", f, src)
     let parts: Vec<bloodmap.Section> = []
     if value is .Some(.Rich(sections)) {
-        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: cased(s.text, how), ..s.clone() }) } }
+        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: bloodmap.script.joined(cased(s.text, how)), ..s.clone() }) } }
     } else if value is .Some(v) {
-        let text = cased(v.text().trim(), how)
+        let text = bloodmap.script.joined(cased(v.text().trim(), how))
         if !text.is_empty() { parts.push(bloodmap.Section { text, image: [], scale: 1.0, stack: "", color: .None, align: 1.0 }) }
     }
     if parts.is_empty() && icon.is_empty() { return .None }
@@ -147,8 +147,13 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
                 for part in words.parts {
                     for c in code_points(part.text) {
                         if c > 0xffff && w.style.fonts.is_empty() { continue }
-                        let r = GlyphRange { stack: part.stack.clone(), from: c - c % 256 }
-                        if !loaded.contains(r) { want.insert(r) }
+                        // Not every font has the shapes of Arabic letters; then the letter has to do.
+                        let plain = bloodmap.script.letter_of(c)
+                        for k in [c, plain] {
+                            let r = GlyphRange { stack: part.stack.clone(), from: k - k % 256 }
+                            if !loaded.contains(r) { want.insert(r) }
+                            if plain == c { break }
+                        }
                     }
                 }
             }
@@ -251,6 +256,11 @@ const FAINT: f64 = 0.25
 /// a font has not arrived yet.
 priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, mut tints: Vec<bloodmap.color.Rgba>) -> Option<Vec<Item>> {
     let out: Vec<Item> = []
+    // Which way everything runs is decided over the whole text.
+    let all: Vec<u32> = []
+    for p in words.parts { if p.image.is_empty() { all.append_move(code_points(p.text)) } else { all.push(PICTURE) } }
+    let levels = if bloodmap.script.runs_left(all) { bloodmap.script.levels(all) } else { [] }
+    let at: u64 = 0
     for p in words.parts {
         let tint: u32 = 0
         if p.color is .Some(c) {
@@ -258,18 +268,29 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
             tint = tints.len().to_u32()
         }
         if !p.image.is_empty() {
+            at += 1
             let .Some(i) = w.icon(p.image) else { continue }
             pictures.push(i)
             // Pictures keep their size whatever the size of the text.
             let k = p.scale * EM / size / i.ratio
-            out.push(Item { cp: 0xfffc, glyph: .None, scale: p.scale, picture: pictures.len().to_u32(), w: i.src.w * k, h: i.src.h * k, tint, align: p.align })
+            out.push(Item { cp: PICTURE, glyph: .None, scale: p.scale, picture: pictures.len().to_u32(), w: i.src.w * k, h: i.src.h * k, tint, align: p.align, level: if levels.is_empty() { 0 } else { levels[at - 1] } })
             continue
         }
         let .Some(font) = w.fonts.get_view(p.stack) else { return .None }
-        for c in code_points(p.text) { out.push(Item { cp: c, glyph: font.get_cloned(c), scale: p.scale, tint, align: p.align }) }
+        for c in code_points(p.text) {
+            let level: u8 = if levels.is_empty() { 0 } else { levels[at] }
+            at += 1
+            let cp = if level % 2 == 1 { bloodmap.script.mirrored(c) } else { c }
+            let glyph: Option<Glyph> = font.get_cloned(cp)
+            if glyph.is_none() { glyph = font.get_cloned(bloodmap.script.letter_of(cp)) }
+            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level })
+        }
     }
     .Some(out)
 }
+
+/// The character that stands for a picture.
+const PICTURE: u32 = 0xfffc
 
 /// How far above its place text hangs, which offsets up and down make up for.
 const LOW: f64 = 7.0

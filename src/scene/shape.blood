@@ -20,6 +20,8 @@ pub struct Item {
     pub tint: u32 = 0
     /// Where it sits among larger ones: 0 at the top, 1 on the baseline.
     pub align: f64 = 1.0
+    /// Odd when it is part of text that runs to the left.
+    pub level: u8 = 0
 }
 
 /// One glyph or picture with its place: `(x, y)` is where the top left of its bitmap goes, relative
@@ -181,10 +183,16 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
         let row = tall + height / 2.0
         let x = 0.0
         let first = spots.len()
-        while i < stop {
-            let c = text[i]
+        let order: Vec<u64> = []
+        for k in i..stop {
+            if text[k].level > 0 {
+                order = bloodmap.script.seen_order([t.level for t in text[i..stop]])
+                break
+            }
+        }
+        for n in 0..std.num.max(stop, i) - i {
+            let c = text[if order.is_empty() { i + n } else { i + order[n] }]
             let room = c.advance(s)
-            i += 1
             if c.picture > 0 {
                 any = true
                 spots.push(Spot { sdf: 0, x, y: row - 17.0 * most + (EM * most - c.h) * c.align, w: c.w, h: c.h, mid: x + c.w / 2.0, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: false, extra: 0.0 })
@@ -193,6 +201,13 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
                 let stands = stands_upright(c.cp)
                 // Narrow characters stay in the middle of the room they get.
                 let slack = (room - s.spacing - g.advance * c.scale) / 2.0
+                if c.level % 2 == 1 && g.advance == 0.0 && bloodmap.script.is_mark(c.cp) {
+                    // In text that runs to the left a mark comes just before what it is on.
+                    let k = n + 1
+                    while k < order.len() && bloodmap.script.is_mark(text[i + order[k]].cp) { k += 1 }
+                    if k < order.len() { slack = (text[i + order[k]].advance(s) - s.spacing - g.w * c.scale) / 2.0 - g.left * c.scale }
+                    x -= s.spacing
+                }
                 if g.sdf is .Some(sdf) {
                     spots.push(Spot {
                         sdf,

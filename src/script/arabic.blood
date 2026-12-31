@@ -1,0 +1,110 @@
+/// Arabic letters take the shape that their neighbours call for.
+///
+/// Glyph servers know each shape as a character of its own, the Arabic presentation forms, so
+/// shaping is a matter of choosing the right ones.
+namespace bloodmap.script
+
+/// Letters with their shapes: the first one, and whether there are four of them in a row (alone,
+/// joined to the one before, to the one after, to both) or only the first two.
+const SHAPES: [(u32, u32, bool); 80] = [
+    (0x622, 0xfe81, false), (0x623, 0xfe83, false), (0x624, 0xfe85, false), (0x625, 0xfe87, false), (0x626, 0xfe89, true)
+    (0x627, 0xfe8d, false), (0x628, 0xfe8f, true), (0x629, 0xfe93, false), (0x62a, 0xfe95, true), (0x62b, 0xfe99, true)
+    (0x62c, 0xfe9d, true), (0x62d, 0xfea1, true), (0x62e, 0xfea5, true), (0x62f, 0xfea9, false), (0x630, 0xfeab, false)
+    (0x631, 0xfead, false), (0x632, 0xfeaf, false), (0x633, 0xfeb1, true), (0x634, 0xfeb5, true), (0x635, 0xfeb9, true)
+    (0x636, 0xfebd, true), (0x637, 0xfec1, true), (0x638, 0xfec5, true), (0x639, 0xfec9, true), (0x63a, 0xfecd, true)
+    (0x641, 0xfed1, true), (0x642, 0xfed5, true), (0x643, 0xfed9, true), (0x644, 0xfedd, true), (0x645, 0xfee1, true)
+    (0x646, 0xfee5, true), (0x647, 0xfee9, true), (0x648, 0xfeed, false), (0x649, 0xfeef, false), (0x64a, 0xfef1, true)
+    (0x671, 0xfb50, false), (0x679, 0xfb66, true), (0x67a, 0xfb5e, true), (0x67b, 0xfb52, true), (0x67e, 0xfb56, true)
+    (0x67f, 0xfb62, true), (0x680, 0xfb5a, true), (0x683, 0xfb76, true), (0x684, 0xfb72, true), (0x686, 0xfb7a, true)
+    (0x687, 0xfb7e, true), (0x688, 0xfb88, false), (0x68c, 0xfb84, false), (0x68d, 0xfb82, false), (0x68e, 0xfb86, false)
+    (0x691, 0xfb8c, false), (0x698, 0xfb8a, false), (0x6a4, 0xfb6a, true), (0x6a6, 0xfb6e, true), (0x6a9, 0xfb8e, true)
+    (0x6ad, 0xfbd3, true), (0x6af, 0xfb92, true), (0x6b1, 0xfb9a, true), (0x6b3, 0xfb96, true), (0x6ba, 0xfb9e, false)
+    (0x6bb, 0xfba0, true), (0x6be, 0xfbaa, true), (0x6c0, 0xfba4, false), (0x6c1, 0xfba6, true), (0x6c5, 0xfbe0, false)
+    (0x6c6, 0xfbd9, false), (0x6c7, 0xfbd7, false), (0x6c8, 0xfbdb, false), (0x6c9, 0xfbe2, false), (0x6cb, 0xfbde, false)
+    (0x6cc, 0xfbfc, true), (0x6d0, 0xfbe4, true), (0x6d2, 0xfbae, false), (0x6d3, 0xfbb0, false)
+    // Lam with an alef after it is one letter; these are its two shapes by the alef.
+    (0x10622, 0xfef5, false), (0x10623, 0xfef7, false), (0x10625, 0xfef9, false), (0x10627, 0xfefb, false)
+    // Two that join nothing or everything as they are.
+    (0x621, 0xfe80, false), (0x640, 0x640, true)
+]
+
+const LAM: u32 = 0x644
+const TATWEEL: u32 = 0x640
+const JOINER: u32 = 0x200d
+/// Marks a lam and an alef that became one.
+const WITH_LAM: u32 = 0x10000
+
+/// Marks over and under letters, which change nothing about joining.
+pub fn is_mark(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || (c >= 0x591 && c <= 0x5bd) || c == 0x5bf || c == 0x5c1 || c == 0x5c2 || c == 0x5c4 || c == 0x5c5 || c == 0x5c7 || (c >= 0x610 && c <= 0x61a)
+        || (c >= 0x64b && c <= 0x65f) || c == 0x670 || (c >= 0x6d6 && c <= 0x6dc) || (c >= 0x6df && c <= 0x6e4) || c == 0x6e7 || c == 0x6e8 || (c >= 0x6ea && c <= 0x6ed)
+        || (c >= 0x8d3 && c <= 0x8e1) || (c >= 0x8e3 && c <= 0x8ff) || (c >= 0x20d0 && c <= 0x20ff) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+priv fn shapes_of(c: u32) -> Option<(u32, bool)> {
+    if c == 0x621 { return .None }
+    for (letter, first, all) in SHAPES { if letter == c { return .Some((first, all)) } }
+    .None
+}
+
+/// Whether `c` reaches out to the letter after it, and to the one before.
+priv fn joins(c: u32) -> (bool, bool) {
+    if c == TATWEEL || c == JOINER { return (true, true) }
+    if shapes_of(c) is .Some((_, all)) { (all, true) } else { (false, false) }
+}
+
+/// `text` with its Arabic letters in the shapes they have in it.
+pub fn joined(text: str) -> str {
+    let all: Vec<u32> = []
+    for c in text.chars() {
+        let cp: u32 = c
+        all.push(cp)
+    }
+    if !all.any({ c => c >= 0x621 && c <= 0x6d3 }) { return text.clone() }
+    // Lam and alef first.
+    let cps: Vec<u32> = []
+    for c in all {
+        let n = cps.len()
+        if n > 0 && cps[n - 1] == LAM && (c == 0x622 || c == 0x623 || c == 0x625 || c == 0x627) { cps[n - 1] = WITH_LAM | c } else { cps.push(c) }
+    }
+    let out = ""
+    let before = false
+    for i in 0..cps.len() {
+        let c = cps[i]
+        if is_mark(c) {
+            push(mut out, c)
+            continue
+        }
+        let (on, back) = joins(c)
+        let next = i + 1
+        while next < cps.len() && is_mark(cps[next]) { next += 1 }
+        let after = on && next < cps.len() && joins(cps[next]).1
+        let held = before && back
+        if shapes_of(c) is .Some((first, _)) && c != TATWEEL {
+            let which: u32 = if held && after { 3 } else if after { 2 } else if held { 1 } else { 0 }
+            push(mut out, if which == 0 && c < WITH_LAM { c } else { first + which })
+        } else { push(mut out, c) }
+        before = on
+    }
+    out
+}
+
+priv fn push(mut out: str, c: u32) { std.text.push_scalar(mut out, c) }
+
+/// The letter that a shape is a shape of, for fonts that lack the shape.
+pub fn letter_of(c: u32) -> u32 {
+    if c < 0xfb50 || c > 0xfefc { return c }
+    for (letter, first, all) in SHAPES { if c >= first && c < first + if all { 4 } else { 2 } && letter < WITH_LAM { return letter } }
+    c
+}
+
+test "letters join their neighbours" {
+    // Kitab: kaf, ta and ba join, the alef only backwards.
+    assert joined("كتاب") == "\u{fedb}\u{fe98}\u{fe8e}\u{628}"
+    // Salam ends in a lam with an alef, and a meem that nothing joins.
+    assert joined("سلام") == "\u{feb3}\u{fefc}\u{645}"
+    // Marks are in nobody's way.
+    assert joined("بَب") == "\u{fe91}\u{64e}\u{fe90}"
+    assert joined("abc 서울") == "abc 서울"
+    assert letter_of(0xfe98) == 0x62a && letter_of(0x41) == 0x41
+}
