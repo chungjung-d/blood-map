@@ -109,7 +109,8 @@ Not covered:
 - Video and canvas sources and custom layers.
 - Shaping for scripts whose letters move or merge, other than Arabic: Devanagari, Khmer, Myanmar and others come
   out letter by letter. Characters that neither the glyph server nor the style's fonts have are left out.
-- Refusing bad styles. What is not understood becomes a note in `Engine.notes`, and the rest is drawn.
+- Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
+  it is still drawn as well as can be.
 - Drawing on a GPU. The renderer takes a flat list of drawing commands, so another one could take its place.
 
 ### Compared with the reference
@@ -133,8 +134,8 @@ git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
 
-Of the 645 expression tests of the specification 475 agree, 126 are invalid expressions that are accepted here
-instead of refused, and 44 differ, mostly in details such as how a value is written.
+Of the 645 expression tests of the specification 600 agree. The others differ mostly in details, such as which
+value an expression has where the property it is for does not matter here.
 
 ## Speed
 

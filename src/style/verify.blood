@@ -1,0 +1,624 @@
+/// What is wrong with an expression, by the type rules of the specification. Evaluation does not
+/// depend on this: it makes the best of what it gets. This is for telling whoever wrote it.
+namespace bloodmap.style
+
+/// What an expression gives. `Any` is for what the rules here do not know.
+@derive(Copy, Eq)
+pub enum Base { Null, Boolean, Number, String, Color, Object, Value, Collator, Formatted, Image, Array, Any }
+
+/// `each` is what the items of an array are, `n` how many there are when that is known.
+@derive(Copy, Eq)
+pub struct Kind { pub base: Base, pub each: Base = .Value, pub n: Option<u64> = .None }
+
+/// Where an expression stands: some inputs are only there for filters.
+@derive(Copy, Eq)
+pub enum Use { Property, Filter }
+
+priv struct Flaw { what: str }
+
+const ANY: Kind = Kind { base: .Any }
+const VALUE: Kind = Kind { base: .Value }
+const NUMBER: Kind = Kind { base: .Number }
+const STRING: Kind = Kind { base: .String }
+const BOOLEAN: Kind = Kind { base: .Boolean }
+
+priv fn base_name(b: Base) -> str {
+    match b {
+        .Null => "null"
+        .Boolean => "boolean"
+        .Number => "number"
+        .String => "string"
+        .Color => "color"
+        .Object => "object"
+        .Value | .Any => "value"
+        .Collator => "collator"
+        .Formatted => "formatted"
+        .Image => "resolvedImage"
+        .Array => "array"
+    }
+}
+
+priv fn Kind.name(k: Kind) -> str {
+    if k.base != .Array { return base_name(k.base) }
+    if k.n is .Some(n) { return "array<${base_name(k.each)}, $n>" }
+    if k.each == .Value { "array" } else { "array<${base_name(k.each)}>" }
+}
+
+/// Whether something of kind `got` will do where `want` is asked for.
+priv fn fits(want: Kind, got: Kind) -> bool {
+    if want.base == .Any || got.base == .Any { return true }
+    if want.base == .Array {
+        if got.base != .Array { return false }
+        let items = want.each == got.each || want.each == .Value || want.each == .Any || got.each == .Any || got.n == .Some(0)
+        return items && (want.n.is_none() || want.n == got.n)
+    }
+    want.base == got.base || (want.base == .Value && got.base != .Collator)
+}
+
+priv fn mismatch(want: Kind, got: Kind) -> Flaw { Flaw { what: "expected ${want.name()} but found ${got.name()} instead" } }
+
+/// What is wrong with `j`, which stands where a value of kind `want` belongs.
+pub fn flaw_of(j: std.json.Value, want: Option<Kind>, place: Use) -> Option<str> {
+    if !j.is_array() { return .None }
+    try {
+        let got = judge(j, want, [])?
+        if want is .Some(w) {
+            // Whatever it gives is made a string.
+            if w.base != .String && got.base != .Value && !becomes(w, got) { fail mismatch(w, got) }
+        }
+        if place == .Property {
+            if uses(j, "pitch") || uses(j, "bearing") || uses(j, "distance-from-camera") { fail Flaw { what: "`pitch`, `bearing` and `distance-from-camera` are only for the filters of symbol layers" } }
+            if curve_in(j)? == 0 && uses(j, "zoom") { fail Flaw { what: "`zoom` may only be the input of a `step` or `interpolate` that is not inside of another expression" } }
+        }
+        .None
+    } catch { Flaw { what } => .Some(what) }
+}
+
+/// The kind that style property `key` is of, where its name tells.
+pub fn wanted(key: str) -> Option<Kind> {
+    if (key.ends_with("-color") && !key.starts_with("hillshade-")) || key == "line-gradient" { return .Some(Kind { base: .Color }) }
+    for end in ["-opacity", "-width", "-radius", "-blur", "-size", "-intensity", "-height", "-base", "-rotate"] { if key.ends_with(end) { return .Some(NUMBER) } }
+    match key {
+        "projection-type" | "text-variable-anchor-offset" | "hillshade-shadow-color" | "hillshade-highlight-color" => .Some(ANY)
+        "text-field" => .Some(Kind { base: .Formatted })
+        "icon-image" | "fill-pattern" | "line-pattern" | "background-pattern" | "fill-extrusion-pattern" => .Some(Kind { base: .Image })
+        _ => .None
+    }
+}
+
+/// Whether `got` fits, or is turned into what does.
+priv fn becomes(want: Kind, got: Kind) -> bool {
+    match want.base {
+        .Color | .Formatted | .Image => got.base == .Value || got.base == .String || fits(want, got) || (want.base == .Formatted && got.base == .Image)
+        _ => fits(want, got)
+    }
+}
+
+/// Whether the call `name` is anywhere in `j`.
+priv fn uses(j: std.json.Value, name: str) -> bool {
+    if !j.is_array() || head_of(j) == "literal" { return false }
+    if head_of(j) == name { return true }
+    for i in 1..j.len() { if j.at_view(i) is .Some(v) { if uses(v, name) { return true } } }
+    false
+}
+
+/// How many curves over the zoom there are: more than one, or one in the wrong place, is a mistake.
+priv fn curve_in(j: std.json.Value) -> u64 fails { Flaw } {
+    if !j.is_array() { return 0 }
+    let name = head_of(j)
+    if name == "literal" { return 0 }
+    let n = j.len()
+    let own = false
+    let through: u64 = 0
+    match name {
+        "step" => { own = is_zoom(j, 1) }
+        "interpolate" | "interpolate-hcl" | "interpolate-lab" | "interpolate-oklab" | "interpolate-oklch" => { own = is_zoom(j, 2) }
+        "let" => { through = n - 1 }
+        _ => ()
+    }
+    let found: u64 = if own { 1 } else { 0 }
+    let taken = own
+    for i in 1..n {
+        let .Some(part) = j.at_view(i) else { continue }
+        let inner = curve_in(part)?
+        if inner == 0 { continue }
+        if taken || found > 0 { fail Flaw { what: "only one `step` or `interpolate` over the zoom may be used in an expression" } }
+        if !(name == "coalesce" || i == through) { fail Flaw { what: "`zoom` may only be the input of a `step` or `interpolate` that is not inside of another expression" } }
+        found = inner
+    }
+    found
+}
+
+priv fn is_zoom(j: std.json.Value, i: u64) -> bool { if j.at_view(i) is .Some(v) { v.is_array() && head_of(v) == "zoom" } else { false } }
+
+priv fn head_of(j: std.json.Value) -> str { if j.at_view(0) is .Some(h) { h.as_str() ?? "" } else { "" } }
+
+/// The kind of a value that is written out.
+priv fn kind_of_literal(j: std.json.Value) -> Kind {
+    if j.is_null() { return Kind { base: .Null } }
+    if j.is_bool() { return BOOLEAN }
+    if j.as_str().is_some() { return STRING }
+    if j.is_object() { return Kind { base: .Object } }
+    if !j.is_array() { return NUMBER }
+    let each: Option<Base> = .None
+    for i in 0..j.len() {
+        let .Some(v) = j.at_view(i) else { continue }
+        // Only plain things have a kind worth telling.
+        let b: Base = if v.is_array() || v.is_object() || v.is_null() { .Value } else { kind_of_literal(v).base }
+        each = if each is .Some(e) { if e == b { .Some(e) } else { .Some(.Value) } } else { .Some(b) }
+    }
+    Kind { base: .Array, each: each ?? .Value, n: .Some(j.len()) }
+}
+
+/// Checks `j` where a value of kind `want` belongs, and gives the kind it will have there.
+priv fn need(j: std.json.Value, want: Kind, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    let got = judge(j, .Some(want), scope)?
+    if j.as_str() is .Some(s) && want.base == .Color { if bloodmap.color.parse(s).is_none() { fail Flaw { what: "could not parse a color from `$s`" } } }
+    if got.base == .Value { return want }
+    if !becomes(want, got) { fail mismatch(want, got) }
+    if want.base == .Value || want.base == .Any { got } else if want.base == .Array { got } else { want }
+}
+
+/// Fails unless there are from `least` to `most` arguments.
+priv fn count(j: std.json.Value, least: u64, most: u64) fails { Flaw } {
+    let n = j.len() - 1
+    if n >= least && n <= most { return }
+    let wanted = if least == most { "$least" } else if most > 1000 { "at least $least" } else { "$least or $most" }
+    fail Flaw { what: "`${head_of(j)}` takes $wanted ${if least == most && least == 1 { "argument" } else { "arguments" }}, but found $n" }
+}
+
+priv fn arg(j: std.json.Value, i: u64) -> view std.json.Value from { j } fails { Flaw } {
+    let .Some(v) = j.at_view(i) else { fail Flaw { what: "`${head_of(j)}` lacks an argument" } }
+    v
+}
+
+const MANY: u64 = 1_000_000
+
+/// Every argument must be of kind `want`.
+priv fn each_is(j: std.json.Value, want: Kind, scope: Vec<(str, Kind)>) fails { Flaw } { for i in 1..j.len() { let _ = need(arg(j, i)?, want, scope)? } }
+
+/// The kind that all of the outcomes `at` have in common, which they must.
+priv fn outcome(j: std.json.Value, at: Vec<u64>, want: Option<Kind>, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    if want == .Some(ANY) {
+        for i in at { let _ = judge(arg(j, i)?, want, scope)? }
+        return ANY
+    }
+    let all: Option<Kind> = if want is .Some(w) { if w.base == .Value { .None } else { want } } else { .None }
+    let first = all
+    for i in at {
+        let v = arg(j, i)?
+        if all is .Some(k) { let _ = need(v, k, scope)? } else {
+            let k = judge(v, .None, scope)?
+            first = .Some(k)
+            // Arrays of different lengths are the same kind of thing.
+            all = .Some(Kind { n: .None, ..k })
+        }
+    }
+    first ?? VALUE
+}
+
+priv fn number_label(j: std.json.Value, i: u64) -> f64 fails { Flaw } {
+    let .Some(x) = arg(j, i)?.as_f64() else { fail Flaw { what: "the inputs of `${head_of(j)}` must be numbers that are written out" } }
+    x
+}
+
+/// Checks pairs of an input and an outcome from argument `from` on, and gives where the outcomes are.
+priv fn stops(j: std.json.Value, from: u64) -> Vec<u64> fails { Flaw } {
+    let at: Vec<u64> = []
+    let last = std.f64.NEG_INFINITY
+    let i = from
+    while i < j.len() {
+        let x = number_label(j, i)?
+        if x <= last { fail Flaw { what: "the inputs of `${head_of(j)}` must be in strictly ascending order" } }
+        last = x
+        at.push(i + 1)
+        i += 2
+    }
+    at
+}
+
+/// The kind of `j`, checked all the way down. `scope` has the variables around it and what they hold.
+priv fn judge(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    if j.is_object() { fail Flaw { what: "an object has to be written as `[\"literal\", {…}]`" } }
+    if !j.is_array() { return kind_of_literal(j) }
+    if j.len() == 0 { fail Flaw { what: "expected an array with at least one element; a list is written as `[\"literal\", []]`" } }
+    let first = arg(j, 0)?
+    let .Some(name) = first.as_str() else { fail Flaw { what: "the name of an expression must be a string; a list is written as `[\"literal\", […]]`" } }
+    let n = j.len()
+    match name {
+        "literal" => {
+            count(j, 1, 1)?
+            kind_of_literal(arg(j, 1)?)
+        }
+        "semiliteral" => {
+            count(j, 1, 1)?
+            let v = arg(j, 1)?
+            if !v.is_array() { return kind_of_literal(v) }
+            let open = false
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { if x.is_array() { open = true } } }
+            if open { Kind { base: .Array, each: .Any, n: .Some(v.len()) } } else { kind_of_literal(v) }
+        }
+        "array" => {
+            count(j, 1, MANY)?
+            let each: Base = .Value
+            if n > 2 {
+                each = match arg(j, 1)?.as_str() ?? "" {
+                    "string" => .String
+                    "number" => .Number
+                    "boolean" => .Boolean
+                    _ => fail Flaw { what: "the item type of `array` must be one of string, number, boolean" }
+                }
+            }
+            let size: Option<u64> = .None
+            if n > 3 {
+                let v = arg(j, 2)?
+                if !v.is_null() {
+                    let x = v.as_f64() ?? -1.0
+                    if x < 0.0 || std.f64.floor(x) != x { fail Flaw { what: "the length of `array` must be a positive whole number that is written out" } }
+                    size = .Some(x.to_u64())
+                }
+            }
+            // What comes after the first value is there in case that is something else.
+            for i in if n > 3 { 3 } else { n - 1 }..n { let _ = need(arg(j, i)?, VALUE, scope)? }
+            Kind { base: .Array, each, n: size }
+        }
+        "string" | "number" | "boolean" | "object" => {
+            count(j, 1, MANY)?
+            each_is(j, VALUE, scope)?
+            match name {
+                "string" => STRING
+                "number" => NUMBER
+                "boolean" => BOOLEAN
+                _ => Kind { base: .Object }
+            }
+        }
+        "to-string" | "to-boolean" | "typeof" | "to-number" | "to-color" => {
+            count(j, 1, if name == "to-number" || name == "to-color" { MANY } else { 1 })?
+            each_is(j, VALUE, scope)?
+            match name {
+                "to-string" | "typeof" => STRING
+                "to-boolean" => BOOLEAN
+                "to-number" => NUMBER
+                _ => Kind { base: .Color }
+            }
+        }
+        "get" | "has" => {
+            count(j, 1, 2)?
+            let _ = need(arg(j, 1)?, STRING, scope)?
+            if n > 2 { let _ = need(arg(j, 2)?, Kind { base: .Object }, scope)? }
+            if name == "get" { VALUE } else { BOOLEAN }
+        }
+        "global-state" | "feature-state" => {
+            count(j, 1, 1)?
+            VALUE
+        }
+        "zoom" | "pitch" | "bearing" | "distance-from-camera" | "heatmap-density" | "line-progress" | "elevation" | "pi" | "e" | "ln2" => {
+            count(j, 0, 0)?
+            NUMBER
+        }
+        "id" | "accumulated" => {
+            count(j, 0, 0)?
+            VALUE
+        }
+        "properties" => {
+            count(j, 0, 0)?
+            Kind { base: .Object }
+        }
+        "geometry-type" => {
+            count(j, 0, 0)?
+            STRING
+        }
+        "at" => {
+            count(j, 2, 2)?
+            let _ = need(arg(j, 1)?, NUMBER, scope)?
+            let each: Base = if want is .Some(w) { if w.base == .Array || w.base == .Any { .Value } else { w.base } } else { .Value }
+            let got = need(arg(j, 2)?, Kind { base: .Array, each }, scope)?
+            if got.base == .Array { Kind { base: got.each } } else { VALUE }
+        }
+        "in" | "index-of" => {
+            count(j, 2, if name == "in" { 2 } else { 3 })?
+            let needle = judge(arg(j, 1)?, .None, scope)?
+            match needle.base {
+                .Boolean | .String | .Number | .Null | .Value | .Any => ()
+                _ => fail Flaw { what: "the first argument of `$name` must be a boolean, string, number or null, but it is ${needle.name()}" }
+            }
+            of_list_or_text(j, 2, scope)?
+            if n > 3 { let _ = need(arg(j, 3)?, NUMBER, scope)? }
+            if name == "in" { BOOLEAN } else { NUMBER }
+        }
+        "slice" => {
+            count(j, 2, 3)?
+            of_list_or_text(j, 1, scope)?
+            for i in 2..n { let _ = need(arg(j, i)?, NUMBER, scope)? }
+            let got = judge(arg(j, 1)?, .None, scope)?
+            Kind { n: .None, ..got }
+        }
+        "length" => {
+            count(j, 1, 1)?
+            of_list_or_text(j, 1, scope)?
+            NUMBER
+        }
+        "split" => {
+            count(j, 2, 2)?
+            each_is(j, STRING, scope)?
+            Kind { base: .Array, each: .String }
+        }
+        "join" => {
+            count(j, 2, 2)?
+            let _ = need(arg(j, 1)?, Kind { base: .Array, each: .String }, scope)?
+            let _ = need(arg(j, 2)?, STRING, scope)?
+            STRING
+        }
+        "case" => {
+            count(j, 3, MANY)?
+            if n % 2 != 0 { fail Flaw { what: "`case` takes an odd number of arguments" } }
+            let at: Vec<u64> = []
+            let i: u64 = 1
+            while i + 1 < n {
+                let _ = need(arg(j, i)?, BOOLEAN, scope)?
+                at.push(i + 1)
+                i += 2
+            }
+            at.push(n - 1)
+            outcome(j, at, want, scope)?
+        }
+        "match" => matched(j, want, scope)?
+        "coalesce" => {
+            count(j, 1, MANY)?
+            outcome(j, [i for i in 1..n], want, scope)?
+        }
+        "step" => {
+            count(j, 4, MANY)?
+            if n % 2 != 1 { fail Flaw { what: "`step` takes an even number of arguments" } }
+            let _ = need(arg(j, 1)?, NUMBER, scope)?
+            let at: Vec<u64> = [2]
+            at.append_move(stops(j, 3)?)
+            outcome(j, at, want, scope)?
+        }
+        "interpolate" | "interpolate-hcl" | "interpolate-lab" | "interpolate-oklab" | "interpolate-oklch" => between(j, want, scope)?
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => compared(j, scope)?
+        "!" => {
+            count(j, 1, 1)?
+            each_is(j, BOOLEAN, scope)?
+            BOOLEAN
+        }
+        "all" | "any" | "none" => {
+            each_is(j, BOOLEAN, scope)?
+            BOOLEAN
+        }
+        "+" | "*" | "min" | "max" => {
+            each_is(j, NUMBER, scope)?
+            NUMBER
+        }
+        "-" | "/" | "%" | "^" => {
+            count(j, if name == "-" { 1 } else { 2 }, 2)?
+            each_is(j, NUMBER, scope)?
+            NUMBER
+        }
+        "abs" | "ceil" | "floor" | "round" | "sqrt" | "ln" | "log10" | "log2" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => {
+            count(j, 1, 1)?
+            each_is(j, NUMBER, scope)?
+            NUMBER
+        }
+        "concat" => {
+            each_is(j, VALUE, scope)?
+            STRING
+        }
+        "upcase" | "downcase" | "is-supported-script" => {
+            count(j, 1, 1)?
+            each_is(j, STRING, scope)?
+            if name == "is-supported-script" { BOOLEAN } else { STRING }
+        }
+        "resolved-locale" => {
+            count(j, 1, 1)?
+            each_is(j, Kind { base: .Collator }, scope)?
+            STRING
+        }
+        "rgb" | "rgba" => {
+            let parts: u64 = if name == "rgb" { 3 } else { 4 }
+            count(j, parts, parts)?
+            each_is(j, NUMBER, scope)?
+            Kind { base: .Color }
+        }
+        "to-rgba" => {
+            count(j, 1, 1)?
+            each_is(j, Kind { base: .Color }, scope)?
+            Kind { base: .Array, each: .Number, n: .Some(4) }
+        }
+        "let" => {
+            count(j, 3, MANY)?
+            let inner = scope.clone()
+            let i: u64 = 1
+            while i + 1 < n {
+                let .Some(v) = arg(j, i)?.as_str() else { fail Flaw { what: "the name of a variable must be a string" } }
+                for c in v.chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { fail Flaw { what: "the name of a variable may only have letters, digits and `_`, not `$v`" } } }
+                inner.push((v, judge(arg(j, i + 1)?, .None, inner)?))
+                i += 2
+            }
+            judge(arg(j, n - 1)?, want, inner)?
+        }
+        "var" => {
+            count(j, 1, 1)?
+            let v = arg(j, 1)?.as_str() ?? ""
+            let found = ANY
+            let known = false
+            for (key, kind) in scope {
+                if key == v {
+                    found = kind
+                    known = true
+                }
+            }
+            if !known { fail Flaw { what: "the variable `$v` is unknown" } }
+            found
+        }
+        "format" => {
+            count(j, 1, MANY)?
+            for i in 1..n {
+                let v = arg(j, i)?
+                if !v.is_object() {
+                    let _ = judge(v, .None, scope)?
+                    continue
+                }
+                let at = if v.get_view("vertical-align") is .Some(a) { a.as_str() ?? "center" } else { "center" }
+                if at != "bottom" && at != "center" && at != "top" { fail Flaw { what: "`vertical-align` must be one of bottom, center, top, not `$at`" } }
+            }
+            Kind { base: .Formatted }
+        }
+        "image" => {
+            count(j, 1, 1)?
+            let _ = need(arg(j, 1)?, STRING, scope)?
+            Kind { base: .Image }
+        }
+        "number-format" => {
+            count(j, 2, 2)?
+            let _ = need(arg(j, 1)?, NUMBER, scope)?
+            let how = arg(j, 2)?
+            if !how.is_object() { fail Flaw { what: "the options of `number-format` must be an object" } }
+            if how.get_view("currency").is_some() && how.get_view("unit").is_some() { fail Flaw { what: "`number-format` takes a currency or a unit, not both" } }
+            STRING
+        }
+        "collator" => {
+            count(j, 1, 1)?
+            if !arg(j, 1)?.is_object() { fail Flaw { what: "the options of `collator` must be an object" } }
+            Kind { base: .Collator }
+        }
+        "within" => {
+            count(j, 1, 1)?
+            if !has_area(arg(j, 1)?) { fail Flaw { what: "`within` needs GeoJSON with a polygon in it" } }
+            BOOLEAN
+        }
+        "distance" => {
+            count(j, 1, 1)?
+            NUMBER
+        }
+        _ => ANY
+    }
+}
+
+/// Fails unless argument `i` is a list or a text.
+priv fn of_list_or_text(j: std.json.Value, i: u64, scope: Vec<(str, Kind)>) fails { Flaw } {
+    let got = judge(arg(j, i)?, .None, scope)?
+    match got.base {
+        .Array | .String | .Value | .Any => ()
+        _ => fail Flaw { what: "argument $i of `${head_of(j)}` must be an array or a string, but it is ${got.name()}" }
+    }
+}
+
+priv fn has_area(j: std.json.Value) -> bool {
+    match text_of(j, "type") {
+        "Polygon" | "MultiPolygon" => true
+        "Feature" => if j.get_view("geometry") is .Some(g) { has_area(g) } else { false }
+        "FeatureCollection" => {
+            let .Some(all) = j.get_view("features") else { return false }
+            for i in 0..all.len() { if all.at_view(i) is .Some(f) { if has_area(f) { return true } } }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn matched(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    let n = j.len()
+    count(j, 4, MANY)?
+    if n % 2 != 1 { fail Flaw { what: "`match` takes an even number of arguments" } }
+    let input = judge(arg(j, 1)?, .None, scope)?
+    let label: Option<Kind> = .None
+    let seen: Set<str> = Set.new()
+    let at: Vec<u64> = []
+    let i: u64 = 2
+    while i + 1 < n {
+        let v = arg(j, i)?
+        let many = v.is_array()
+        if many && v.len() == 0 { fail Flaw { what: "a branch of `match` needs at least one label" } }
+        for k in 0..if many { v.len() } else { 1 } {
+            let one = if many { if v.at_view(k) is .Some(x) { x } else { continue } } else { v }
+            let kind = kind_of_literal(one)
+            if kind.base != .Number && kind.base != .String { fail Flaw { what: "the labels of `match` must be numbers or strings" } }
+            if one.as_f64() is .Some(x) {
+                if std.f64.abs(x) > 9_007_199_254_740_991.0 || std.f64.floor(x) != x { fail Flaw { what: "the numbers that label branches of `match` must be whole" } }
+            }
+            if label is .Some(l) { if l.base != kind.base { fail mismatch(l, kind) } } else { label = .Some(kind) }
+            if !seen.insert("$one") { fail Flaw { what: "the labels of `match` must be different from each other" } }
+        }
+        at.push(i + 1)
+        i += 2
+    }
+    if label is .Some(l) && input.base != .Value && !fits(l, input) { fail mismatch(l, input) }
+    at.push(n - 1)
+    outcome(j, at, want, scope)?
+}
+
+priv fn between(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    let name = head_of(j)
+    let n = j.len()
+    count(j, 4, MANY)?
+    let how = arg(j, 1)?
+    if head_of(how) == "cubic-bezier" {
+        let good = how.len() == 5
+        for i in 1..how.len() {
+            let x = if how.at_view(i) is .Some(v) { v.as_f64() ?? -1.0 } else { -1.0 }
+            if x < 0.0 || x > 1.0 { good = false }
+        }
+        if !good { fail Flaw { what: "`cubic-bezier` takes four numbers from 0 to 1" } }
+    }
+    let _ = need(arg(j, 2)?, NUMBER, scope)?
+    if n % 2 != 1 { fail Flaw { what: "`$name` takes an even number of arguments" } }
+    let at = stops(j, 3)?
+    let colors = name != "interpolate"
+    // A list of colours is mixed one by one.
+    let lists = colors && want == .Some(ANY) && at.all({ i => if j.at_view(i) is .Some(v) { v.is_array() && !(kind_of_literal(v.at_view(1) ?? v).each == .Number) } else { false } })
+    let kind = outcome(j, at, if lists { want } else if colors { .Some(Kind { base: .Color }) } else { want }, scope)?
+    let mixes = match kind.base {
+        .Number | .Color | .Any => true
+        .Array => (kind.each == .Number || kind.each == .Any) && kind.n.is_some()
+        _ => false
+    }
+    if !mixes { fail Flaw { what: "there is nothing in between two values of type ${kind.name()}" } }
+    kind
+}
+
+priv fn compared(j: std.json.Value, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
+    let name = head_of(j)
+    count(j, 2, 3)?
+    let a = judge(arg(j, 1)?, .None, scope)?
+    let b = judge(arg(j, 2)?, .None, scope)?
+    let equal = name == "==" || name == "!="
+    for k in [a, b] {
+        let good = match k.base {
+            .String | .Number | .Value | .Any => true
+            .Boolean | .Null => equal
+            _ => false
+        }
+        if !good { fail Flaw { what: "`$name` cannot compare values of type ${k.name()}" } }
+    }
+    let known = a.base != .Value && b.base != .Value && a.base != .Any && b.base != .Any
+    if known && a.base != b.base { fail Flaw { what: "cannot compare ${a.name()} and ${b.name()}" } }
+    if j.len() > 3 {
+        for k in [a, b] { if k.base != .String && k.base != .Value && k.base != .Any { fail Flaw { what: "a collator only compares strings" } } }
+        let _ = need(arg(j, 3)?, Kind { base: .Collator }, scope)?
+    }
+    BOOLEAN
+}
+
+/// What is wrong with an expression given as text.
+priv fn said(text: str) -> str {
+    let j: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(v) = j else { return "not JSON" }
+    flaw_of(v, .None, .Property) ?? "fine"
+}
+
+test "mistakes in expressions are named" {
+    for good in [
+        r#"["interpolate", ["linear"], ["zoom"], 5, 1, 10, ["get", "x"]]"#
+        r#"["match", ["get", "class"], ["a", "b"], "red", "c", "blue", "black"]"#
+        r#"["case", ["all", ["has", "x"], [">", ["get", "x"], 3]], ["concat", "a", ["get", "x"]], "b"]"#
+        r#"["let", "x", ["to-number", ["get", "x"]], ["+", ["var", "x"], 1]]"#
+        r#"["step", ["zoom"], ["literal", [1, 2]], 5, ["literal", [3, 4]]]"#
+    ] { assert said(good) == "fine" }
+    assert said(r#"["==", ["string", ["get", "x"]], 1]"#) == "cannot compare string and number"
+    assert said(r#"["match", ["get", "x"], "a", 1, "a", 2, 3]"#).contains("different")
+    assert said(r#"["+", ["interpolate", ["linear"], ["zoom"], 0, 0, 1, 1], 1]"#).contains("not inside")
+    assert said(r#"["interpolate", ["linear"], ["get", "x"], 5, 1, 5, 2]"#).contains("ascending")
+    assert said(r#"["length", "a", "b"]"#) == "`length` takes 1 argument, but found 2"
+    assert said(r#"["upcase", 5]"#) == "expected string but found number instead"
+}

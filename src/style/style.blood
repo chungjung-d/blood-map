@@ -110,7 +110,11 @@ priv fn read_props(g: Option<view std.json.Value>, id: str, mut props: Map<str, 
         if key.ends_with("-transition") { continue }
         let compiled: Result<Expr, Unsupported> = try property(key, values.get(i))
         match compiled {
-            .Ok(e) => props.insert(key.clone(), e.clone())
+            .Ok(e) => {
+                props.insert(key.clone(), e.clone())
+                // It is drawn as well as can be, but whoever wrote it should know.
+                if is_call(values.get(i)) { if flaw_of(values.get(i), wanted(key), .Property) is .Some(what) { note(mut warnings, "layer `$id`, `$key`: $what") } }
+            }
             .Err(e) => note(mut warnings, "layer `$id`, `$key`: ${e.what} is not supported")
         }
     }

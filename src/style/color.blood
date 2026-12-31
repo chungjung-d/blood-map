@@ -66,7 +66,9 @@ priv fn component(s: str, full: f64, angle: bool) -> Option<f64> {
         let .Some(v): Option<f64> = try std.num.parse_f64(digits) else { return .None }
         return .Some(v * k)
     }
-    try std.num.parse_f64(s)
+    let .Some(v): Option<f64> = try std.num.parse_f64(s) else { return .None }
+    // What is far out of range stays so without becoming infinite on the way.
+    .Some(std.f64.clamp(v, -1.0e9, 1.0e9))
 }
 
 /// Units of angles, in degrees. `grad` comes before `rad`, which it ends with.

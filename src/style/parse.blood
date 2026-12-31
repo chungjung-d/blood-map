@@ -431,6 +431,13 @@ pub fn property(key: str, j: std.json.Value) -> Expr fails { Unsupported } {
     literal(j, want)
 }
 
+/// Whether `j` is an expression rather than a value or a list of them.
+pub fn is_call(j: std.json.Value) -> bool {
+    if !j.is_array() { return false }
+    let .Some(head) = j.at_view(0) else { return false }
+    is_known(head.as_str() ?? "")
+}
+
 priv fn takes_list(key: str) -> bool {
     match key {
         "text-font" | "text-variable-anchor" | "text-variable-anchor-offset" | "text-writing-mode" => true
