@@ -288,6 +288,11 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
                     w.paint_text(r, r.options[chosen], l.marks, d, a.clear, order is .Woven, mut ink)
                 }
             }
+            if taken.watched {
+                let (place, sheet, feature) = r.origin
+                if icon_shown && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature }) }
+                if text_shown && laid is .Some(l) { for b in l.boxes { taken.notes.push(Note { box: b, place, sheet, feature }) } }
+            }
             if order is .Down {
                 ink.rows.push(a.y.to_f32())
                 ink.ends.push(ink.ends_now())

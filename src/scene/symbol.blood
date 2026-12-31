@@ -366,6 +366,8 @@ priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -
 /// A symbol with everything worked out that does not depend on its neighbours.
 pub struct Ready {
     text: str
+    /// The feature: its place, source layer and number.
+    origin: (u32, u32, u32)
     options: Vec<Shaped>
     /// Pictures and colours the text mentions.
     pictures: Vec<Icon>
@@ -422,6 +424,7 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
     let opacity = props.num("text-opacity", 1.0, f, src)
     .Some(Ready {
         text: words.text(),
+        origin: (wish.place, wish.layer, wish.feature),
         options,
         pictures,
         tints,
@@ -463,10 +466,10 @@ priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
 }
 
 /// Every symbol of layer `l` that might show, in placement order.
-priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Prepared needs { std.tasks.Tasks } {
+priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool) -> Prepared needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
     let wanted = wishes(w, l, d)
-    let loose = is_loose(d)
+    let loose = is_loose(d) && !whole
     let order = order_of(d, w.nowhere)
     let starts: Vec<u64> = [i * SYMBOLS for i in 0..(wanted.len() + SYMBOLS - 1) / SYMBOLS]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
@@ -503,7 +506,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) ->
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air) })
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, false) })
     let taken = Taken.new(shot.width, shot.height)
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
@@ -520,6 +523,26 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
                 out.insert(layers[i], ink)
             }
             .Nothing => ()
+        }
+    }
+    out
+}
+
+/// Where the symbols of `layers` are, by layer.
+pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true) })
+    let taken = Taken.new(shot.width, shot.height)
+    taken.watched = true
+    let out: Map<u64, Vec<Note>> = Map.new()
+    for k in 0..layers.len() {
+        let i = layers.len() - 1 - k
+        match move std.mem.replace(mut all[i], .Nothing) {
+            .Waiting { all: some, desk, order } => {
+                let ink = Inked.new()
+                settle(w, some, desk, order, mut taken, mut ink)
+                out.insert(layers[i], std.mem.take(mut taken.notes))
+            }
+            _ => ()
         }
     }
     out

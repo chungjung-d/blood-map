@@ -100,9 +100,8 @@ priv fn note(mut warnings: Vec<str>, move text: str) {
     if !warnings.contains(text) { warnings.push(text) }
 }
 
-priv fn read_props(j: std.json.Value, group: str, id: str, mut props: Map<str, Expr>, mut warnings: Vec<str>) {
-    let .Some(g) = j.get_view(group) else { return }
-    let .Object { keys, values } = g else { return }
+priv fn read_props(g: Option<view std.json.Value>, id: str, mut props: Map<str, Expr>, mut warnings: Vec<str>) {
+    let .Some(.Object { keys, values }) = g else { return }
     for i in 0..keys.len() {
         let key = keys.get(i)
         if key.ends_with("-transition") { continue }
@@ -172,8 +171,8 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
         return .None
     }
     let props: Map<str, Expr> = Map.new()
-    read_props(j, "layout", id, mut props, mut warnings)
-    read_props(j, "paint", id, mut props, mut warnings)
+    read_props(j.get_view("layout"), id, mut props, mut warnings)
+    read_props(j.get_view("paint"), id, mut props, mut warnings)
     let glides: Map<str, (f64, f64)> = Map.new()
     if j.get_view("paint") is .Some(.Object { keys, values }) {
         for i in 0..keys.len() {
@@ -206,10 +205,17 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
     })
 }
 
-/// The `light` of a style, its properties named like those of a layer.
-pub fn read_light(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Expr> {
+/// The `sky` of a style.
+pub fn read_sky(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Map<str, Expr> {
     let out: Map<str, Expr> = Map.new()
-    let .Some(.Object { keys, values }) = j.get_view("light") else { return out }
+    read_props(j, "sky", mut out, mut warnings)
+    out
+}
+
+/// The `light` of a style, its properties named like those of a layer.
+pub fn read_light(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.new()
+    let .Some(.Object { keys, values }) = j else { return out }
     for i in 0..keys.len() {
         if keys.get(i).ends_with("-transition") { continue }
         let key = "light-${keys.get(i)}"
@@ -223,8 +229,8 @@ pub fn read_light(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Expr> {
 }
 
 /// The `projection` of a style.
-pub fn read_projection(j: std.json.Value, mut warnings: Vec<str>) -> Option<Expr> {
-    let .Some(p) = j.get_view("projection") else { return .None }
+pub fn read_projection(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Option<Expr> {
+    let .Some(p) = j else { return .None }
     let .Some(kind) = p.get_view("type") else { return .None }
     let compiled: Result<Expr, Unsupported> = try property("projection-type", kind)
     match compiled {
@@ -237,8 +243,8 @@ pub fn read_projection(j: std.json.Value, mut warnings: Vec<str>) -> Option<Expr
 }
 
 /// The `terrain` of a style.
-pub fn read_terrain(j: std.json.Value) -> Option<(str, f64)> {
-    let .Some(t) = j.get_view("terrain") else { return .None }
+pub fn read_terrain(j: Option<view std.json.Value>) -> Option<(str, f64)> {
+    let .Some(t) = j else { return .None }
     let source = text_of(t, "source")
     if source.is_empty() { .None } else { .Some((source, number_of(t, "exaggeration", 1.0))) }
 }
@@ -328,16 +334,15 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         if c.at_view(0) is .Some(x) { if c.at_view(1) is .Some(y) { center = .Some((x.as_f64() ?? 0.0, y.as_f64() ?? 0.0)) } }
     }
     let zoom: Option<f64> = if j.get_view("zoom") is .Some(z) { z.as_f64() } else { .None }
-    let sky: Map<str, Expr> = Map.new()
-    read_props(j, "sky", "sky", mut sky, mut warnings)
+    let sky = read_sky(j.get_view("sky"), mut warnings)
     let state: Map<str, bloodmap.Value> = Map.new()
     if j.get_view("state") is .Some(.Object { keys, values }) {
         for i in 0..keys.len() {
             if values.get(i).get_view("default") is .Some(v) { state.insert(keys.get(i).clone(), bloodmap.Value.from_json(v)) }
         }
     }
-    let light = read_light(j, mut warnings)
-    let projection = read_projection(j, mut warnings)
+    let light = read_light(j.get_view("light"), mut warnings)
+    let projection = read_projection(j.get_view("projection"), mut warnings)
     Style {
         name: text_of(j, "name"),
         sources,
@@ -353,7 +358,7 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         altitude: number_of(j, "centerAltitude", 0.0),
         light,
         projection,
-        terrain: read_terrain(j),
+        terrain: read_terrain(j.get_view("terrain")),
         sky,
         glide: if j.get_view("transition") is .Some(t) { glide_of(t, (300.0, 0.0)) } else { (300.0, 0.0) },
         state,

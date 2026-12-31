@@ -170,6 +170,34 @@ pub fn Engine.add_image(mut e: Engine, name: str, bytes: [u8], options: std.json
     }
 }
 
+/// Replaces the light, given like `light` in a style; null brings back the usual one.
+pub fn Engine.set_light(mut e: Engine, j: std.json.Value) {
+    let notes: Vec<str> = []
+    e.world.style.light = bloodmap.style.read_light(.Some(j), mut notes)
+    e.notes.append_move(notes)
+}
+
+/// Replaces the sky.
+pub fn Engine.set_sky(mut e: Engine, j: std.json.Value) {
+    let notes: Vec<str> = []
+    e.world.style.sky = bloodmap.style.read_sky(.Some(j), mut notes)
+    e.notes.append_move(notes)
+}
+
+/// Gives the ground the shape of an elevation source; null makes it flat again.
+pub fn Engine.set_terrain(mut e: Engine, j: std.json.Value) fails { ControlError } {
+    let made = bloodmap.style.read_terrain(.Some(j))
+    if made is .Some((source, _)) { if !e.world.style.sources.any({ s => s.name == source && s.kind is .Dem }) { fail .NoSource(source.clone()) } }
+    e.world.style.terrain = made
+}
+
+/// Replaces the projection.
+pub fn Engine.set_projection(mut e: Engine, j: std.json.Value) {
+    let notes: Vec<str> = []
+    e.world.style.projection = bloodmap.style.read_projection(.Some(j), mut notes)
+    e.notes.append_move(notes)
+}
+
 /// Tells the engine what time it is, in milliseconds on any clock that only counts up.
 pub fn Engine.tick(mut e: Engine, now: f64) { e.world.now = now }
 
@@ -198,4 +226,11 @@ test "layers, filters and state change while the map is up" {
     assert (try e.remove_layer("nope")).is_err()
     e.remove_source("p")
     assert e.world.tiles.is_empty()
+    e.set_light(std.json.Value.parse(r#"{"intensity":0.2}"#)?)
+    e.set_sky(std.json.Value.parse(r##"{"sky-color":"#123456"}"##)?)
+    e.set_projection(std.json.Value.parse(r#"{"type":"globe"}"#)?)
+    assert e.world.style.light.contains("light-intensity") && e.world.style.sky.contains("sky-color") && e.world.style.projection.is_some()
+    e.set_projection(.Null)
+    assert e.world.style.projection.is_none()
+    assert (try e.set_terrain(std.json.Value.parse(r#"{"source":"nope"}"#)?)).is_err()
 }

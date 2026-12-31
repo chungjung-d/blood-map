@@ -92,7 +92,7 @@ pub fn Rig.at(r: Rig, up: f64) -> bloodmap.gfx.Mat3 {
 }
 
 /// How what lies within `b` of a sheet stands.
-priv fn rig_over(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
+pub fn rig_over(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
     let (x, y) = fit.to_world.apply((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
     let (mat, rise) = shot.stage.rig(w, bloodmap.tile.Pt { x, y })
     Rig.new(mat.after(fit.to_world), rise)
