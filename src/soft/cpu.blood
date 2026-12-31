@@ -86,6 +86,31 @@ priv fn level(g: bloodmap.gfx.Sdf, x: i64, y: i64) -> f32 {
     g.dist[y.to_u64() * g.w + x.to_u64()].to_f32()
 }
 
+/// For each of `h` rows from `top` on which pixels have their middle inside `q`: from one to before
+/// another.
+priv fn fenced_rows(q: (bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2), top: f32, w: u64, h: u64) -> Vec<(u64, u64)> {
+    let ends: [(bloodmap.gfx.V2, bloodmap.gfx.V2); 4] = [(q.0, q.1), (q.1, q.2), (q.2, q.3), (q.3, q.0)]
+    let out: Vec<(u64, u64)> = Vec.with_capacity(h)
+    for i in 0..h {
+        let y = top + i.to_f32() + 0.5
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for (a, b) in ends {
+            if (a.y > y) == (b.y > y) { continue }
+            let x = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y)
+            lo = std.f32.min(lo, x)
+            hi = std.f32.max(hi, x)
+        }
+        if hi <= lo {
+            out.push((0, 0))
+            continue
+        }
+        let wide = w.to_f32()
+        out.push((std.f32.clamp(std.f32.ceil(lo - 0.5), 0.0, wide).to_u64(), std.f32.clamp(std.f32.ceil(hi - 0.5), 0.0, wide).to_u64()))
+    }
+    out
+}
+
 priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
     let w = b.w
     let top = b.top.to_f64()
@@ -115,11 +140,23 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         .Land { .. } => land(mut b, list, runs)
         .Cloth(scene) => lay_cloth(b, mut px, scenes[scene])
         .Haze(from) => haze(b, mut px, list.tints.view_of()[from..from + 256])
-        .Air(i) => glow(b, mut px, list.glows[i])
-        .Fill { color, crisp, .. } => {
+        .Air(i) => {
+            trim(b, mut px, list.glows[i])
+            if list.glows[i].strength > 0.0 { glow(b, mut px, list.glows[i]) }
+        }
+        .Fill { color, crisp, fence, .. } => {
             trace(mut b, list, runs)
             let src = pack(color)
             let alpha = color.a.to_f32()
+            if fence > 0 {
+                let rows = fenced_rows(list.fences[fence.to_u64() - 1], b.top.to_f32(), w, b.h)
+                b.mask.drain { y, x0, x1, c =>
+                    let a = std.num.max(x0, rows[y].0)
+                    let z = std.num.min(x1, rows[y].1)
+                    if z > a { blend(mut px[y * w + a..y * w + z], src, weight(if crisp { if c >= 0.5 { alpha } else { 0.0 } } else { c * alpha })) }
+                }
+                return
+            }
             if crisp {
                 let a = weight(alpha)
                 b.mask.drain { y, x0, x1, c => if c >= 0.5 { blend(mut px[y * w + x0..y * w + x1], src, a) } }

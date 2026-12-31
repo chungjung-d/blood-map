@@ -24,8 +24,10 @@ priv struct Tract { side: u64, at: Vec<bloodmap.tile.Pt>, knots: Vec<bloodmap.gf
 /// The largest picture to lay over the ground, in pixels.
 const CLOTH: f64 = 8.0e6
 
-/// Cells to a side of a mesh tile.
-priv fn cells(s: Stage, z: u64) -> u64 {
+/// Cells to a side of a mesh tile `near` as far away as the centre of the view at its nearest. Right
+/// before the camera they have to be small: one that reaches behind it cannot be drawn.
+priv fn cells(s: Stage, z: u64, near: f64) -> u64 {
+    if near < 0.4 && z > 3 { return 64 }
     if s.land.is_some() { return 32 }
     if z == 0 { 48 } else if z < 3 { 32 } else if z < 6 { 16 } else { 8 }
 }
@@ -37,8 +39,13 @@ priv fn knot(s: Stage, p: bloodmap.tile.Pt, height: f64) -> bloodmap.gfx.Knot {
 }
 
 priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32) -> Tract {
-    let n = cells(s, t.z)
     let k = 1.0 / std.f64.exp2(t.z.to_f64())
+    let near = 1.0e9
+    for i in 0..9u64 {
+        let (_, _, far) = s.put(bloodmap.tile.Pt { x: (t.x.to_f64() + (i % 3).to_f64() / 2.0) * k, y: (t.y.to_f64() + (i / 3).to_f64() / 2.0) * k }, s.base)
+        near = std.f64.min(near, far)
+    }
+    let n = cells(s, t.z, near)
     let out = Tract { side: n, at: [], knots: [], seen: [] }
     let tall: Vec<f64> = []
     for j in 0..n + 1 {

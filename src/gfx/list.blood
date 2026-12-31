@@ -53,25 +53,26 @@ pub struct Knot { pub x: f32, pub y: f32, pub z: f32, pub u: f32, pub v: f32, pu
 @derive(Copy)
 pub struct Fold { pub upper: u32, pub lower: u32, pub cells: u32, pub y0: f32, pub y1: f32, pub loose: bool }
 
-/// The air around a ball of radius 1. The ray through device pixel `(x, y)` leaves `eye` along
-/// `from + right x + down y`, everything relative to the middle of the ball.
+/// The air around a ball of radius 1, lit from far away in the direction of `sun`. The ray through
+/// device pixel `(x, y)` leaves `eye` along `from + right x + down y`, everything relative to the
+/// middle of the ball. `strength` goes from 0 to 1.
 @derive(Copy)
 pub struct Glow {
     pub eye: (f64, f64, f64)
     pub from: (f64, f64, f64)
     pub right: (f64, f64, f64)
     pub down: (f64, f64, f64)
-    pub color: bloodmap.color.Rgba
-    /// What is behind it all.
-    pub space: bloodmap.color.Rgba
+    pub sun: (f64, f64, f64)
+    pub strength: f64
 }
 
 @derive(Copy)
 pub enum Cmd {
     Clear { color: bloodmap.color.Rgba }
     /// Fills the union of contours `from..to`. Outlines wound the other way cut holes. A `crisp`
-    /// shape covers pixels wholly or not at all.
-    Fill { from: u64, to: u64, color: bloodmap.color.Rgba, crisp: bool = false }
+    /// shape covers pixels wholly or not at all. With a `fence`, one more than an index into
+    /// `fences`, only pixels with their middle inside it are painted.
+    Fill { from: u64, to: u64, color: bloodmap.color.Rgba, crisp: bool = false, fence: u32 = 0 }
     /// Paints `faces[from..to]`. Only inside a `Begin` with `solid`, where nearer faces hide
     /// farther ones whatever the order, and faces that share an edge join without a seam.
     Faces { from: u64, to: u64 }
@@ -134,6 +135,8 @@ pub struct List {
     pub inks: Vec<u32>
     pub fields: Vec<Field>
     pub skins: Vec<Skin>
+    /// Quadrilaterals, none of them bent inwards.
+    pub fences: Vec<(V2, V2, V2, V2)>
     pub knots: Vec<Knot>
     pub folds: Vec<Fold>
     pub glows: Vec<Glow>
@@ -143,7 +146,7 @@ pub struct List {
 }
 
 pub fn List.new(width: u64, height: u64) -> List {
-    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
 }
 
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
@@ -182,6 +185,12 @@ pub fn List.mark(l: List) -> u64 { l.contours.len() }
 pub fn List.fill(mut l: List, from: u64, color: bloodmap.color.Rgba) {
     let to = l.contours.len()
     if to > from && color.a > 0.0 { l.cmds.push(.Fill { from, to, color }) }
+}
+
+/// The same behind a fence.
+pub fn List.fenced(mut l: List, from: u64, color: bloodmap.color.Rgba, fence: u32) {
+    let to = l.contours.len()
+    if to > from && color.a > 0.0 { l.cmds.push(.Fill { from, to, color, fence }) }
 }
 
 /// Adds a face made of every contour since `from`.
@@ -249,9 +258,9 @@ pub fn List.join(mut l: List, other: List) {
     let base = l.contours.len()
     l.append(other)
     if n == 0 || n >= l.cmds.len() { return }
-    if l.cmds[n - 1] is .Fill { from, to, color, crisp } {
-        if l.cmds[n] is .Fill { from: next, to: end, color: same, .. } {
-            if to == base && next == base && color == same {
+    if l.cmds[n - 1] is .Fill { from, to, color, crisp, fence } {
+        if l.cmds[n] is .Fill { from: next, to: end, color: same, fence: other, .. } {
+            if fence == 0 && other == 0 && to == base && next == base && color == same {
                 l.cmds[n - 1] = .Fill { from, to: end, color, crisp }
                 let _ = try l.cmds.remove(n)
             }
@@ -283,6 +292,8 @@ pub fn List.append(mut l: List, other: List) {
     let by = pts.to_u32()
     for c in other.contours { l.contours.push(Contour { from: c.from + by, to: c.to + by, y0: c.y0, y1: c.y1 }) }
     let on = base.to_u32()
+    let fences = l.fences.len().to_u32()
+    l.fences.append_copy(other.fences)
     let skins = l.skins.len().to_u32()
     l.skins.append_copy(other.skins)
     for f in other.faces { l.faces.push(Face { from: f.from + on, to: f.to + on, skin: if f.skin > 0 { f.skin + skins } else { 0 }, ..f }) }
@@ -297,7 +308,7 @@ pub fn List.append(mut l: List, other: List) {
     l.open = l.pts.len()
     for c in other.cmds {
         l.cmds.push(match c {
-            .Fill { from, to, color, crisp } => .Fill { from: from + base, to: to + base, color, crisp }
+            .Fill { from, to, color, crisp, fence } => .Fill { from: from + base, to: to + base, color, crisp, fence: if fence > 0 { fence + fences } else { 0 } }
             .Faces { from, to } => .Faces { from: from + faces, to: to + faces }
             .Pattern { from, to, texture, src, inv, opacity, ink } => .Pattern { from: from + base, to: to + base, texture, src, inv, opacity, ink }
             .Along { from, to, steps: s, end, inv, half, blur, strip, opacity } => .Along {

@@ -51,9 +51,14 @@ pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, m
         let src = w.on(s)
         let fit = s.fit
         let run = Run { from: 0, color: .None }
-        let pen = bloodmap.gfx.Pen.new(moved(fit.mat, by, shot.cam.scale), fit.clip, fit.view, fit.unit * shot.cam.scale)
+        let mat = moved(fit.mat, by, shot.cam.scale)
+        let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, fit.unit * shot.cam.scale)
+        // Lines that are seen through are painted one by one, each up to the edge of its tile.
+        let past = src.extent * BEYOND
+        let wide = bloodmap.gfx.Pen.new(mat, fit.clip.grow(past), fit.view.grow(past), fit.unit * shot.cam.scale)
+        let fence = fence_of(fit, mut part)
         let ids = in_order(w.picked(s, l, shot, 64.0), props, "line-sort-key", src)
-        for f in ids { line(w, props, look, shot, src, fit, f.to_u64(), mut pen, mut run, mut part) }
+        for f in ids { line(w, props, look, shot, src, fit, f.to_u64(), fence, mut wide, mut pen, mut run, mut part) }
         run.flush(mut part)
         part
     })
@@ -69,6 +74,8 @@ priv fn line(
     src: bloodmap.tile.Layer,
     fit: Fit,
     f: u64,
+    fence: u32,
+    mut wide: bloodmap.gfx.Pen,
     mut pen: bloodmap.gfx.Pen,
     mut run: Run,
     mut list: bloodmap.gfx.List,
@@ -121,7 +128,11 @@ priv fn line(
     // Whether the line is one flat colour, or close enough to it.
     let plain = picture.is_none() && look.ramp.is_empty() && blur * shot.cam.scale / far < 0.4
     let strip: bloodmap.gfx.Strip = .Ink(color)
-    if plain { run.switch(mut list, color) } else {
+    let clear_line = plain && color.a < 1.0 && fence > 0
+    if clear_line {
+        run.flush(mut list)
+        wide.scale = pen.scale
+    } else if plain { run.switch(mut list, color) } else {
         run.flush(mut list)
         if picture is .Some(i) {
             // The picture is as high as the line is wide.
@@ -133,23 +144,25 @@ priv fn line(
         }
     }
     let finish = Finish { strip, blur: blur / fit.unit, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
+    let from = list.mark()
     let gap = look.gap.at(zoom, f, src)
     let shift = look.offset.at(zoom, f, src)
     for part in feature.parts.0..feature.parts.1 {
         let pts = src.part(part)
         if gap <= 0.0 && shift == 0.0 {
-            lay_line(mut pen, mut list, pts, line, dash, finish)
+            if clear_line { lay_line(mut wide, mut list, pts, line, dash, finish) } else { lay_line(mut pen, mut list, pts, line, dash, finish) }
             continue
         }
         let side = if gap > 0.0 { (gap + width) / 2.0 } else { 0.0 }
         let right = bloodmap.gfx.offset(pts, (shift + side) / fit.unit)
-        lay_line(mut pen, mut list, right.view_of(), line, dash, finish)
+        if clear_line { lay_line(mut wide, mut list, right.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, right.view_of(), line, dash, finish) }
         if side > 0.0 {
             let left = bloodmap.gfx.offset(pts, (shift - side) / fit.unit)
-            lay_line(mut pen, mut list, left.view_of(), line, dash, finish)
+            if clear_line { lay_line(mut wide, mut list, left.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, left.view_of(), line, dash, finish) }
         }
     }
-    if !plain { run.from = list.mark() }
+    if clear_line { list.fenced(from, color, fence) }
+    if !plain || clear_line { run.from = list.mark() }
 }
 
 /// What a line that is more than one flat colour is coloured in with. `blur` is in tile units.

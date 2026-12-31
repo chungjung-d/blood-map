@@ -281,6 +281,7 @@ pub fn main() -> u8 {
                         let o = cli.parse<Open>(std.os.args())?
                         let fly = bloodmap.host.number(o.fly, "--fly")?
                         let engine = bloodmap.host.Engine.open(o.style)?
+                        engine.world.dressed = true
                         for n in engine.notes { std.sys.Stdio.eprintln("note: $n") }
                         let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
                         let cam = look.camera(engine.world.style, 1200, 800, 2.0)?

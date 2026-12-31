@@ -166,8 +166,30 @@ pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
         }
         l.features = kept
     }
-    if s.clustering is .Some(how) { l.cluster(how) } else { l.build_index() }
+    if s.clustering is .Some(how) { l.cluster(how) } else {
+        l.wrap_around()
+        l.build_index()
+    }
     Tile.new([move l])
+}
+
+/// Puts what reaches over the edge of the world back in at the other side.
+priv fn Layer.wrap_around(mut l: Layer) {
+    for f in 0..l.features.len() {
+        let b = l.features[f].bounds
+        for (is_out, by) in [(b.x1 > l.extent, -l.extent), (b.x0 < 0.0, l.extent)] {
+            if !is_out { continue }
+            let from = l.parts.len() - 1
+            for part in l.features[f].parts.0..l.features[f].parts.1 {
+                for i in l.parts[part]..l.parts[part + 1] {
+                    l.pts.push(Pt { x: l.pts[i].x + by, y: l.pts[i].y })
+                    if !l.heights.is_empty() { l.heights.push(l.heights[i]) }
+                }
+                l.end_part()
+            }
+            l.features.push(Feature { parts: (from, l.parts.len() - 1), bounds: Box2 { x0: b.x0 + by, x1: b.x1 + by, ..b }, ..l.features[f] })
+        }
+    }
 }
 
 /// All features as one layer. With `number_all` the ids are their places in the document.

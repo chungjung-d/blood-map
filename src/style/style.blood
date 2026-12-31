@@ -205,6 +205,28 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
     })
 }
 
+/// Reads an entry that takes everything but its paint from another one, as older styles have them.
+priv fn Layer.from_ref(j: std.json.Value, all: std.json.Value, mut warnings: Vec<str>) -> Option<Layer> {
+    let id = text_of(j, "id")
+    for i in 0..all.len() {
+        let .Some(other) = all.at_view(i) else { continue }
+        if text_of(other, "id") != text_of(j, "ref") { continue }
+        let quiet: Vec<str> = []
+        match move Layer.from_json(other, mut quiet) {
+            .Some(l) => {
+                l.id = id
+                l.props = Map.new()
+                read_props(other.get_view("layout"), l.id, mut l.props, mut warnings)
+                read_props(j.get_view("paint"), l.id, mut l.props, mut warnings)
+                return .Some(move l)
+            }
+            .None => return .None
+        }
+    }
+    note(mut warnings, "layer `$id` refers to one that is not there")
+    .None
+}
+
 /// The `sky` of a style.
 pub fn read_sky(j: Option<view std.json.Value>, mut warnings: Vec<str>) -> Map<str, Expr> {
     let out: Map<str, Expr> = Map.new()
@@ -321,7 +343,7 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
     let .Some(entries) = j.get_view("layers") else { fail .Missing("layers") }
     for i in 0..entries.len() {
         let .Some(entry) = entries.at_view(i) else { continue }
-        match move Layer.from_json(entry, mut warnings) {
+        match move (if text_of(entry, "ref").is_empty() { Layer.from_json(entry, mut warnings) } else { Layer.from_ref(entry, entries, mut warnings) }) {
             .Some(l) => {
                 l.serial = i + 1
                 layers.push(move l)

@@ -1,7 +1,8 @@
 /// Sky, horizon and haze: what a tilted view shows where the ground ends.
 ///
-/// Follows the `sky` part of the style spec. A style without one gets a sky that suits its
-/// background, because a map that just stops at the edge of its tiles looks broken.
+/// Follows the `sky` part of the style spec. A style without one has none, unless the application
+/// says the map is to be `dressed`: then it gets a sky that suits its background, because a map
+/// that just stops at the edge of its tiles looks broken.
 namespace bloodmap.scene
 
 /// The air of one frame. Depths run from 0 at the centre of the view to 1 at the horizon, evenly
@@ -17,7 +18,13 @@ pub struct Air {
     pub turn: f64
     /// How much of the lower half of the sky the horizon's colour reaches into.
     pub rise: f64
+    /// How strong the haze is, and whether there is a sky.
+    pub haze: f64
+    pub open: bool
 }
+
+/// How far up to the true horizon the ground is shown: beyond that it is too crowded to look at.
+const EDGE: f64 = 0.85
 
 priv fn smooth(x0: f64) -> f64 {
     let x = std.f64.clamp(x0, 0.0, 1.0)
@@ -31,7 +38,7 @@ priv fn past(x: f64, from: f64) -> f64 { if from >= 1.0 { 0.0 } else { (x - from
 priv fn depth_of(w: f64) -> f64 { std.f64.clamp(1.0 - 1.0 / std.f64.max(w, 0.1), 0.0, 1.0) }
 
 /// How much haze hides at `depth`, 0 to 1.
-pub fn Air.cover(a: Air, depth: f64) -> f64 { smooth(past(depth, a.start)) }
+pub fn Air.cover(a: Air, depth: f64) -> f64 { smooth(past(depth, a.start)) * a.haze }
 
 /// How much of something on the ground still shows, `w` times as far away as the centre.
 pub fn Air.clear(a: Air, w: f64) -> f64 { 1.0 - a.cover(depth_of(w)) }
@@ -64,7 +71,8 @@ pub fn World.air(w: World, cam: Camera) -> Air {
     let white = bloodmap.color.from_hex(0xffffff)
     let blue = bloodmap.color.from_hex(0x88c6fc)
     let p = Props.of(w.style.sky, m, w.nowhere)
-    let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8 }
+    let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true }
+    if w.style.sky.is_empty() && !w.dressed { return Air { start: 1.0, haze: 0.0, open: false, ..air } }
     if w.style.sky.is_empty() {
         let base = paper(w, m)
         let dark = brightness(base) < 0.4
@@ -80,6 +88,9 @@ pub fn World.air(w: World, cam: Camera) -> Air {
         start: std.f64.clamp(p.num("fog-ground-blend", air.start, 0, w.nowhere), 0.0, 1.0),
         turn: std.f64.clamp(p.num("horizon-fog-blend", air.turn, 0, w.nowhere), 0.0, 1.0),
         rise: std.f64.clamp(p.num("sky-horizon-blend", air.rise, 0, w.nowhere), 0.0, 1.0),
+        // Looking down there is no haze.
+        haze: std.f64.clamp((cam.pitch - 60.0) / 10.0, 0.0, 1.0),
+        open: true,
     }
 }
 
@@ -89,23 +100,26 @@ pub fn still(a: Air) -> Air { Air { start: 1.0, ..a } }
 /// Lays haze over the ground drawn so far, and the sky above it, `strength` of 1 strong. When the
 /// list knows where the ground is, that is left alone (`bare`).
 pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: bloodmap.gfx.List) {
+    if !a.open { return }
     let tan = std.f64.tan(cam.pitch * std.f64.PI / 180.0)
     let reach = DISTANCE * cam.height.to_f64() * cam.scale
     let half = cam.height.to_f64() * cam.scale / 2.0
     // A view turned by an angle has rows from corner to corner.
     let count = if cam.roll == 0.0 { list.height } else { std.f64.ceil(std.f64.hypot(list.width.to_f64(), list.height.to_f64())).to_u64() }
     let most = count.to_f64() / 2.0
+    // Where the sky begins, in pixels above the middle.
+    let horizon = std.f64.min(reach / tan * EDGE, reach * std.f64.tan((89.25 - cam.pitch) * std.f64.PI / 180.0))
     // The top row is the farthest one can see.
-    if most / reach * tan <= a.start { return }
+    if most / reach * tan <= std.f64.min(a.start, EDGE) && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []
     for y in 0..count {
         let up = most - y.to_f64() - 0.5
         let depth = up / reach * tan
-        if depth < 1.0 {
+        if up < horizon {
             rows.push(bloodmap.color.Rgba { a: a.cover(depth) * strength, ..a.tint(std.f64.max(depth, 0.0)) })
             continue
         }
-        let above = up - reach / tan
+        let above = up - horizon
         let low = 1.0 - above / std.f64.max(a.rise * half, 1.0)
         let k = if low > 0.0 { low * low } else { 0.0 }
         rows.push(bloodmap.color.Rgba { a: strength, ..a.sky.mix(a.tint(1.0), k) })
@@ -116,7 +130,7 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
 }
 
 priv fn plain() -> Air {
-    Air { sky: bloodmap.color.from_hex(0x0000ff), horizon: bloodmap.color.from_hex(0xffffff), fog: bloodmap.color.from_hex(0xff0000), start: 0.5, turn: 0.8, rise: 0.8 }
+    Air { sky: bloodmap.color.from_hex(0x0000ff), horizon: bloodmap.color.from_hex(0xffffff), fog: bloodmap.color.from_hex(0xff0000), start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true }
 }
 
 test "haze starts past the middle distance and is solid at the horizon" {

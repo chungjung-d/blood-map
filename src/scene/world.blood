@@ -39,6 +39,8 @@ pub struct World {
     pub states: Map<str, Map<str, Map<str, bloodmap.Value>>>
     /// Milliseconds on a clock that only counts up; what moves by itself goes by this.
     pub now: f64
+    /// Whether to make up a sky for styles that have none.
+    pub dressed: bool
     /// Global state the application set, over the defaults of the style.
     pub state: Map<str, bloodmap.Value>
     pub assets: bloodmap.gfx.Assets
@@ -63,6 +65,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         pictures: Map.new(),
         states: Map.new(),
         now: 0.0,
+        dressed: false,
         state: Map.new(),
         assets: bloodmap.gfx.Assets.new(),
         nowhere: bloodmap.tile.Layer.new("", 4096.0),

@@ -37,6 +37,24 @@ pub fn Run.flush(mut r: Run, mut list: bloodmap.gfx.List) {
     r.color = .None
 }
 
+/// The outline of the drawn part of a tile, for shapes that are seen through: every pixel belongs to
+/// one tile, so nothing shows where two of them meet. 0 when it reaches behind the camera.
+pub fn fence_of(fit: Fit, mut list: bloodmap.gfx.List) -> u32 {
+    let c = fit.clip
+    let corners: [(f64, f64); 4] = [(c.x0, c.y0), (c.x1, c.y0), (c.x1, c.y1), (c.x0, c.y1)]
+    let at: Vec<bloodmap.gfx.V2> = []
+    for (u, v) in corners {
+        if fit.mat.w(u, v) < 0.05 { return 0 }
+        let (x, y) = fit.mat.apply(u, v)
+        at.push(bloodmap.gfx.V2 { x: x.to_f32(), y: y.to_f32() })
+    }
+    list.fences.push((at[0], at[1], at[2], at[3]))
+    list.fences.len().to_u32()
+}
+
+/// Shapes behind a fence reach this share of a tile beyond it, as far as the tile has them.
+pub const BEYOND: f64 = 0.015
+
 /// What shows this little through the haze is left out.
 pub const GONE: f64 = 0.02
 
@@ -229,7 +247,6 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
     }
     if hilly {
         let over = Pile { cloth: .None, width: 1, height: 1 }
-        list.cmds.push(.Clear(SPACE))
         if drape is .Some(d) {
             list.knots.append_copy(d.knots)
             list.folds.append_copy(d.folds)
@@ -287,9 +304,6 @@ priv fn Pile.flush(mut h: Pile, mut list: bloodmap.gfx.List) {
     }
 }
 
-/// What there is where there is neither ground nor sky.
-const SPACE: bloodmap.color.Rgba = bloodmap.color.Rgba { r: 0.012, g: 0.02, b: 0.04, a: 1.0 }
-
 /// Haze over the ground, and the sky or the space around it.
 priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let from = list.tints.len()
@@ -298,15 +312,16 @@ priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
         list.tints.push(bloodmap.color.Rgba { a: shot.air.cover(depth), ..shot.air.tint(depth) })
     }
     list.cmds.push(.Haze(from))
-    let sky = 1.0
+    let sky = w.skyward(shot.cam)
     if shot.stage.ball is .Some(b) {
         if b.round >= 1.0 {
             let p = Props.of(w.style.sky, w.moment(shot.cam), w.nowhere)
-            let glow = std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0)
-            list.glows.push(b.glow(bloodmap.color.Rgba { a: glow, ..bloodmap.color.from_hex(0x8cc4ff) }, SPACE, shot.width, shot.height))
+            let strength = if w.style.sky.is_empty() && !w.dressed { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * (1.0 - sky) }
+            let light = Props.of(w.style.light, w.moment(shot.cam), w.nowhere)
+            let at = light.nums("light-position", 0, w.nowhere)
+            while at.len() < 3 { at.push([1.15f64, 210.0, 30.0][at.len()]) }
+            list.glows.push(b.glow(strength, (at[1], at[2]), light.text("light-anchor", "viewport", 0, w.nowhere) == "map", shot.width, shot.height))
             list.cmds.push(.Air(list.glows.len() - 1))
-            // From close by the sky is blue.
-            sky = std.f64.clamp((shot.cam.zoom - 6.0) / 4.0, 0.0, 1.0)
         }
     }
     if sky > 0.0 { shot.air.paint(shot.cam, sky, true, mut list) }

@@ -133,16 +133,28 @@ pub fn Ball.faces(b: Ball, p: bloodmap.tile.Pt) -> bool {
     dot(n, b.eye) >= 1.0
 }
 
-/// What the air around the ball is painted by.
-pub fn Ball.glow(b: Ball, color: bloodmap.color.Rgba, space: bloodmap.color.Rgba, width: f64, height: f64) -> bloodmap.gfx.Glow {
+/// What the air around the ball is painted by, on a picture of that size. The sun is on the other side
+/// of the ball from where `at` says the light of the map is: degrees clockwise from the top and
+/// degrees off straight up, on the map around latitude and longitude 0 or on the screen.
+pub fn Ball.glow(b: Ball, strength: f64, at: (f64, f64), on_map: bool, width: f64, height: f64) -> bloodmap.gfx.Glow {
     let across = b.turned(cross(b.row(0), b.row(1)))
     let right = b.turned(times(cross(b.row(2), b.row(1)), -1.0))
     let down = b.turned(times(cross(b.row(0), b.row(2)), -1.0))
     // Away from the camera.
     let mid = plus(across, plus(times(right, width / 2.0), times(down, height / 2.0)))
-    let way = if dot(mid, b.u) > 0.0 { -1.0 } else { 1.0 }
-    bloodmap.gfx.Glow { eye: b.eye.parts(), from: times(across, way).parts(), right: times(right, way).parts(), down: times(down, way).parts(), color, space }
+    let way = if dot(mid, b.eye) > 0.0 { -1.0 } else { 1.0 }
+    let (sa, ca) = std.f64.sin_cos(at.0 * std.f64.PI / 180.0)
+    let (sp, cp) = std.f64.sin_cos(at.1 * std.f64.PI / 180.0)
+    let sun = if on_map { V3 { x: sp * sa, y: sp * ca, z: -cp } } else {
+        let r = unit_of(times(right, way))
+        let d = unit_of(times(down, way))
+        let v = unit_of(times(mid, -way))
+        plus(plus(times(r, sp * sa), times(d, sp * ca)), times(v, -cp))
+    }
+    bloodmap.gfx.Glow { eye: b.eye.parts(), from: times(across, way).parts(), right: times(right, way).parts(), down: times(down, way).parts(), sun: sun.parts(), strength }
 }
+
+priv fn unit_of(a: V3) -> V3 { times(a, 1.0 / std.f64.sqrt(std.f64.max(dot(a, a), 1.0e-300))) }
 
 priv fn V3.parts(a: V3) -> (f64, f64, f64) { (a.x, a.y, a.z) }
 
@@ -224,11 +236,19 @@ pub fn World.roundness(w: World, cam: Camera) -> f64 {
     if v is .Some(x) { ball_like(x.text(), cam.zoom) } else { 0.0 }
 }
 
+/// How much of a sky there is: all of it on a flat map and deep in the air of a ball, none in space.
+pub fn World.skyward(w: World, cam: Camera) -> f64 {
+    if w.roundness(cam) < 1.0 { return 1.0 }
+    // The height of the camera in radii of the ball; air ends at about 0.016.
+    let up = DISTANCE * cam.height.to_f64() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / (cam.world() / std.f64.TAU / std.f64.cos(cam.lat * std.f64.PI / 180.0))
+    std.f64.clamp((0.09 - up) / 0.05, 0.0, 1.0)
+}
+
 priv fn ball_like(name: str, zoom: f64) -> f64 {
     match name {
         "vertical-perspective" => 1.0
         // Turns flat where nobody can see the difference any more.
-        "globe" => std.f64.clamp((12.0 - zoom) / 2.0, 0.0, 1.0)
+        "globe" => std.f64.clamp(12.0 - zoom, 0.0, 1.0)
         _ => 0.0
     }
 }
