@@ -16,6 +16,8 @@ pub struct Open {
     pitch: str
     @cli.Command(help: "Degrees the camera is turned around its own axis", default: "", allow_hyphen_values: true)
     roll: str
+    @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
+    markers: str
     @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit", default: "")
     snapshot: str
     @cli.Command(help: "Fly around for this many seconds, report how smooth it was, then quit", default: "0")
@@ -33,7 +35,17 @@ priv struct State {
     /// Everything in view was already on screen in the previous turn.
     ready: bool = false
     credit: str
+    /// How much of a ball the world is on screen.
+    round: f64 = 0.0
+    /// What was found where somebody clicked, and the click still to be passed on.
+    about: Vec<str> = []
+    asks: Option<(f64, f64)> = .None
+    /// Where a button went down.
+    pressed_x: f64 = 0.0
+    pressed_y: f64 = 0.0
 }
+
+priv fn State.hold(s: State) -> Hold { Hold { cam: s.cam, round: s.round } }
 
 const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
@@ -71,16 +83,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.space()
+            if !s.about.is_empty() { v.row("found", ui.Box { justify: .Start, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => note(mut v, "about", std.text.join(s.about, "\n"), 12.0) } }
             v.row("bottom", ui.Box { justify: .SpaceBetween, align: .End }) { mut v =>
-                let small = v.style(ui.Style {
-                    bg: .Some(ui.Color.srgb(255, 255, 255, 0.8))
-                    color: .Some(ui.Color.srgb(50, 50, 50, 1.0))
-                    font: ui.Font { size_pt: 11.0, tabular_digits: true }
-                    radius: 4.0
-                    pad: ui.Insets.xy(6.0, 3.0)
-                })
-                v.text_box("where", readout(s), .Hug, .Hug, small)
-                v.text_box("credit", s.credit, .Hug, .Hug, small)
+                note(mut v, "where", readout(s), 11.0)
+                note(mut v, "credit", s.credit, 11.0)
             }
         }
     }
@@ -109,24 +115,29 @@ priv fn input(mut s: State, e: ui.InputEvent) {
     let y = e.y.to_f64()
     match e.kind {
         .Down { button, clicks } => {
-            if button is .Left && clicks >= 2 {
-                s.cam = zoomed(s.cam, 1.0, x, y)
-            }
+            s.pressed_x = x
+            s.pressed_y = y
+            if button is .Left && clicks >= 2 { s.cam = s.hold().zoomed(1.0, x, y) }
             if button is .Right || e.mods.ctrl {
                 s.grab = .Turn { x, y, bearing: s.cam.bearing, pitch: s.cam.pitch }
-            } else if grip(s.cam, x, y) is .Some(p) {
+            } else if s.hold().grip(x, y) is .Some(p) {
                 s.grab = .Pan(p)
             }
         }
         .Move => match s.grab {
-            .Pan(p) => { s.cam = dragged(s.cam, p, x, y) }
+            .Pan(p) => { s.cam = s.hold().dragged(p, x, y) }
             .Turn { .. } => { s.cam = turned(s.cam, s.grab, x, y) }
             .None => ()
         }
-        .Up { .. } | .Cancel => { s.grab = .None }
+        .Up { .. } => {
+            // A click is a press that went nowhere.
+            if s.grab is .Pan(_) && std.f64.hypot(x - s.pressed_x, y - s.pressed_y) < 3.0 { s.asks = .Some((x, y)) }
+            s.grab = .None
+        }
+        .Cancel => { s.grab = .None }
         .Wheel { dy, precise, .. } => {
             let by = if precise { dy.to_f64() / 120.0 } else { std.f64.clamp(dy.to_f64(), -3.0, 3.0) * 0.25 }
-            s.cam = zoomed(s.cam, std.f64.clamp(by, -1.0, 1.0), x, y)
+            s.cam = s.hold().zoomed(std.f64.clamp(by, -1.0, 1.0), x, y)
         }
         _ => ()
     }
@@ -137,16 +148,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     let y = s.cam.height.to_f64() / 2.0
     match msg {
         .Input(e) => input(mut s, e)
-        .Zoom(by) => { s.cam = zoomed(s.cam, by, x, y) }
-        .North => { s.cam = bloodmap.scene.Camera { bearing: 0.0, pitch: 0.0, ..s.cam } }
+        .Zoom(by) => { s.cam = s.hold().zoomed(by, x, y) }
+        .North => { s.cam = bloodmap.scene.Camera { bearing: 0.0, pitch: 0.0, roll: 0.0, ..s.cam } }
         .Tilt => { s.cam = bloodmap.scene.Camera { pitch: if s.cam.pitch > 1.0 { 0.0 } else { 60.0 }, ..s.cam } }
-        .Pan { dx, dy } => { s.cam = nudged(s.cam, dx, dy) }
+        .Pan { dx, dy } => { s.cam = s.hold().nudged(dx, dy) }
     }
     move cmds
 }
 
 priv fn same(a: bloodmap.scene.Camera, b: bloodmap.scene.Camera) -> bool {
-    a.lng == b.lng && a.lat == b.lat && a.zoom == b.zoom && a.bearing == b.bearing && a.pitch == b.pitch
+    a.lng == b.lng && a.lat == b.lat && a.zoom == b.zoom && a.bearing == b.bearing && a.pitch == b.pitch && a.roll == b.roll
         && a.width == b.width && a.height == b.height && a.scale == b.scale
 }
 
@@ -165,6 +176,8 @@ priv fn window_loop(
     let ev = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let asked: Option<bloodmap.scene.Camera> = .None
     let shown: Option<bloodmap.scene.Camera> = .None
+    // The picture changes though nobody touches anything.
+    let busy = false
     loop {
         let px = sh.pixel_size()
         let vp = scene.slab.v.vp()
@@ -183,19 +196,26 @@ priv fn window_loop(
             asked = .Some(s.cam)
             let _ = events.send(.Look(s.cam))
         }
+        if s.asks is .Some((x, y)) {
+            let _ = events.send(.Ask { cam: s.cam, x, y })
+            s.asks = .None
+        }
         let got = shots.try_recv()
         if move got is .Ok(shot) {
             let _ = sh.upload_external(SLOT, shot.rgba, shot.w, shot.h, .Rgba8)
             if fly > 0.0 { flight.note(shot) }
             s.ms = shot.ms
             s.waiting = shot.waiting
+            s.round = shot.round
+            s.about = shot.about
+            busy = shot.moving
             shown = .Some(shot.cam)
             scene.invalidate()
         }
         let kind = scene.step_host_with(s, mut sh, draw)
         let active = scene.wants_frame()
         let _ = sh.present(mut scene, kind, active)
-        let settled = s.waiting == 0 && (if shown is .Some(c) { same(c, s.cam) } else { false })
+        let settled = !busy && s.waiting == 0 && (if shown is .Some(c) { same(c, s.cam) } else { false })
         if settled && s.ready && !snapshot.is_empty() {
             let _ = sh.screenshot(snapshot)
             return
@@ -205,6 +225,27 @@ priv fn window_loop(
         if !sh.poll_inputs_with(wait, mut ev, mut scene, mut s, ui.OutlineText {}, draw, on) || scene.quit { return }
     }
 }
+
+/// A line or more of text on a card of its own, which stays readable over any map.
+priv fn note(mut v: ui.View<Msg>, id: str, text: str, size: f32) {
+    let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.88)), radius: 5.0, clip_children: true })
+    let words = v.style(ui.Style { color: .Some(ui.Color.srgb(45, 45, 45, 1.0)), font: ui.Font { size_pt: size, tabular_digits: true }, pad: ui.Insets.xy(7.0, 4.0) })
+    v.col(id, ui.Box { w: .Hug, style: card }) { mut v => v.text_box("text", text, .Hug, .Hug, words) }
+}
+
+/// Adds `n` made-up markers to the map.
+priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
+    let source: Option<std.json.Value> = try std.json.Value.parse("{\"type\":\"geojson\"}")
+    let layer: Option<std.json.Value> = try std.json.Value.parse(MARKERS)
+    let .Some(s) = source else { return }
+    let .Some(l) = layer else { return }
+    let made = bloodmap.style.Source.from_json("markers", s) catch { _ => return }
+    e.world.style.sources.push(move made)
+    let _ = try e.add_layer(l, "")
+    e.world.tiles.insert(bloodmap.scene.tile_key("markers", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }), bloodmap.bench.towns(n))
+}
+
+priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
 
 priv fn credits(style: bloodmap.style.Style) -> str {
     let out = ""
@@ -243,6 +284,8 @@ pub fn main() -> u8 {
                         for n in engine.notes { std.sys.Stdio.eprintln("note: $n") }
                         let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
                         let cam = look.camera(engine.world.style, 1200, 800, 2.0)?
+                        let markers = bloodmap.host.number(o.markers, "--markers")?.to_u64()
+                        if markers > 0 { scatter(mut engine, markers) }
                         let s = State { cam, credit: credits(engine.world.style) }
                         let sh = ui.Window.open(1200.0, 800.0, "Blood Map", .Light, .Standard { min_w_pt: 320.0, min_h_pt: 240.0 })
                         if !sh.is_open() { return 2 }

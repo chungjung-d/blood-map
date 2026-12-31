@@ -11,33 +11,48 @@ pub enum Grab {
     Turn { x: f64, y: f64, bearing: f64, pitch: f64 }
 }
 
-/// The ground under `(x, y)`, or as far out as the haze lets one see when that is sky.
-pub fn grip(c: bloodmap.scene.Camera, x: f64, y: f64) -> Option<bloodmap.tile.Pt> { c.unproject(x, std.f64.max(y, c.far_row())) }
+/// What the pointer moves: the camera, over a world that is a ball where `round` is 1.
+@derive(Copy)
+pub struct Hold { pub cam: bloodmap.scene.Camera, pub round: f64 }
 
-/// Zooms by `by` levels, keeping the ground under `(x, y)` in place.
-pub fn zoomed(c: bloodmap.scene.Camera, by: f64, x: f64, y: f64) -> bloodmap.scene.Camera {
-    let next = bloodmap.scene.Camera { zoom: c.zoom + by, ..c }.sane()
-    let before = grip(c, x, y)
-    let after = grip(next, x, y)
-    let .Some(p) = before else { return next }
-    let .Some(q) = after else { return next }
-    let at = bloodmap.tile.mercator(next.lng, next.lat)
-    next.at(bloodmap.tile.Pt { x: at.x + p.x - q.x, y: at.y + p.y - q.y })
+/// The ground under `(x, y)`, or as far out as the haze lets one see when that is sky.
+pub fn Hold.grip(h: Hold, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    let c = h.cam
+    if h.round < 1.0 { return c.unproject(x, if c.roll == 0.0 { std.f64.max(y, c.far_row()) } else { y }) }
+    let .Some(p) = bloodmap.scene.Ball.new(c, 1.0).under(x * c.scale, y * c.scale) else { return .None }
+    // The copy of the world that the camera is over.
+    let at = bloodmap.tile.mercator(c.lng, c.lat)
+    .Some(bloodmap.tile.Pt { x: p.x + std.f64.round(at.x - p.x), y: p.y })
 }
 
 /// Moves the view so that world position `held` is under `(x, y)`.
-pub fn dragged(c: bloodmap.scene.Camera, held: bloodmap.tile.Pt, x: f64, y: f64) -> bloodmap.scene.Camera {
-    let .Some(q) = grip(c, x, y) else { return c }
-    let at = bloodmap.tile.mercator(c.lng, c.lat)
-    c.at(bloodmap.tile.Pt { x: at.x + held.x - q.x, y: at.y + held.y - q.y })
+pub fn Hold.dragged(h: Hold, held: bloodmap.tile.Pt, x: f64, y: f64) -> bloodmap.scene.Camera {
+    let now = h
+    // On a ball moving the centre does not move everything alike, so it takes a few tries.
+    let tries: u64 = if h.round < 1.0 { 1 } else { 6 }
+    for _ in 0..tries {
+        let .Some(q) = now.grip(x, y) else { return now.cam }
+        let at = bloodmap.tile.mercator(now.cam.lng, now.cam.lat)
+        let dx = held.x - q.x
+        if h.round >= 1.0 { dx -= std.f64.round(dx) }
+        now.cam = now.cam.at(bloodmap.tile.Pt { x: at.x + dx, y: std.f64.clamp(at.y + held.y - q.y, 0.02, 0.98) })
+    }
+    now.cam
+}
+
+/// Zooms by `by` levels, keeping the ground under `(x, y)` in place.
+pub fn Hold.zoomed(h: Hold, by: f64, x: f64, y: f64) -> bloodmap.scene.Camera {
+    let next = bloodmap.scene.Camera { zoom: h.cam.zoom + by, ..h.cam }.sane()
+    let .Some(p) = h.grip(x, y) else { return next }
+    Hold { cam: next, ..h }.dragged(p, x, y)
 }
 
 /// Moves by a number of CSS pixels, as seen on screen.
-pub fn nudged(c: bloodmap.scene.Camera, dx: f64, dy: f64) -> bloodmap.scene.Camera {
-    let x = c.width.to_f64() / 2.0
-    let y = c.height.to_f64() / 2.0
-    let .Some(p) = grip(c, x + dx, y + dy) else { return c }
-    c.at(p)
+pub fn Hold.nudged(h: Hold, dx: f64, dy: f64) -> bloodmap.scene.Camera {
+    let x = h.cam.width.to_f64() / 2.0
+    let y = h.cam.height.to_f64() / 2.0
+    let .Some(p) = h.grip(x + dx, y + dy) else { return h.cam }
+    h.cam.at(p)
 }
 
 pub fn turned(c: bloodmap.scene.Camera, from: Grab, x: f64, y: f64) -> bloodmap.scene.Camera {
@@ -56,15 +71,24 @@ priv fn close(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> bool {
 test "zooming and dragging keep the ground under the pointer" {
     let c = seoul()
     let .Some(p) = c.unproject(700.0, 420.0) else { fail std.Malformed { at: 0 } }
-    let .Some(q) = zoomed(c, 1.3, 700.0, 420.0).unproject(700.0, 420.0) else { fail std.Malformed { at: 1 } }
+    let h = Hold { cam: c, round: 0.0 }
+    let .Some(q) = h.zoomed(1.3, 700.0, 420.0).unproject(700.0, 420.0) else { fail std.Malformed { at: 1 } }
     assert close(p, q)
-    let .Some(r) = dragged(c, p, 200.0, 300.0).unproject(200.0, 300.0) else { fail std.Malformed { at: 2 } }
+    let .Some(r) = h.dragged(p, 200.0, 300.0).unproject(200.0, 300.0) else { fail std.Malformed { at: 2 } }
     assert close(p, r)
 }
 
 test "zoom and tilt stop at their limits" {
-    assert zoomed(seoul(), 50.0, 10.0, 10.0).zoom == 22.0
+    assert Hold { cam: seoul(), round: 0.0 }.zoomed(50.0, 10.0, 10.0).zoom == 22.0
     let g = Grab.Turn { x: 0.0, y: 0.0, bearing: 350.0, pitch: 10.0 }
     let c = turned(seoul(), g, 40.0, -1000.0)
     assert c.pitch == bloodmap.scene.MAX_PITCH && c.bearing == 10.0
+}
+
+test "a globe turns with the pointer" {
+    let h = Hold { cam: bloodmap.scene.Camera { lng: 170.0, lat: 20.0, zoom: 2.0, width: 900, height: 600, scale: 2.0 }, round: 1.0 }
+    let .Some(p) = h.grip(500.0, 280.0) else { fail std.Malformed { at: 0 } }
+    let c = h.dragged(p, 420.0, 330.0)
+    let .Some(q) = Hold { cam: c, ..h }.grip(420.0, 330.0) else { fail std.Malformed { at: 1 } }
+    assert std.f64.abs(p.y - q.y) < 1.0e-4 && std.f64.abs(p.x - q.x - std.f64.round(p.x - q.x)) < 1.0e-4 && c.lng != h.cam.lng
 }

@@ -372,6 +372,10 @@ priv fn stamp(mut ink: [u32], mut depth: [Front], src: u32, c: f32, near: bloodm
             // Behind or beside: only what is still uncovered shows.
             ink[i] = dst + over(0, src, std.num.min(a, 255 - full))
             if front.cover < 0.5 { depth[i] = Front { z, give, cover: c, veil } }
+        } else if c >= 0.996 && front.cover >= 0.996 && give < front.give * 0.5 && z >= front.z - front.give - give {
+            // Both are here: a wall that ends at a roof of the same height does not show through it.
+            ink[i] = src
+            depth[i] = Front { z, give, cover: c, veil }
         } else if front.cover < 0.996 && z >= front.z - front.give - give {
             // The front surface goes on here, over something drawn earlier behind it.
             let more = std.f32.min(c, 1.0 - front.cover)
