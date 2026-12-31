@@ -1,0 +1,228 @@
+/// The tiles of one source as seen by the camera, falling back to coarser ones still loaded.
+namespace bloodmap.scene
+
+/// A loaded tile and the part of it to draw, as fractions of its side.
+pub struct Place { pub key: str, pub id: TileId, pub part: bloodmap.tile.Box2 }
+
+/// Whether the tile `key` of a source of `kind` is here.
+pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool {
+    match kind {
+        .Raster => w.rasters.contains_str(key)
+        .Dem => w.reliefs.contains_str(key)
+        _ => w.tiles.contains_str(key)
+    }
+}
+
+/// The tiles of `s` that cover what `on` shows, nearest first, without those outside its bounds.
+pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> {
+    let all = on.cover(s.tile_size, s.min_zoom, s.max_zoom)
+    let .Some((west, south, east, north)) = s.bounds else { return all }
+    let a = bloodmap.tile.mercator(west, north)
+    let b = bloodmap.tile.mercator(east, south)
+    let out: Vec<TileId> = []
+    for t in all {
+        let n = std.f64.exp2(t.z.to_f64())
+        let x = t.column().to_f64()
+        let y = t.y.to_f64()
+        if x < std.f64.ceil(b.x * n) && x + 1.0 > std.f64.floor(a.x * n) && y < std.f64.ceil(b.y * n) && y + 1.0 > std.f64.floor(a.y * n) { out.push(t) }
+    }
+    out
+}
+
+/// The nearest loaded ancestor of `t` (or `t` itself) and the part of it that `t` covers.
+pub fn resolve(source: str, t: TileId, has: str -> bool) -> Option<Place> {
+    let id = t
+    let part = bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
+    for _ in 0..11 {
+        let key = tile_key(source, id)
+        if has(key) { return .Some(Place { key, id, part }) }
+        if id.z == 0 { return .None }
+        let dx = std.f64.rem_euclid(id.x.to_f64(), 2.0)
+        let dy = std.f64.rem_euclid(id.y.to_f64(), 2.0)
+        part = bloodmap.tile.Box2 {
+            x0: (part.x0 + dx) / 2.0,
+            y0: (part.y0 + dy) / 2.0,
+            x1: (part.x1 + dx) / 2.0,
+            y1: (part.y1 + dy) / 2.0,
+        }
+        id = TileId { z: id.z - 1, x: (id.x.to_f64() - dx).to_i64() / 2, y: (id.y.to_f64() - dy).to_i64() / 2 }
+    }
+    .None
+}
+
+/// Loaded tiles inside `t`, up to `depth` levels down: what is left on screen after zooming out.
+priv fn inside(source: str, t: TileId, depth: u64, has: str -> bool, mut out: Vec<Place>) {
+    for i in 0..4i64 {
+        let id = TileId { z: t.z + 1, x: t.x * 2 + i % 2, y: t.y * 2 + i / 2 }
+        let key = tile_key(source, id)
+        if has(key) {
+            out.push(Place { key, id, part: bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 } })
+        } else if depth > 1 {
+            inside(source, id, depth - 1, has, mut out)
+        }
+    }
+}
+
+/// Every drawable tile of source `name`.
+pub fn World.places(w: World, name: str, on: Stage) -> Vec<Place> {
+    if on.laid_out(name) is .Some(all) { return all.to_owned() }
+    let .Some(s) = w.source(name) else { return [] }
+    let kind = s.kind
+    let out: Vec<Place> = []
+    for t in covered(s, on) {
+        match move resolve(name, t, { key => w.holds(kind, key) }) {
+            .Some(p) => out.push(move p)
+            .None => inside(name, t, 2, { key => w.holds(kind, key) }, mut out)
+        }
+    }
+    out
+}
+
+/// How one tile's source layer sits on screen.
+@derive(Copy)
+pub struct Fit {
+    pub mat: bloodmap.gfx.Mat3
+    pub to_world: bloodmap.gfx.Mat3
+    /// The drawable part, in tile units.
+    pub clip: bloodmap.tile.Box2
+    /// The part of `clip` that can be on screen.
+    pub view: bloodmap.tile.Box2
+    /// CSS pixels per tile unit at the centre of the view.
+    pub unit: f64
+    /// Device pixels per CSS pixel.
+    pub scale: f64
+}
+
+/// Device pixels per tile unit at the centre of the view.
+pub fn Fit.device(f: Fit) -> f64 { f.unit * f.scale }
+
+pub fn Fit.new(p: Place, extent: f64, cam: Camera, ground: bloodmap.gfx.Mat3, seen: bloodmap.tile.Box2) -> Fit {
+    let to_world = p.id.to_world(extent)
+    let clip = bloodmap.tile.Box2 { x0: p.part.x0 * extent, y0: p.part.y0 * extent, x1: p.part.x1 * extent, y1: p.part.y1 * extent }
+    let view = bloodmap.tile.Box2 {
+        x0: std.f64.max((seen.x0 - to_world.c) / to_world.a, clip.x0),
+        y0: std.f64.max((seen.y0 - to_world.f) / to_world.e, clip.y0),
+        x1: std.f64.min((seen.x1 - to_world.c) / to_world.a, clip.x1),
+        y1: std.f64.min((seen.y1 - to_world.f) / to_world.e, clip.y1),
+    }
+    Fit { mat: ground.after(to_world), to_world, clip, view, unit: cam.world() * to_world.a, scale: cam.scale }
+}
+
+/// How far away box `b` (tile units) is at its nearest, 1 being the centre of the view. `.None`
+/// when no part of it comes within `margin` device pixels of a `width` by `height` screen.
+pub fn Fit.nearness(fit: Fit, m: bloodmap.gfx.Mat3, b: bloodmap.tile.Box2, margin: f64, width: f64, height: f64) -> Option<f64> {
+    let corners: [(f64, f64); 4] = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
+    let least = 1.0e9
+    let x0 = 1.0e9
+    let y0 = 1.0e9
+    let x1 = -1.0e9
+    let y1 = -1.0e9
+    for (u, v) in corners {
+        let w = m.w(u, v)
+        // Reaches behind the camera: certainly close.
+        if w < 0.1 { return .Some(0.1) }
+        let (x, y) = m.apply(u, v)
+        least = std.f64.min(least, w)
+        x0 = std.f64.min(x0, x)
+        y0 = std.f64.min(y0, y)
+        x1 = std.f64.max(x1, x)
+        y1 = std.f64.max(y1, y)
+    }
+    if x1 < -margin || y1 < -margin || x0 > width + margin || y0 > height + margin { return .None }
+    .Some(least)
+}
+
+/// Whether the filter of `l` keeps feature `f`.
+pub fn passes(keep: Option<bloodmap.style.Expr>, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> bool { passes_at(keep, bloodmap.style.At { zoom, feature: f }, src) }
+
+pub fn passes_at(keep: Option<bloodmap.style.Expr>, at: bloodmap.style.At, src: bloodmap.tile.Layer) -> bool {
+    let .Some(e) = keep else { return true }
+    let v: Option<bloodmap.Value> = try e.eval(at, src)
+    v is .Some(.Bool(true))
+}
+
+/// The source layer a style layer reads from `t`; GeoJSON tiles have exactly one.
+pub fn source_layer(t: bloodmap.tile.Tile, name: str) -> Option<u64> {
+    if name.is_empty() { return if t.layers.is_empty() { .None } else { .Some(0) } }
+    t.layer_index(name)
+}
+
+/// What it takes to find the features a style layer shows as soon as a tile arrives.
+pub struct Sift { serial: u64, kind: bloodmap.style.LayerKind, source: str, source_layer: str, filter: bloodmap.style.Expr }
+
+/// Whether this finds the features of the layer with that serial number.
+pub fn Sift.is_for(s: Sift, serial: u64) -> bool { s.serial == serial }
+
+/// The sifts of every layer whose choice never changes from frame to frame.
+pub fn World.sifts(w: World) -> Vec<Sift> {
+    let out: Vec<Sift> = []
+    for l in w.style.layers {
+        if l.source.is_empty() || l.kind is .Raster || l.kind is .Hillshade || l.kind is .ColorRelief { continue }
+        let filter: bloodmap.style.Expr = if l.filter is .Some(e) { e.clone() } else { .Lit(.Bool(true)) }
+        if filter.is_settled() { out.push(Sift { serial: l.serial, kind: l.kind, source: l.source.clone(), source_layer: l.source_layer.clone(), filter }) }
+    }
+    out
+}
+
+/// Whether a layer of `kind` can draw a feature of `shape`.
+priv fn draws(kind: bloodmap.style.LayerKind, shape: bloodmap.tile.Kind) -> bool {
+    match kind {
+        .Fill | .Extrusion => shape is .Polygon
+        .Line => !(shape is .Point)
+        _ => true
+    }
+}
+
+/// Notes in `t`, a tile of `source`, which features each layer of `sifts` shows.
+pub fn sort_out(mut t: bloodmap.tile.Tile, source: str, sifts: [Sift]) {
+    for s in sifts {
+        if s.source != source { continue }
+        let .Some(at) = source_layer(t, s.source_layer) else { continue }
+        let src = t.layers[at]
+        // An index finds what is near faster than a list of all.
+        if !src.levels.is_empty() || !src.spans.is_empty() { continue }
+        let filter: Option<bloodmap.style.Expr> = .Some(s.filter.clone())
+        t.picks.insert(s.serial, [f.to_u32() for f in 0..src.features.len() if draws(s.kind, src.features[f].kind) && passes(filter, 0.0, f, src)])
+    }
+}
+
+/// The features of a source layer that may be on screen. Unless `sifted`, the filter is still to
+/// be applied.
+pub struct Near { pub ids: Vec<u32>, pub sifted: bool }
+
+/// The features layer `l` could show within `view`, from source layer `at` of `t`.
+pub fn nearby(t: bloodmap.tile.Tile, at: u64, l: bloodmap.style.Layer, view: bloodmap.tile.Box2, zoom: f64) -> Near {
+    let src = t.layers[at]
+    if t.picks.get_view(l.serial) is .Some(ids) { return Near { ids: [i for i in ids if src.features[i.to_u64()].bounds.meets(view)], sifted: true } }
+    let ids = src.near(view, zoom)
+    Near { ids: [i for i in ids if draws(l.kind, src.features[i.to_u64()].kind)], sifted: false }
+}
+
+/// One source layer of one tile, as a style layer shows it.
+pub struct Sheet { pub key: str, pub layer: u64, pub fit: Fit }
+
+/// Everything style layer `l` draws from.
+pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet> {
+    let out: Vec<Sheet> = []
+    for p in w.places(l.source, shot.stage) {
+        let .Some(tile) = w.tiles.get_view(p.key) else { continue }
+        let .Some(layer) = source_layer(tile, l.source_layer) else { continue }
+        out.push(Sheet { key: p.key.clone(), layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen) })
+    }
+    out
+}
+
+/// What `l` draws of `s`, reaching `by` CSS pixels beyond the screen.
+pub fn World.picked(w: World, s: Sheet, l: bloodmap.style.Layer, shot: Shot, by: f64) -> Vec<u32> {
+    let .Some(t) = w.tiles.get_view(s.key) else { return [] }
+    let found = nearby(t, s.layer, l, s.fit.view.grow(by / s.fit.unit), shot.cam.zoom)
+    if found.sifted { return found.ids }
+    let keep = keep_of(w, l, shot)
+    let src = t.layers[s.layer]
+    [i for i in found.ids if passes(keep, shot.cam.zoom, i.to_u64(), src)]
+}
+
+/// The features of `s`.
+pub fn World.on(w: World, s: Sheet) -> view bloodmap.tile.Layer from { w } {
+    if w.tiles.get_view(s.key) is .Some(t) { t.layers[s.layer] } else { w.nowhere }
+}

@@ -1,0 +1,306 @@
+/// CSS colours as the MapLibre style spec writes them: hex, rgb(), hsl() and named colours.
+namespace bloodmap.color
+
+/// Straight (not premultiplied) sRGB, every channel in 0..1.
+@derive(Copy, Eq, Show)
+pub struct Rgba { pub r: f64, pub g: f64, pub b: f64, pub a: f64 }
+
+pub const BLACK: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+pub const CLEAR: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+/// Opaque colour from `0xRRGGBB`.
+pub fn from_hex(v: u32) -> Rgba {
+    Rgba {
+        r: ((v >> 16) & 255).to_f64() / 255.0,
+        g: ((v >> 8) & 255).to_f64() / 255.0,
+        b: (v & 255).to_f64() / 255.0,
+        a: 1.0,
+    }
+}
+
+/// Channel-wise mix in premultiplied space, so fading to `transparent` keeps its hue.
+pub fn Rgba.mix(a: Rgba, b: Rgba, t: f64) -> Rgba {
+    let alpha = a.a + (b.a - a.a) * t
+    if alpha <= 0.0 { return CLEAR }
+    Rgba {
+        r: (a.r * a.a * (1.0 - t) + b.r * b.a * t) / alpha,
+        g: (a.g * a.a * (1.0 - t) + b.g * b.a * t) / alpha,
+        b: (a.b * a.a * (1.0 - t) + b.b * b.a * t) / alpha,
+        a: alpha,
+    }
+}
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    .None
+}
+
+priv fn parse_hex(s: str) -> Option<Rgba> {
+    let v: u32 = 0
+    let n = s.len()
+    if n != 4 && n != 5 && n != 7 && n != 9 { return .None }
+    for i in 1..n {
+        let .Some(d) = hex_digit(s.byte(i)) else { return .None }
+        v = (v << 4) | d
+        if n <= 5 { v = (v << 4) | d }
+    }
+    let has_alpha = n == 5 || n == 9
+    if !has_alpha { return .Some(from_hex(v)) }
+    let base = from_hex(v >> 8)
+    .Some(Rgba { a: (v & 255).to_f64() / 255.0, ..base })
+}
+
+/// A CSS number, with `%` scaled so that 100% is `full`.
+priv fn component(s: str, full: f64) -> Option<f64> {
+    if s == "none" { return .Some(0.0) }
+    if s.ends_with("%") {
+        let digits: view str = s[0..s.len() - 1]
+        let .Some(v): Option<f64> = try std.num.parse_f64(digits) else { return .None }
+        return .Some(v / 100.0 * full)
+    }
+    let bare = s.replace("deg", "")
+    try std.num.parse_f64(bare)
+}
+
+priv fn hue(p: f64, q: f64, turn: f64) -> f64 {
+    let t = std.f64.rem_euclid(turn, 1.0)
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+/// `h` in degrees, `s` and `l` in 0..1.
+pub fn from_hsl(h: f64, s: f64, l: f64, a: f64) -> Rgba {
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s }
+    let p = 2.0 * l - q
+    let t = h / 360.0
+    Rgba { r: hue(p, q, t + 1.0 / 3.0), g: hue(p, q, t), b: hue(p, q, t - 1.0 / 3.0), a }
+}
+
+priv fn unit(x: f64) -> f64 { std.f64.clamp(x, 0.0, 1.0) }
+
+/// How the components of a notation are scaled: what 100% means for each of the three.
+priv fn full_of(name: str) -> (f64, f64, f64) {
+    match name {
+        "hsl" | "hsla" | "hwb" => (360.0, 1.0, 1.0)
+        "lab" => (100.0, 125.0, 125.0)
+        "lch" => (100.0, 150.0, 360.0)
+        "oklab" => (1.0, 0.4, 0.4)
+        "oklch" => (1.0, 0.4, 360.0)
+        "rgb" | "rgba" => (255.0, 255.0, 255.0)
+        _ => (1.0, 1.0, 1.0)
+    }
+}
+
+priv fn parse_call(s: str) -> Option<Rgba> {
+    let .Some(open): Option<u64> = try s.find("(") else { return .None }
+    if !s.ends_with(")") { return .None }
+    let name = s[0..open].clone()
+    let body = s[open + 1..s.len() - 1].clone()
+    let spaced = body.replace(",", " ").replace("/", " ")
+    let parts = std.text.split_whitespace(spaced)
+    if name == "color" && parts.len() > 3 {
+        name = parts[0].clone()
+        parts = [parts[i].clone() for i in 1..parts.len()]
+    }
+    if parts.len() < 3 { return .None }
+    let full = full_of(name)
+    let .Some(x) = component(parts[0], full.0) else { return .None }
+    let .Some(y) = component(parts[1], full.1) else { return .None }
+    let .Some(z) = component(parts[2], full.2) else { return .None }
+    let a = unit(if parts.len() > 3 { component(parts[3], 1.0) ?? 1.0 } else { 1.0 })
+    match name {
+        "rgb" | "rgba" => .Some(Rgba { r: unit(x / 255.0), g: unit(y / 255.0), b: unit(z / 255.0), a })
+        "hsl" | "hsla" => .Some(from_hsl(x, unit(y), unit(z), a))
+        "hwb" => {
+            let w = unit(y)
+            let k = unit(z)
+            if w + k >= 1.0 { return .Some(Rgba { r: w / (w + k), g: w / (w + k), b: w / (w + k), a }) }
+            let c = from_hsl(x, 1.0, 0.5, a)
+            .Some(Rgba { r: c.r * (1.0 - w - k) + w, g: c.g * (1.0 - w - k) + w, b: c.b * (1.0 - w - k) + w, a })
+        }
+        _ => from_notation(name, x, y, z, a)
+    }
+}
+
+/// Any CSS colour string, or `.None` when it is not one.
+pub fn parse(text: str) -> Option<Rgba> {
+    let s = std.text.ascii_lower_str(text.trim())
+    if s.is_empty() { return .None }
+    if s.byte(0) == '#' { return parse_hex(s) }
+    if s.contains("(") { return parse_call(s) }
+    if s == "transparent" { return .Some(CLEAR) }
+    let .Some(v) = named(s) else { return .None }
+    .Some(from_hex(v))
+}
+
+priv fn named(s: str) -> Option<u32> {
+    match s {
+        "aliceblue" => .Some(0xf0f8ff)
+        "antiquewhite" => .Some(0xfaebd7)
+        "aqua" => .Some(0x00ffff)
+        "aquamarine" => .Some(0x7fffd4)
+        "azure" => .Some(0xf0ffff)
+        "beige" => .Some(0xf5f5dc)
+        "bisque" => .Some(0xffe4c4)
+        "black" => .Some(0x000000)
+        "blanchedalmond" => .Some(0xffebcd)
+        "blue" => .Some(0x0000ff)
+        "blueviolet" => .Some(0x8a2be2)
+        "brown" => .Some(0xa52a2a)
+        "burlywood" => .Some(0xdeb887)
+        "cadetblue" => .Some(0x5f9ea0)
+        "chartreuse" => .Some(0x7fff00)
+        "chocolate" => .Some(0xd2691e)
+        "coral" => .Some(0xff7f50)
+        "cornflowerblue" => .Some(0x6495ed)
+        "cornsilk" => .Some(0xfff8dc)
+        "crimson" => .Some(0xdc143c)
+        "cyan" => .Some(0x00ffff)
+        "darkblue" => .Some(0x00008b)
+        "darkcyan" => .Some(0x008b8b)
+        "darkgoldenrod" => .Some(0xb8860b)
+        "darkgray" => .Some(0xa9a9a9)
+        "darkgreen" => .Some(0x006400)
+        "darkgrey" => .Some(0xa9a9a9)
+        "darkkhaki" => .Some(0xbdb76b)
+        "darkmagenta" => .Some(0x8b008b)
+        "darkolivegreen" => .Some(0x556b2f)
+        "darkorange" => .Some(0xff8c00)
+        "darkorchid" => .Some(0x9932cc)
+        "darkred" => .Some(0x8b0000)
+        "darksalmon" => .Some(0xe9967a)
+        "darkseagreen" => .Some(0x8fbc8f)
+        "darkslateblue" => .Some(0x483d8b)
+        "darkslategray" => .Some(0x2f4f4f)
+        "darkslategrey" => .Some(0x2f4f4f)
+        "darkturquoise" => .Some(0x00ced1)
+        "darkviolet" => .Some(0x9400d3)
+        "deeppink" => .Some(0xff1493)
+        "deepskyblue" => .Some(0x00bfff)
+        "dimgray" => .Some(0x696969)
+        "dimgrey" => .Some(0x696969)
+        "dodgerblue" => .Some(0x1e90ff)
+        "firebrick" => .Some(0xb22222)
+        "floralwhite" => .Some(0xfffaf0)
+        "forestgreen" => .Some(0x228b22)
+        "fuchsia" => .Some(0xff00ff)
+        "gainsboro" => .Some(0xdcdcdc)
+        "ghostwhite" => .Some(0xf8f8ff)
+        "gold" => .Some(0xffd700)
+        "goldenrod" => .Some(0xdaa520)
+        "gray" => .Some(0x808080)
+        "green" => .Some(0x008000)
+        "greenyellow" => .Some(0xadff2f)
+        "grey" => .Some(0x808080)
+        "honeydew" => .Some(0xf0fff0)
+        "hotpink" => .Some(0xff69b4)
+        "indianred" => .Some(0xcd5c5c)
+        "indigo" => .Some(0x4b0082)
+        "ivory" => .Some(0xfffff0)
+        "khaki" => .Some(0xf0e68c)
+        "lavender" => .Some(0xe6e6fa)
+        "lavenderblush" => .Some(0xfff0f5)
+        "lawngreen" => .Some(0x7cfc00)
+        "lemonchiffon" => .Some(0xfffacd)
+        "lightblue" => .Some(0xadd8e6)
+        "lightcoral" => .Some(0xf08080)
+        "lightcyan" => .Some(0xe0ffff)
+        "lightgoldenrodyellow" => .Some(0xfafad2)
+        "lightgray" => .Some(0xd3d3d3)
+        "lightgreen" => .Some(0x90ee90)
+        "lightgrey" => .Some(0xd3d3d3)
+        "lightpink" => .Some(0xffb6c1)
+        "lightsalmon" => .Some(0xffa07a)
+        "lightseagreen" => .Some(0x20b2aa)
+        "lightskyblue" => .Some(0x87cefa)
+        "lightslategray" => .Some(0x778899)
+        "lightslategrey" => .Some(0x778899)
+        "lightsteelblue" => .Some(0xb0c4de)
+        "lightyellow" => .Some(0xffffe0)
+        "lime" => .Some(0x00ff00)
+        "limegreen" => .Some(0x32cd32)
+        "linen" => .Some(0xfaf0e6)
+        "magenta" => .Some(0xff00ff)
+        "maroon" => .Some(0x800000)
+        "mediumaquamarine" => .Some(0x66cdaa)
+        "mediumblue" => .Some(0x0000cd)
+        "mediumorchid" => .Some(0xba55d3)
+        "mediumpurple" => .Some(0x9370db)
+        "mediumseagreen" => .Some(0x3cb371)
+        "mediumslateblue" => .Some(0x7b68ee)
+        "mediumspringgreen" => .Some(0x00fa9a)
+        "mediumturquoise" => .Some(0x48d1cc)
+        "mediumvioletred" => .Some(0xc71585)
+        "midnightblue" => .Some(0x191970)
+        "mintcream" => .Some(0xf5fffa)
+        "mistyrose" => .Some(0xffe4e1)
+        "moccasin" => .Some(0xffe4b5)
+        "navajowhite" => .Some(0xffdead)
+        "navy" => .Some(0x000080)
+        "oldlace" => .Some(0xfdf5e6)
+        "olive" => .Some(0x808000)
+        "olivedrab" => .Some(0x6b8e23)
+        "orange" => .Some(0xffa500)
+        "orangered" => .Some(0xff4500)
+        "orchid" => .Some(0xda70d6)
+        "palegoldenrod" => .Some(0xeee8aa)
+        "palegreen" => .Some(0x98fb98)
+        "paleturquoise" => .Some(0xafeeee)
+        "palevioletred" => .Some(0xdb7093)
+        "papayawhip" => .Some(0xffefd5)
+        "peachpuff" => .Some(0xffdab9)
+        "peru" => .Some(0xcd853f)
+        "pink" => .Some(0xffc0cb)
+        "plum" => .Some(0xdda0dd)
+        "powderblue" => .Some(0xb0e0e6)
+        "purple" => .Some(0x800080)
+        "rebeccapurple" => .Some(0x663399)
+        "red" => .Some(0xff0000)
+        "rosybrown" => .Some(0xbc8f8f)
+        "royalblue" => .Some(0x4169e1)
+        "saddlebrown" => .Some(0x8b4513)
+        "salmon" => .Some(0xfa8072)
+        "sandybrown" => .Some(0xf4a460)
+        "seagreen" => .Some(0x2e8b57)
+        "seashell" => .Some(0xfff5ee)
+        "sienna" => .Some(0xa0522d)
+        "silver" => .Some(0xc0c0c0)
+        "skyblue" => .Some(0x87ceeb)
+        "slateblue" => .Some(0x6a5acd)
+        "slategray" => .Some(0x708090)
+        "slategrey" => .Some(0x708090)
+        "snow" => .Some(0xfffafa)
+        "springgreen" => .Some(0x00ff7f)
+        "steelblue" => .Some(0x4682b4)
+        "tan" => .Some(0xd2b48c)
+        "teal" => .Some(0x008080)
+        "thistle" => .Some(0xd8bfd8)
+        "tomato" => .Some(0xff6347)
+        "turquoise" => .Some(0x40e0d0)
+        "violet" => .Some(0xee82ee)
+        "wheat" => .Some(0xf5deb3)
+        "white" => .Some(0xffffff)
+        "whitesmoke" => .Some(0xf5f5f5)
+        "yellow" => .Some(0xffff00)
+        "yellowgreen" => .Some(0x9acd32)
+        _ => .None
+    }
+}
+
+test "hex, functional and named colours agree" {
+    assert parse("#f00") == .Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 })
+    assert parse("#FF0000") == parse("red")
+    assert parse("rgb(255, 0, 0)") == parse("red")
+    assert parse("rgba(255 0 0 / 50%)") == .Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 })
+    assert parse("hsl(0, 100%, 50%)") == parse("red")
+    assert parse("not-a-colour") is .None
+    assert parse("#12") is .None
+}
+
+test "mixing with transparent keeps the hue" {
+    let half = from_hex(0xff0000).mix(CLEAR, 0.5)
+    assert half.r == 1.0 && half.a == 0.5
+}

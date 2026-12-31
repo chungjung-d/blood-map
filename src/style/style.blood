@@ -1,0 +1,318 @@
+/// A parsed MapLibre style document.
+namespace bloodmap.style
+
+@derive(Copy, Eq, Show)
+pub enum LayerKind { Background, Fill, Line, Symbol, Circle, Raster, Extrusion, Heatmap, Hillshade, ColorRelief }
+
+pub struct Layer {
+    pub id: str
+    /// Tells this layer from every other one the style has had. A new filter needs a new one.
+    pub serial: u64
+    pub kind: LayerKind
+    pub source: str
+    pub source_layer: str
+    pub min_zoom: f64
+    pub max_zoom: f64
+    pub filter: Option<Expr>
+    /// Paint and layout properties together: the spec gives them distinct names.
+    pub props: Map<str, Expr>
+    /// How long a change of a property takes and how long it waits before, in milliseconds.
+    pub glides: Map<str, (f64, f64)>
+    /// Changes under way.
+    pub fades: Map<str, Fade>
+}
+
+/// A property on its way from an earlier value to the one in `Layer.props`.
+pub struct Fade { pub from: Expr, pub start: f64, pub span: f64 }
+
+pub struct Style {
+    pub name: str
+    pub sources: Vec<Source>
+    pub layers: Vec<Layer>
+    /// Prefix of the icon names and address of every sprite.
+    pub sprites: Vec<(str, str)>
+    pub glyphs: str
+    pub center: Option<(f64, f64)>
+    pub zoom: Option<f64>
+    pub bearing: f64
+    pub pitch: f64
+    pub roll: f64
+    /// Metres above sea level at the centre.
+    pub altitude: f64
+    /// The `light` properties, named `light-*`.
+    pub light: Map<str, Expr>
+    /// `mercator`, `globe` or `vertical-perspective`, or something between two of them.
+    pub projection: Option<Expr>
+    /// The elevation source that gives the ground its shape, and by how much to exaggerate it.
+    pub terrain: Option<(str, f64)>
+    /// The `sky` properties; empty when the style has none.
+    pub sky: Map<str, Expr>
+    /// How changes happen unless a layer says otherwise: duration and delay in milliseconds.
+    pub glide: (f64, f64)
+    /// Defaults of the global state.
+    pub state: Map<str, bloodmap.Value>
+    /// What the style asks for and this engine leaves out.
+    pub warnings: Vec<str>
+}
+
+pub enum Error { Json { at: u64 }, NotV8, Missing { field: str } }
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Json(at) => "the style is not valid JSON (byte $at)"
+        .NotV8 => "the style's `version` is not 8"
+        .Missing(field) => "the style has no `$field`"
+    }
+}
+
+pub fn text_of(j: std.json.Value, key: str) -> str {
+    let .Some(v) = j.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+pub fn number_of(j: std.json.Value, key: str, fallback: f64) -> f64 {
+    let .Some(v) = j.get_view(key) else { return fallback }
+    v.as_f64() ?? fallback
+}
+
+priv fn kind_of(name: str) -> Option<LayerKind> {
+    match name {
+        "background" => .Some(.Background)
+        "fill" => .Some(.Fill)
+        "line" => .Some(.Line)
+        "symbol" => .Some(.Symbol)
+        "circle" => .Some(.Circle)
+        "raster" => .Some(.Raster)
+        "fill-extrusion" => .Some(.Extrusion)
+        "heatmap" => .Some(.Heatmap)
+        "hillshade" => .Some(.Hillshade)
+        "color-relief" => .Some(.ColorRelief)
+        _ => .None
+    }
+}
+
+priv fn note(mut warnings: Vec<str>, move text: str) {
+    if !warnings.contains(text) { warnings.push(text) }
+}
+
+priv fn read_props(j: std.json.Value, group: str, id: str, mut props: Map<str, Expr>, mut warnings: Vec<str>) {
+    let .Some(g) = j.get_view(group) else { return }
+    let .Object { keys, values } = g else { return }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if key.ends_with("-transition") { continue }
+        let compiled: Result<Expr, Unsupported> = try property(key, values.get(i))
+        match compiled {
+            .Ok(e) => props.insert(key.clone(), e.clone())
+            .Err(e) => note(mut warnings, "layer `$id`, `$key`: ${e.what} is not supported")
+        }
+    }
+}
+
+/// A `transition` object: how long, and after what delay.
+priv fn glide_of(j: std.json.Value, usual: (f64, f64)) -> (f64, f64) { (number_of(j, "duration", usual.0), number_of(j, "delay", usual.1)) }
+
+/// Whether changes of property `key` are drawn out rather than sudden.
+priv fn is_gliding(key: str) -> bool {
+    match key {
+        "heatmap-color" | "color-relief-color" | "icon-offset" | "text-offset" | "text-radial-offset" | "text-max-width" | "text-line-height" => return false
+        "symbol-height-offset" => return false
+        _ => ()
+    }
+    for end in ["-opacity", "-color", "-translate", "-height", "-base", "-intensity", "-radius", "-width", "-offset", "-blur", "-rotate", "-min", "-max", "-saturation", "-contrast", "-exaggeration"] {
+        if key.ends_with(end) { return true }
+    }
+    false
+}
+
+/// Sets property `key`; `now` in milliseconds is when a gradual change begins.
+pub fn Layer.set(mut l: Layer, key: str, move to: Expr, usual: (f64, f64), now: f64) {
+    let (span, delay) = l.glides.get_cloned(key) ?? usual
+    if is_gliding(key) && span > 0.0 {
+        if l.props.get_view(key) is .Some(e) { l.fades.insert(key.clone(), Fade { from: e.to_owned(), start: now + delay, span }) }
+    }
+    l.props.insert(key.clone(), move to)
+}
+
+/// The properties of `l` at moment `m`, with changes under way mixed in.
+pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.with_capacity(l.props.len())
+    l.props.for_each { k, e =>
+        let now: Expr = e.during(m, nowhere)
+        if l.fades.get_view(k) is .Some(f) {
+            let t = (m.now - f.start) / f.span
+            if t < 1.0 {
+                let both: Vec<Expr> = [.Lit(.Num(std.f64.max(t, 0.0))), f.from.clone(), now]
+                now = Expr.Ramp { curve: .Exponential(1.0), space: .Rgb, stops: [0.0, 1.0], args: both }.during(m, nowhere)
+            }
+        }
+        out.insert(k.clone(), now)
+    }
+    out
+}
+
+/// Whether any change is still under way at `now`.
+pub fn Layer.is_fading(l: Layer, now: f64) -> bool {
+    let out = false
+    l.fades.for_each { _, f => if now < f.start + f.span { out = true } }
+    out
+}
+
+/// Reads one entry of a style's `layers`.
+pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Layer> {
+    let id = text_of(j, "id")
+    let type_name = text_of(j, "type")
+    let .Some(kind) = kind_of(type_name) else {
+        note(mut warnings, "layer type `$type_name` is not supported (`$id` is skipped)")
+        return .None
+    }
+    let props: Map<str, Expr> = Map.new()
+    read_props(j, "layout", id, mut props, mut warnings)
+    read_props(j, "paint", id, mut props, mut warnings)
+    let glides: Map<str, (f64, f64)> = Map.new()
+    if j.get_view("paint") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if keys.get(i).ends_with("-transition") { glides.insert(keys.get(i).replace("-transition", ""), glide_of(values.get(i), (300.0, 0.0))) }
+        }
+    }
+    let keep: Option<Expr> = .None
+    if j.get_view("filter") is .Some(f) {
+        let compiled: Result<Expr, Unsupported> = try filter(f)
+        match compiled {
+            .Ok(e) => { keep = .Some(e.clone()) }
+            .Err(e) => {
+                note(mut warnings, "layer `$id` is skipped: ${e.what} in its filter is not supported")
+                return .None
+            }
+        }
+    }
+    .Some(Layer {
+        id,
+        serial: 0,
+        kind,
+        source: text_of(j, "source"),
+        source_layer: text_of(j, "source-layer"),
+        min_zoom: number_of(j, "minzoom", 0.0),
+        max_zoom: number_of(j, "maxzoom", 24.0),
+        filter: keep,
+        props,
+        glides,
+        fades: Map.new(),
+    })
+}
+
+/// The `light` of a style, its properties named like those of a layer.
+pub fn read_light(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.new()
+    let .Some(.Object { keys, values }) = j.get_view("light") else { return out }
+    for i in 0..keys.len() {
+        if keys.get(i).ends_with("-transition") { continue }
+        let key = "light-${keys.get(i)}"
+        let compiled: Result<Expr, Unsupported> = try property(key, values.get(i))
+        match compiled {
+            .Ok(e) => out.insert(key, e.clone())
+            .Err(e) => note(mut warnings, "light, `${keys.get(i)}`: ${e.what} is not supported")
+        }
+    }
+    out
+}
+
+/// The `projection` of a style.
+pub fn read_projection(j: std.json.Value, mut warnings: Vec<str>) -> Option<Expr> {
+    let .Some(p) = j.get_view("projection") else { return .None }
+    let .Some(kind) = p.get_view("type") else { return .None }
+    let compiled: Result<Expr, Unsupported> = try property("projection-type", kind)
+    match compiled {
+        .Ok(e) => .Some(e.clone())
+        .Err(e) => {
+            note(mut warnings, "the projection: ${e.what} is not supported")
+            .None
+        }
+    }
+}
+
+/// The `terrain` of a style.
+pub fn read_terrain(j: std.json.Value) -> Option<(str, f64)> {
+    let .Some(t) = j.get_view("terrain") else { return .None }
+    let source = text_of(t, "source")
+    if source.is_empty() { .None } else { .Some((source, number_of(t, "exaggeration", 1.0))) }
+}
+
+priv fn read_sprites(j: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(s) = j.get_view("sprite") else { return out }
+    if s.as_str() is .Some(url) { if !url.is_empty() { out.push(("", url)) } }
+    if s.is_array() {
+        for i in 0..s.len() {
+            let .Some(one) = s.at_view(i) else { continue }
+            let id = text_of(one, "id")
+            out.push((if id == "default" { "" } else { "$id:" }, text_of(one, "url")))
+        }
+    }
+    out
+}
+
+/// Reads a style document. Unsupported parts become `warnings` instead of failures.
+pub fn read(bytes: [u8]) -> Style fails { Error } {
+    let j = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { at, .. } => fail .Json(at) }
+    if number_of(j, "version", 0.0) != 8.0 { fail .NotV8 }
+    let warnings: Vec<str> = []
+    let sources: Vec<Source> = []
+    let .Some(list) = j.get_view("sources") else { fail .Missing("sources") }
+    if list is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let got: Result<Source, Unsupported> = try Source.from_json(keys.get(i), values.get(i))
+            match move got {
+                .Ok(s) => sources.push(move s)
+                .Err(e) => note(mut warnings, "source `${keys.get(i)}`: ${e.what} is not supported")
+            }
+        }
+    }
+    let layers: Vec<Layer> = []
+    let .Some(entries) = j.get_view("layers") else { fail .Missing("layers") }
+    for i in 0..entries.len() {
+        let .Some(entry) = entries.at_view(i) else { continue }
+        match move Layer.from_json(entry, mut warnings) {
+            .Some(l) => {
+                l.serial = i + 1
+                layers.push(move l)
+            }
+            .None => ()
+        }
+    }
+    let center: Option<(f64, f64)> = .None
+    if j.get_view("center") is .Some(c) {
+        if c.at_view(0) is .Some(x) { if c.at_view(1) is .Some(y) { center = .Some((x.as_f64() ?? 0.0, y.as_f64() ?? 0.0)) } }
+    }
+    let zoom: Option<f64> = if j.get_view("zoom") is .Some(z) { z.as_f64() } else { .None }
+    let sky: Map<str, Expr> = Map.new()
+    read_props(j, "sky", "sky", mut sky, mut warnings)
+    let state: Map<str, bloodmap.Value> = Map.new()
+    if j.get_view("state") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if values.get(i).get_view("default") is .Some(v) { state.insert(keys.get(i).clone(), bloodmap.Value.from_json(v)) }
+        }
+    }
+    let light = read_light(j, mut warnings)
+    let projection = read_projection(j, mut warnings)
+    Style {
+        name: text_of(j, "name"),
+        sources,
+        layers,
+        sprites: read_sprites(j),
+        glyphs: text_of(j, "glyphs"),
+        center,
+        zoom,
+        bearing: number_of(j, "bearing", 0.0),
+        pitch: number_of(j, "pitch", 0.0),
+        roll: number_of(j, "roll", 0.0),
+        altitude: number_of(j, "centerAltitude", 0.0),
+        light,
+        projection,
+        terrain: read_terrain(j),
+        sky,
+        glide: if j.get_view("transition") is .Some(t) { glide_of(t, (300.0, 0.0)) } else { (300.0, 0.0) },
+        state,
+        warnings,
+    }
+}

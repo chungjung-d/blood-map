@@ -1,0 +1,187 @@
+/// Line layers: strokes, casings and dashes.
+namespace bloodmap.scene
+
+/// Dash patterns that repeat within this many device pixels are drawn as a fainter solid line.
+const BLUR: f64 = 3.0
+
+/// Lines that would leave less of a mark than this, on a scale to 1, are not drawn.
+const FAINTEST: f64 = 0.05
+
+/// The properties of a line layer.
+priv struct LineLook {
+    color: Tint
+    opacity: Dial
+    width: Dial
+    gap: Dial
+    offset: Dial
+    miter: Dial
+    round: Dial
+    blur: Dial
+    /// A colour for every 256th of a line's length.
+    ramp: Vec<u32>
+    patterned: bool
+    cap: Word
+    join: Word
+    dashed: bool
+}
+
+pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let by = shift_of(w, props, "line-translate", shot.cam)
+    let look = LineLook {
+        color: props.tint("line-color", bloodmap.color.BLACK),
+        opacity: props.dial("line-opacity", 1.0),
+        width: props.dial("line-width", 1.0),
+        gap: props.dial("line-gap-width", 0.0),
+        offset: props.dial("line-offset", 0.0),
+        miter: props.dial("line-miter-limit", 2.0),
+        round: props.dial("line-round-limit", 1.05),
+        blur: props.dial("line-blur", 0.0),
+        ramp: if props.has("line-gradient") {
+            let along = [i.to_f64() / 255.0 for i in 0..256u64]
+            ramp_at(props, "line-gradient", along.view_of(), w.nowhere)
+        } else { [] },
+        patterned: props.has("line-pattern"),
+        cap: props.word("line-cap", "butt"),
+        join: props.word("line-join", "miter"),
+        dashed: props.has("line-dasharray"),
+    }
+    let sheets = w.sheets(l, shot)
+    let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
+        let part = bloodmap.gfx.List.new(list.width, list.height)
+        let src = w.on(s)
+        let fit = s.fit
+        let run = Run { from: 0, color: .None }
+        let pen = bloodmap.gfx.Pen.new(moved(fit.mat, by, shot.cam.scale), fit.clip, fit.view, fit.unit * shot.cam.scale)
+        let ids = in_order(w.picked(s, l, shot, 64.0), props, "line-sort-key", src)
+        for f in ids { line(w, props, look, shot, src, fit, f.to_u64(), mut pen, mut run, mut part) }
+        run.flush(mut part)
+        part
+    })
+    list.reserve(parts)
+    for part in parts { list.join(part) }
+}
+
+priv fn line(
+    w: World,
+    props: Props,
+    look: LineLook,
+    shot: Shot,
+    src: bloodmap.tile.Layer,
+    fit: Fit,
+    f: u64,
+    mut pen: bloodmap.gfx.Pen,
+    mut run: Run,
+    mut list: bloodmap.gfx.List,
+) {
+    let zoom = shot.cam.zoom
+    let feature = src.features[f]
+    let .Some(far) = fit.nearness(pen.mat, feature.bounds, 64.0 * shot.cam.scale, shot.width, shot.height) else { return }
+    pen.scale = fit.unit * shot.cam.scale / far
+    let width = look.width.at(zoom, f, src)
+    let clear = shot.air.clear(far) * std.f64.min(width * shot.cam.scale / far, 1.0)
+    if width <= 0.0 || clear < FAINTEST { return }
+    let opacity = look.opacity.at(zoom, f, src)
+    let color = faded(look.color.at(zoom, f, src), opacity)
+    let names: Vec<str> = if look.patterned { props.names("line-pattern", f, src) } else { [] }
+    let picture = w.icon(names)
+    if !names.is_empty() && picture.is_none() { return }
+    // Pictures and gradients bring their own colours.
+    if (if picture.is_some() || !look.ramp.is_empty() { opacity } else { color.a }) * clear < FAINTEST { return }
+    color = shot.fade(color, far)
+    // A dash length counts in line widths.
+    let dash: Vec<f64> = if look.dashed { [d * width / fit.unit for d in props.nums("line-dasharray", f, src)] } else { [] }
+    if dash.len() % 2 == 1 { dash.append_cloned(dash.clone()) }
+    let on = 0.0
+    let all = 0.0
+    for i in 0..dash.len() {
+        all += dash[i]
+        if i % 2 == 0 { on += dash[i] }
+    }
+    if all > 0.0 && all * pen.scale < BLUR {
+        // Too fine to tell apart: a line as faint as the dashes are sparse.
+        color = faded(color, on / all)
+        dash.clear()
+    }
+    let line = bloodmap.gfx.Stroke {
+        half: width / 2.0 / fit.unit,
+        cap: match look.cap.at(zoom, f, src) {
+            "round" => .Round
+            "square" => .Square
+            _ => .Butt
+        },
+        join: match look.join.at(zoom, f, src) {
+            "round" => .Round
+            "bevel" => .Bevel
+            _ => .Miter
+        },
+        miter_limit: look.miter.at(zoom, f, src),
+        round_limit: look.round.at(zoom, f, src),
+    }
+    let blur = std.f64.max(look.blur.at(zoom, f, src), 0.0)
+    // Whether the line is one flat colour, or close enough to it.
+    let plain = picture.is_none() && look.ramp.is_empty() && blur * shot.cam.scale / far < 0.4
+    let strip: bloodmap.gfx.Strip = .Ink(color)
+    if plain { run.switch(mut list, color) } else {
+        run.flush(mut list)
+        if picture is .Some(i) {
+            // The picture is as high as the line is wide.
+            let ink = if i.sdf { bloodmap.gfx.packed(shot.fade(look.color.at(zoom, f, src), far)) } else { 0 }
+            strip = .Picture { texture: w.sprite ?? 0, src: i.src, per: i.src.h / (width / fit.unit), ink }
+        } else if !look.ramp.is_empty() {
+            strip = .Ramp { lut: list.inks.len(), length: 1.0 }
+            list.inks.append_copy(look.ramp)
+        }
+    }
+    let finish = Finish { strip, blur: blur / fit.unit, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
+    let gap = look.gap.at(zoom, f, src)
+    let shift = look.offset.at(zoom, f, src)
+    for part in feature.parts.0..feature.parts.1 {
+        let pts = src.part(part)
+        if gap <= 0.0 && shift == 0.0 {
+            lay_line(mut pen, mut list, pts, line, dash, finish)
+            continue
+        }
+        let side = if gap > 0.0 { (gap + width) / 2.0 } else { 0.0 }
+        let right = bloodmap.gfx.offset(pts, (shift + side) / fit.unit)
+        lay_line(mut pen, mut list, right.view_of(), line, dash, finish)
+        if side > 0.0 {
+            let left = bloodmap.gfx.offset(pts, (shift - side) / fit.unit)
+            lay_line(mut pen, mut list, left.view_of(), line, dash, finish)
+        }
+    }
+    if !plain { run.from = list.mark() }
+}
+
+/// What a line that is more than one flat colour is coloured in with. `blur` is in tile units.
+@derive(Copy)
+pub struct Finish { pub strip: bloodmap.gfx.Strip, pub blur: f64, pub opacity: f64, pub plain: bool }
+
+pub fn lay_line(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, pts: [bloodmap.tile.Pt], s: bloodmap.gfx.Stroke, dash: Vec<f64>, how: Finish) {
+    let from = list.mark()
+    if dash.is_empty() { pen.stroke(mut list, pts, s) } else { pen.dashes(mut list, pts, s, dash) }
+    let to = list.mark()
+    if how.plain || to == from { return }
+    let steps = list.path.len()
+    let d = 0.0
+    let last = pts[0]
+    let shown: (f64, f64) = (1.0e9, 1.0e9)
+    for i in 0..pts.len() {
+        let q = pts[i]
+        d += std.f64.hypot(q.x - last.x, q.y - last.y)
+        last = q
+        let w = pen.mat.w(q.x, q.y)
+        if w < 0.05 {
+            // Behind the camera: it may matter to any row.
+            list.path.push(bloodmap.gfx.Step { x: q.x, y: q.y, d, row: 0.0, reach: 1.0e9 })
+            shown = (1.0e9, 1.0e9)
+            continue
+        }
+        let (x, y) = pen.mat.apply(q.x, q.y)
+        if i + 1 < pts.len() && std.f64.abs(x - shown.0) + std.f64.abs(y - shown.1) < 0.4 { continue }
+        shown = (x, y)
+        list.path.push(bloodmap.gfx.Step { x: q.x, y: q.y, d, row: y.to_f32(), reach: (s.half * pen.device / w * s.miter_limit * 1.5 + 2.0).to_f32() })
+    }
+    let strip = how.strip
+    if strip is .Ramp { lut, .. } { strip = .Ramp { lut, length: std.f64.max(d, 1.0e-9) } }
+    list.cmds.push(.Along { from, to, steps, end: list.path.len(), inv: pen.mat.inverse(), half: s.half, blur: how.blur, strip, opacity: how.opacity })
+}

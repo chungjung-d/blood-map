@@ -1,0 +1,470 @@
+/// The ground as the camera sees it: flat, hilly or a globe.
+///
+/// Everything that puts points of the world on the screen asks here, so that no layer needs to know
+/// which kind of ground it is on.
+namespace bloodmap.scene
+
+/// The heights of the ground, from elevation tiles.
+pub struct Land {
+    /// Slots of `World.dems` by tile.
+    priv found: Map<u64, u64>
+    /// The zoom levels of these tiles, deepest first.
+    priv levels: Vec<u64>
+    /// How much higher everything is drawn than it is.
+    pub lift: f64
+}
+
+priv fn packed_id(z: u64, x: u64, y: u64) -> u64 { (z << 58) | (x << 29) | y }
+
+/// Metres above sea level at world position `p`, as drawn, where that is known.
+pub fn Land.height(l: Land, w: World, p: bloodmap.tile.Pt) -> Option<f64> {
+    if p.y < 0.0 || p.y >= 1.0 { return .None }
+    let x = p.x - std.f64.floor(p.x)
+    for z in l.levels {
+        let n = std.f64.exp2(z.to_f64())
+        let u = x * n
+        let v = p.y * n
+        if l.found.get_cloned(packed_id(z, u.to_u64(), v.to_u64())) is .Some(at) { return .Some(w.dems[at].sample(u - std.f64.floor(u), v - std.f64.floor(v)) * l.lift) }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct V3 { x: f64, y: f64, z: f64 }
+
+priv fn dot(a: V3, b: V3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn times(a: V3, k: f64) -> V3 { V3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+priv fn plus(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+/// A point of the unit sphere with the directions of growing world `x` and `y` there, each as long
+/// as that growth is on the sphere.
+priv fn on_sphere(p: bloodmap.tile.Pt) -> (V3, V3, V3) {
+    let (sl, cl) = std.f64.sin_cos((p.x - 0.5) * std.f64.TAU)
+    let e = std.f64.exp((0.5 - p.y) * std.f64.TAU)
+    // Sine and cosine of the latitude, straight from the projection.
+    let s = (e * e - 1.0) / (e * e + 1.0)
+    let c = 2.0 * e / (e * e + 1.0)
+    let k = std.f64.TAU * c
+    (V3 { x: c * sl, y: -s, z: c * cl }, V3 { x: k * cl, y: 0.0, z: -k * sl }, V3 { x: k * s * sl, y: k * c, z: k * s * cl })
+}
+
+/// The world as a ball that touches the map's plane at the centre of the view.
+@derive(Copy)
+pub struct Ball {
+    /// Radius in CSS pixels.
+    pub radius: f64
+    /// How round the world is: 1 for a ball, less on the way to a flat map.
+    pub round: f64
+    /// East, south and up at the centre.
+    priv e: V3
+    priv s: V3
+    priv u: V3
+    /// Device position and distance, times distance: of the centre, and for a pixel to each side.
+    priv middle: V3
+    priv by_e: V3
+    priv by_s: V3
+    priv by_u: V3
+    /// Where the camera is from the middle of the ball, in radii.
+    priv eye: V3
+    at: bloodmap.tile.Pt
+    world: f64
+}
+
+pub fn Ball.new(cam: Camera, round: f64) -> Ball {
+    let ws = cam.world()
+    let at = bloodmap.tile.mercator(cam.lng, cam.lat)
+    let g = cam.matrix(0.0)
+    let up = cam.matrix(1.0)
+    let (u, e, s) = on_sphere(at)
+    let long = std.f64.sqrt(dot(e, e))
+    let radius = ws / long
+    let by_e = V3 { x: g.a / ws, y: g.d / ws, z: g.g / ws }
+    let by_s = V3 { x: g.b / ws, y: g.e / ws, z: g.h / ws }
+    let by_u = V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }
+    let middle = V3 { x: g.a * at.x + g.b * at.y + g.c, y: g.d * at.x + g.e * at.y + g.f, z: g.g * at.x + g.h * at.y + g.i }
+    // The camera is where all three vanish.
+    let m = bloodmap.gfx.Mat3 { a: by_e.x, b: by_s.x, c: by_u.x, d: by_e.y, e: by_s.y, f: by_u.y, g: by_e.z, h: by_s.z, i: by_u.z }.inverse()
+    let c = V3 { x: -(m.a * middle.x + m.b * middle.y + m.c * middle.z), y: -(m.d * middle.x + m.e * middle.y + m.f * middle.z), z: -(m.g * middle.x + m.h * middle.y + m.i * middle.z) }
+    let eye = plus(plus(times(e, c.x / long), times(s, c.y / long)), times(u, c.z + radius))
+    Ball { radius, round, e: times(e, 1.0 / long), s: times(s, 1.0 / long), u, middle, by_e, by_s, by_u, eye: times(eye, 1.0 / radius), at, world: ws }
+}
+
+/// The projection of `(e, s, u)` CSS pixels east, south and up of the centre.
+priv fn Ball.cast(b: Ball, e: f64, s: f64, u: f64) -> V3 { plus(plus(times(b.by_e, e), times(b.by_s, s)), times(b.by_u, u)) }
+
+/// Device position, times distance, and distance of `p`, `up` CSS pixels above the ground.
+pub fn Ball.put(b: Ball, p: bloodmap.tile.Pt, up: f64) -> (f64, f64, f64) {
+    let (n, _, _) = on_sphere(p)
+    let r = b.radius + up
+    let k = b.round
+    let flat = 1.0 - k
+    let at = plus(b.middle, b.cast(r * dot(n, b.e) * k + (p.x - b.at.x) * b.world * flat, r * dot(n, b.s) * k + (p.y - b.at.y) * b.world * flat, (r * dot(n, b.u) - b.radius) * k + up * flat))
+    (at.x, at.y, at.z)
+}
+
+/// What `up` adds to that.
+pub fn Ball.lift(b: Ball, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
+    let (n, _, _) = on_sphere(p)
+    let k = b.round
+    let v = b.cast(dot(n, b.e) * k, dot(n, b.s) * k, dot(n, b.u) * k + 1.0 - k)
+    (v.x, v.y, v.z)
+}
+
+/// World positions near `p`, `up` CSS pixels above the ground, to device pixels: exact at `p`.
+pub fn Ball.near(b: Ball, p: bloodmap.tile.Pt, up: f64) -> bloodmap.gfx.Mat3 {
+    let (n, dx, dy) = on_sphere(p)
+    let r = b.radius + up
+    let k = b.round
+    let flat = 1.0 - k
+    let at = plus(b.middle, b.cast(r * dot(n, b.e) * k + (p.x - b.at.x) * b.world * flat, r * dot(n, b.s) * k + (p.y - b.at.y) * b.world * flat, (r * dot(n, b.u) - b.radius) * k + up * flat))
+    let x = b.cast(r * dot(dx, b.e) * k + b.world * flat, r * dot(dx, b.s) * k, r * dot(dx, b.u) * k)
+    let y = b.cast(r * dot(dy, b.e) * k, r * dot(dy, b.s) * k + b.world * flat, r * dot(dy, b.u) * k)
+    bloodmap.gfx.Mat3 {
+        a: x.x, b: y.x, c: at.x - x.x * p.x - y.x * p.y
+        d: x.y, e: y.y, f: at.y - x.y * p.x - y.y * p.y
+        g: x.z, h: y.z, i: at.z - x.z * p.x - y.z * p.y
+    }
+}
+
+/// Whether the camera sees the side of the ball that `p` is on.
+pub fn Ball.faces(b: Ball, p: bloodmap.tile.Pt) -> bool {
+    if b.round < 1.0 { return true }
+    let (n, _, _) = on_sphere(p)
+    dot(n, b.eye) >= 1.0
+}
+
+/// What the air around the ball is painted by.
+pub fn Ball.glow(b: Ball, color: bloodmap.color.Rgba, space: bloodmap.color.Rgba, width: f64, height: f64) -> bloodmap.gfx.Glow {
+    let across = b.turned(cross(b.row(0), b.row(1)))
+    let right = b.turned(times(cross(b.row(2), b.row(1)), -1.0))
+    let down = b.turned(times(cross(b.row(0), b.row(2)), -1.0))
+    // Away from the camera.
+    let mid = plus(across, plus(times(right, width / 2.0), times(down, height / 2.0)))
+    let way = if dot(mid, b.u) > 0.0 { -1.0 } else { 1.0 }
+    bloodmap.gfx.Glow { eye: b.eye.parts(), from: times(across, way).parts(), right: times(right, way).parts(), down: times(down, way).parts(), color, space }
+}
+
+priv fn V3.parts(a: V3) -> (f64, f64, f64) { (a.x, a.y, a.z) }
+
+priv fn cross(a: V3, c: V3) -> V3 { V3 { x: a.y * c.z - a.z * c.y, y: a.z * c.x - a.x * c.z, z: a.x * c.y - a.y * c.x } }
+
+/// Row `i` of the projection of east, south and up.
+priv fn Ball.row(b: Ball, i: u64) -> V3 {
+    match i {
+        0 => V3 { x: b.by_e.x, y: b.by_s.x, z: b.by_u.x }
+        1 => V3 { x: b.by_e.y, y: b.by_s.y, z: b.by_u.y }
+        _ => V3 { x: b.by_e.z, y: b.by_s.z, z: b.by_u.z }
+    }
+}
+
+/// A direction given as east, south and up at the centre, in the axes of the ball.
+priv fn Ball.turned(b: Ball, d: V3) -> V3 { plus(plus(times(b.e, d.x), times(b.s, d.y)), times(b.u, d.z)) }
+
+/// The angle from the point under the camera to the horizon, and that point.
+priv fn Ball.cap(b: Ball) -> (f64, V3) {
+    let far = std.f64.sqrt(dot(b.eye, b.eye))
+    (std.f64.acos(std.f64.clamp(1.0 / far, -1.0, 1.0)), times(b.eye, 1.0 / far))
+}
+
+/// The world position on the near side of the ball under device pixel `(x, y)`.
+pub fn Ball.under(b: Ball, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    // The ray through the pixel: directions for which x and y of the projection stay in place.
+    let v = b.turned(cross(plus(b.row(0), times(b.row(2), -x)), plus(b.row(1), times(b.row(2), -y))))
+    let vv = dot(v, v)
+    let ev = dot(b.eye, v)
+    let left = ev * ev - vv * (dot(b.eye, b.eye) - 1.0)
+    if left < 0.0 || vv == 0.0 { return .None }
+    // Of the two hits, the one nearer the camera.
+    let root = std.f64.sqrt(left)
+    let t0 = (-ev - root) / vv
+    let t1 = (-ev + root) / vv
+    let n = plus(b.eye, times(v, if std.f64.abs(t0) < std.f64.abs(t1) { t0 } else { t1 }))
+    let s = std.f64.clamp(-n.y, -0.999_999, 0.999_999)
+    .Some(bloodmap.tile.Pt { x: std.f64.atan2(n.x, n.z) / std.f64.TAU + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) })
+}
+
+/// How one frame sees the ground.
+pub struct Stage {
+    pub cam: Camera
+    /// World positions to device pixels, on the level plane through the centre of the view.
+    pub ground: bloodmap.gfx.Mat3
+    /// The world positions that can be on screen.
+    pub seen: bloodmap.tile.Box2
+    /// CSS pixels to a metre.
+    pub metre: f64
+    /// Metres above sea level at the centre.
+    pub base: f64
+    /// What a metre of height adds to the last column of a map to device pixels.
+    priv rise: V3
+    pub land: Option<Land>
+    pub ball: Option<Ball>
+    /// The tiles to draw of each source, once that is settled.
+    priv laid: Map<str, Vec<Place>>
+}
+
+/// A flat world, straight from the camera.
+pub fn Stage.flat(cam: Camera) -> Stage {
+    let g = cam.matrix(0.0)
+    let metre = cam.per_metre()
+    let up = cam.matrix(metre)
+    Stage { cam, ground: g, seen: cam.view_box(), metre, base: 0.0, rise: V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }, land: .None, ball: .None, laid: Map.new() }
+}
+
+/// How round the world is at this zoom: 1 for a globe, 0 for a flat map.
+pub fn World.roundness(w: World, cam: Camera) -> f64 {
+    let .Some(e) = w.style.projection else { return 0.0 }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom: cam.zoom, feature: 0 }, w.nowhere)
+    // Between two projections a value is the list of both and how far along it is.
+    if v is .Some(.List(xs)) {
+        if xs.len() == 3 {
+            let t = if xs[2] is .Num(n) { n } else { 0.0 }
+            return ball_like(xs[0].text(), cam.zoom) * (1.0 - t) + ball_like(xs[1].text(), cam.zoom) * t
+        }
+    }
+    if v is .Some(x) { ball_like(x.text(), cam.zoom) } else { 0.0 }
+}
+
+priv fn ball_like(name: str, zoom: f64) -> f64 {
+    match name {
+        "vertical-perspective" => 1.0
+        // Turns flat where nobody can see the difference any more.
+        "globe" => std.f64.clamp((12.0 - zoom) / 2.0, 0.0, 1.0)
+        _ => 0.0
+    }
+}
+
+/// The ground as `cam` sees it, with whatever elevation has arrived.
+pub fn World.stage(w: World, cam0: Camera) -> Stage {
+    let cam = cam0.sane()
+    let terrain = if w.style.terrain is .Some((source, lift)) { lift > 0.0 && w.source(source).is_some() } else { false }
+    // Over real ground the camera looks at the ground, not at sea level.
+    let out = Stage.flat(if terrain { Camera { altitude: 0.0, ..cam } } else { cam })
+    let round = w.roundness(cam)
+    if round > 0.0 { out.ball = .Some(Ball.new(out.cam, round)) }
+    if !terrain { return out }
+    let .Some((source, lift)) = w.style.terrain else { return out }
+    let land = Land { found: Map.new(), levels: [], lift }
+    // Until more is known the ground is as high as at the centre.
+    out.land = .Some(Land { found: Map.new(), levels: [], lift })
+    for p in w.places(source, out) {
+        let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
+        land.found.insert(packed_id(p.id.z, p.id.column(), p.id.y.to_u64()), at)
+        if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
+    }
+    land.levels.sort_by { a, b => b.cmp(a) }
+    out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.mercator(cam.lng, cam.lat)) ?? 0.0 }
+    out.land = .Some(move land)
+    out
+}
+
+/// Settles which tiles of the sources of `layers` to draw, which every one of them asks for.
+pub fn World.lay_out(w: World, mut s: Stage, layers: Vec<u64>) {
+    for i in layers {
+        let name = w.style.layers[i].source.clone()
+        if name.is_empty() || s.laid.contains(name) { continue }
+        let all = w.places(name, s)
+        s.laid.insert(name, all)
+    }
+}
+
+pub fn Stage.laid_out(s: Stage, source: str) -> Option<view Vec<Place>> from { s } { s.laid.get_view(source) }
+
+pub fn Stage.is_flat(s: Stage) -> bool { s.land.is_none() && s.ball.is_none() }
+
+/// Metres from sea level up to the ground at world position `p`.
+pub fn Stage.height(s: Stage, w: World, p: bloodmap.tile.Pt) -> f64 { if s.land is .Some(l) { l.height(w, p) ?? s.base } else { 0.0 } }
+
+/// World positions around `p` to device pixels at the height of the ground there, and what every
+/// metre above it adds to the last column.
+pub fn Stage.rig(s: Stage, w: World, p: bloodmap.tile.Pt) -> (bloodmap.gfx.Mat3, (f64, f64, f64)) {
+    let mat = s.level(p, s.height(w, p))
+    if s.ball is .Some(b) {
+        let (x, y, z) = b.lift(p)
+        return (mat, (x * s.metre, y * s.metre, z * s.metre))
+    }
+    (mat, (s.rise.x, s.rise.y, s.rise.z))
+}
+
+/// Device position, times distance, and distance of a point `height` metres above sea level.
+pub fn Stage.put(s: Stage, p: bloodmap.tile.Pt, height: f64) -> (f64, f64, f64) {
+    let up = height - s.base
+    if s.ball is .Some(b) { return b.put(p, up * s.metre) }
+    let g = s.ground
+    (g.a * p.x + g.b * p.y + g.c + s.rise.x * up, g.d * p.x + g.e * p.y + g.f + s.rise.y * up, g.w(p.x, p.y) + s.rise.z * up)
+}
+
+/// World positions around `p` to device pixels, at `height` metres above sea level. Exact at `p`; on
+/// a globe the ground curves away from it.
+pub fn Stage.level(s: Stage, p: bloodmap.tile.Pt, height: f64) -> bloodmap.gfx.Mat3 {
+    let up = height - s.base
+    if s.ball is .Some(b) { return b.near(p, up * s.metre) }
+    if up == 0.0 { return s.ground }
+    bloodmap.gfx.Mat3 { c: s.ground.c + s.rise.x * up, f: s.ground.f + s.rise.y * up, i: s.ground.i + s.rise.z * up, ..s.ground }
+}
+
+/// The same, `up` metres above the ground at `p`.
+pub fn Stage.above(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bloodmap.gfx.Mat3 { s.level(p, up + s.height(w, p)) }
+
+/// Whether anything of the ground stands between the camera and a point `up` metres above `p`.
+pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
+    if s.ball is .Some(b) { if !b.faces(p) { return true } }
+    let .Some(land) = s.land else { return false }
+    if s.cam.pitch < 5.0 { return false }
+    // Walk from the point towards the camera, over the ground.
+    let from = s.height(w, p) + up
+    let (sb, cb) = std.f64.sin_cos(s.cam.bearing * std.f64.PI / 180.0)
+    let (sp, cp) = std.f64.sin_cos(s.cam.pitch * std.f64.PI / 180.0)
+    let far = DISTANCE * s.cam.height.to_f64()
+    let at = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let ws = s.cam.world()
+    let dx = at.x - sb * far * sp / ws - p.x
+    let dy = at.y + cb * far * sp / ws - p.y
+    let top = s.base + far * cp / s.metre
+    let length = std.f64.hypot(dx, dy) * ws
+    let steps = std.f64.clamp(length / 24.0, 4.0, 48.0)
+    let i = 1.0
+    // Being just under the ground next to the point itself means nothing.
+    let slack = 6.0 / s.metre
+    while i < steps {
+        let t = i / steps * (i / steps)
+        let line = from + (top - from) * t
+        if s.height(w, bloodmap.tile.Pt { x: p.x + dx * t, y: p.y + dy * t }) > line + slack { return true }
+        i += 1.0
+    }
+    false
+}
+
+/// The world position under device pixel `(x, y)`.
+pub fn Stage.under(s: Stage, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    if s.ball is .Some(b) { if b.round >= 1.0 { return b.under(x, y) } }
+    let inv = s.ground.inverse()
+    let (u, v) = inv.apply(x, y)
+    if s.ground.w(u, v) <= 0.0 { .None } else { .Some(bloodmap.tile.Pt { x: u, y: v }) }
+}
+
+/// The tiles of the ball that are on screen, coarser where it is farther away. Those on the far side
+/// of a pole can be reached both ways around the world: with `once` only the shorter one counts.
+priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, once: bool) -> Vec<TileId> {
+    let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size)
+    let level = if tile_size == 512.0 { ideal } else { ideal + 0.5 }
+    let (reach, top) = b.cap()
+    let middle = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let own = std.f64.cos(s.cam.lat * std.f64.PI / 180.0)
+    let width = s.cam.width.to_f64() * s.cam.scale
+    let height = s.cam.height.to_f64() * s.cam.scale
+    let found: Vec<(f64, TileId)> = []
+    let open: Vec<TileId> = [TileId { z: 0, x: 0, y: 0 }]
+    while !open.is_empty() {
+        let last: Option<TileId> = open.try_pop()
+        let .Some(t) = last else { break }
+        let n = std.f64.exp2(t.z.to_f64())
+        let steps: u64 = if t.z < 3 { 8 } else { 4 }
+        let (mid, _, _) = on_sphere(bloodmap.tile.Pt { x: (t.x.to_f64() + 0.5) / n, y: (t.y.to_f64() + 0.5) / n })
+        let wide = 1.0
+        let near = 1.0e9
+        let x0 = 1.0e9
+        let y0 = 1.0e9
+        let x1 = -1.0e9
+        let y1 = -1.0e9
+        let whole = true
+        let flattest = 0.0
+        let turned = -1.0e9
+        for i in 0..steps + 1 {
+            for k in 0..steps + 1 {
+                let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / steps.to_f64()) / n, y: (t.y.to_f64() + k.to_f64() / steps.to_f64()) / n }
+                let (q, dx, _) = on_sphere(p)
+                wide = std.f64.min(wide, dot(q, mid))
+                flattest = std.f64.max(flattest, std.f64.sqrt(dot(dx, dx)) / std.f64.TAU)
+                turned = std.f64.max(turned, dot(q, b.eye))
+                if dot(q, b.eye) < 1.0 { whole = false }
+                p.x += std.f64.round(middle.x - p.x)
+                let mat = b.near(p, 0.0)
+                let far = mat.w(p.x, p.y)
+                if far < 0.05 { whole = false } else {
+                    near = std.f64.min(near, far)
+                    let (u, v) = mat.apply(p.x, p.y)
+                    x0 = std.f64.min(x0, u)
+                    y0 = std.f64.min(y0, v)
+                    x1 = std.f64.max(x1, u)
+                    y1 = std.f64.max(y1, v)
+                }
+            }
+        }
+        // Beyond the horizon, or beside the screen.
+        let apart = std.f64.acos(std.f64.clamp(dot(mid, top), -1.0, 1.0))
+        if b.round >= 1.0 && apart > reach + std.f64.acos(std.f64.clamp(wide, -1.0, 1.0)) { continue }
+        // When half the ball is in view the points looked at tell exactly which tiles are not.
+        if b.round >= 1.0 && reach > 0.6 && turned < 1.0 - 0.02 * std.f64.sqrt(dot(b.eye, b.eye)) { continue }
+        let give = (x1 - x0 + y1 - y0) * 0.1 / steps.to_f64()
+        if whole && (x1 + give < 0.0 || y1 + give < 0.0 || x0 - give > width || y0 - give > height) { continue }
+        let want = level + std.f64.min(std.f64.log2(std.f64.max(flattest / own, 0.01)), 1.0) - std.f64.log2(std.f64.max(near / SHARP, 1.0))
+        let most = std.num.min(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), max_zoom)
+        if t.z >= std.num.max(most, min_zoom) {
+            let x = t.x.to_f64() / n
+            let nearest = std.f64.round(middle.x - x - 0.5 / n)
+            for turn in [-1.0f64, 0.0, 1.0] {
+                if if once { turn == nearest } else { x + turn + 1.0 / n > middle.x - WAY && x + turn < middle.x + WAY } { found.push((apart, TileId { z: t.z, x: t.x + (turn * n).to_i64(), y: t.y })) }
+            }
+            continue
+        }
+        for i in 0..4i64 { open.push(TileId { z: t.z + 1, x: t.x * 2 + i % 2, y: t.y * 2 + i / 2 }) }
+    }
+    found.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+    [f.1 for f in found]
+}
+
+/// How far from the centre, in widths of the world, the tiles of `Stage.mesh` can reach: half way
+/// around and half a tile more.
+const WAY: f64 = 0.625
+
+/// The tiles to build the ground from, none of them twice.
+pub fn Stage.mesh(s: Stage) -> Vec<TileId> { if s.ball is .Some(b) { s.cover_ball(b, 512.0, 2, 22, true) } else { s.cover(512.0, 0, 22) } }
+
+/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest first.
+pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> {
+    if s.ball is .Some(b) {
+        let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if tile_size == 512.0 { 0.0 } else { 0.5 }
+        return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, false) }
+    }
+    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, tile_size, min_zoom, max_zoom)
+}
+
+/// How much more ground than fits a flat screen, as a share of its height, hills can bring into view.
+const HILLS: f64 = 0.35
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) < by }
+
+test "a ball touches the map at the centre, and falls away from it" {
+    let cam = Camera { lng: 126.978, lat: 37.5665, zoom: 3.0, bearing: 20.0, pitch: 40.0, width: 800, height: 600, scale: 2.0 }
+    let b = Ball.new(cam, 1.0)
+    let p = bloodmap.tile.mercator(cam.lng, cam.lat)
+    let flat = cam.matrix(0.0)
+    let mat = b.near(p, 0.0)
+    let (x, y) = mat.apply(p.x, p.y)
+    assert close(x, 800.0, 1.0e-6) && close(y, 600.0, 1.0e-6)
+    // Right next to the centre both agree.
+    let q = bloodmap.tile.Pt { x: p.x + 1.0e-6, y: p.y - 1.0e-6 }
+    let (u, v) = b.near(q, 0.0).apply(q.x, q.y)
+    let (r, s) = flat.apply(q.x, q.y)
+    assert close(u, r, 1.0e-4) && close(v, s, 1.0e-4)
+    // The other side of the world is out of sight.
+    assert b.faces(p) && !b.faces(bloodmap.tile.mercator(cam.lng + 180.0, -cam.lat))
+}
+
+test "the ball under a pixel is where that pixel shows it" {
+    let cam = Camera { lng: 10.0, lat: 30.0, zoom: 2.0, pitch: 30.0, bearing: 15.0, width: 800, height: 600 }
+    let b = Ball.new(cam, 1.0)
+    let .Some(p) = b.under(500.0, 250.0) else { fail std.Malformed { at: 0 } }
+    let (x, y) = b.near(p, 0.0).apply(p.x, p.y)
+    assert close(x, 500.0, 1.0e-6) && close(y, 250.0, 1.0e-6) && b.faces(p)
+    assert Ball.new(Camera { zoom: 0.0, ..cam }, 1.0).under(2.0, 2.0).is_none()
+}
+
+test "a globe shows its near side only" {
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 2.0, width: 1200, height: 1200 }
+    let s = Stage.flat(cam)
+    let b = Ball.new(cam, 1.0)
+    let all = s.cover_ball(b, 512.0, 0, 14, true)
+    // The far half of the world is not there.
+    assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
+}

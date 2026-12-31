@@ -1,0 +1,110 @@
+/// Elevation tiles.
+namespace bloodmap.tile
+
+/// Heights in metres, `side` samples to a side, with a border one sample wide that belongs to the
+/// neighbours.
+pub struct Dem { pub side: u64, priv m: Vec<f32> }
+
+/// No heights at all.
+pub fn Dem.none() -> Dem { Dem { side: 0, m: [] } }
+
+/// Reads heights from the colours of a picture, 4 bytes a pixel. `.None` unless it is square.
+pub fn Dem.from_rgba(w: u64, h: u64, px: [u8], how: bloodmap.style.Heights) -> Option<Dem> {
+    if w != h || w == 0 || px.len() < w * h * 4 { return .None }
+    let d = Dem { side: w, m: Vec.filled((w + 2) * (w + 2), 0.0) }
+    for y in 0..w {
+        for x in 0..w {
+            let at = (y * w + x) * 4
+            let v = px[at].to_f64() * how.red + px[at + 1].to_f64() * how.green + px[at + 2].to_f64() * how.blue - how.base
+            d.m[(y + 1) * (w + 2) + x + 1] = v.to_f32()
+        }
+    }
+    // Until a neighbour arrives its edge is a copy of ours.
+    let n = w + 2
+    for i in 1..w + 1 {
+        d.m[i] = d.m[n + i]
+        d.m[(w + 1) * n + i] = d.m[w * n + i]
+    }
+    for y in 0..n {
+        d.m[y * n] = d.m[y * n + 1]
+        d.m[y * n + w + 1] = d.m[y * n + w]
+    }
+    .Some(d)
+}
+
+/// The height of sample `x`, `y`, each from -1 to `side`.
+@inline
+pub fn Dem.at(d: Dem, x: i64, y: i64) -> f64 { d.m[(y + 1).to_u64() * (d.side + 2) + (x + 1).to_u64()].to_f64() }
+
+/// The height at a point given as fractions of the side, between samples.
+pub fn Dem.sample(d: Dem, u: f64, v: f64) -> f64 {
+    let n = d.side.to_f64()
+    let x = std.f64.clamp(u * n - 0.5, -1.0, n - 0.001)
+    let y = std.f64.clamp(v * n - 0.5, -1.0, n - 0.001)
+    let x0 = std.f64.floor(x)
+    let y0 = std.f64.floor(y)
+    let fx = x - x0
+    let fy = y - y0
+    let i = x0.to_i64()
+    let k = y0.to_i64()
+    let top = d.at(i, k) * (1.0 - fx) + d.at(i + 1, k) * fx
+    let low = d.at(i, k + 1) * (1.0 - fx) + d.at(i + 1, k + 1) * fx
+    top * (1.0 - fy) + low * fy
+}
+
+/// How much steeper the ground is drawn at `zoom`, where it would hardly show otherwise, as a
+/// power of two.
+priv fn steeper(zoom: f64) -> f64 {
+    if zoom >= 15.0 { return 0.0 }
+    (15.0 - zoom) * (if zoom < 2.0 { 0.4 } else if zoom < 4.5 { 0.35 } else { 0.3 })
+}
+
+/// The slopes and heights of `d` as tile `x`, `y` at `zoom`, for a renderer.
+pub fn Dem.relief(d: Dem, zoom: u64, y: i64) -> bloodmap.gfx.Relief {
+    let n = d.side * d.side
+    let r = bloodmap.gfx.Relief { side: d.side, east: Vec.filled(n, 0.0), south: Vec.filled(n, 0.0), height: Vec.filled(n, 0.0) }
+    d.refresh(mut r, zoom, y, (0, d.side), (0, d.side))
+    r
+}
+
+/// Works out columns `xs` of rows `ys` again, as after a change of the border.
+pub fn Dem.refresh(d: Dem, mut r: bloodmap.gfx.Relief, zoom: u64, y0: i64, xs: (u64, u64), ys: (u64, u64)) {
+    // Samples to a metre at the equator, times 8 for the weights below.
+    let k = d.side.to_f64() / std.f64.exp2(28.2562 - zoom.to_f64() - steeper(zoom.to_f64()))
+    let tiles = std.f64.exp2(zoom.to_f64())
+    for row in ys.0..ys.1 {
+        let (_, lat) = unmercator(Pt { x: 0.0, y: (y0.to_f64() + (row.to_f64() + 0.5) / d.side.to_f64()) / tiles })
+        let s = k / std.f64.max(std.f64.cos(lat * std.f64.PI / 180.0), 0.01)
+        let y = row.to_i64()
+        for col in xs.0..xs.1 {
+            let x = col.to_i64()
+            let a = d.at(x - 1, y - 1)
+            let c = d.at(x + 1, y - 1)
+            let g = d.at(x - 1, y + 1)
+            let i = d.at(x + 1, y + 1)
+            let at = row * d.side + col
+            r.east[at] = ((c + d.at(x + 1, y) * 2.0 + i - a - d.at(x - 1, y) * 2.0 - g) * s).to_f32()
+            r.south[at] = ((g + d.at(x, y + 1) * 2.0 + i - a - d.at(x, y - 1) * 2.0 - c) * s).to_f32()
+            r.height[at] = d.at(x, y).to_f32()
+        }
+    }
+}
+
+/// Copies the border of `d` that lies in the neighbour `dx`, `dy` tiles over.
+pub fn Dem.border(mut d: Dem, other: Dem, dx: i64, dy: i64) {
+    if other.side != d.side { return }
+    let s = d.side.to_i64()
+    let (x0, x1) = if dx < 0 { (-1i64, 0i64) } else if dx > 0 { (s, s + 1) } else { (0i64, s) }
+    let (y0, y1) = if dy < 0 { (-1i64, 0i64) } else if dy > 0 { (s, s + 1) } else { (0i64, s) }
+    for y in y0..y1 { for x in x0..x1 { d.m[(y + 1).to_u64() * (d.side + 2) + (x + 1).to_u64()] = other.at(x - dx * s, y - dy * s).to_f32() } }
+}
+
+test "heights come out of colours and meet at the border" {
+    let how = bloodmap.style.Heights { red: 256.0, green: 1.0, blue: 0.0, base: 100.0 }
+    let .Some(a) = Dem.from_rgba(2, 2, [0, 100, 0, 255, 0, 110, 0, 255, 0, 120, 0, 255, 1, 0, 0, 255], how) else { fail std.Malformed { at: 0 } }
+    let .Some(b) = Dem.from_rgba(2, 2, [0, 200, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255], how) else { fail std.Malformed { at: 0 } }
+    assert a.at(0, 0) == 0.0 && a.at(1, 0) == 10.0 && a.at(1, 1) == 156.0 && a.at(2, 1) == 156.0
+    assert a.sample(0.5, 0.25) == 5.0
+    a.border(b, 1, 0)
+    assert a.at(2, 1) == 100.0 && a.at(-1, 0) == 0.0
+}

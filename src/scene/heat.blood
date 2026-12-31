@@ -1,0 +1,368 @@
+/// Heatmap layers: how crowded the features are, as colours.
+///
+/// Every feature adds a smooth bump to a coarse grid over the picture, and the renderer looks up
+/// a colour for the sum. Many points in one cell are added up first, so a million cost little
+/// more than what fits on the screen.
+namespace bloodmap.scene
+
+/// Device pixels per cell, each way.
+const STEP: f64 = 4.0
+
+/// The height of a point's bump, 1 / sqrt(2 pi) as in MapLibre.
+const PEAK: f64 = 0.398_942_280_401_432_7
+
+/// A bump this low no longer shows.
+const NOTHING: f64 = 0.000_245_098
+
+/// One bump: its middle in cells, the map from cells to the bump's own plane where the radius is 1,
+/// how far it reaches in cells, and its height.
+@derive(Copy)
+priv struct Bump { x: f64, y: f64, a: f64, b: f64, c: f64, d: f64, wide: f64, tall: f64, weight: f64 }
+
+/// How many radii out a bump of `weight` still shows.
+priv fn reach_for(weight: f64) -> f64 { if weight <= NOTHING { 0.0 } else { std.f64.sqrt(-2.0 * std.f64.ln(NOTHING / weight)) / 3.0 } }
+
+/// A round bump of radius `r` (tile units) around `q`, as the camera sees it.
+priv fn bump_at(mat: bloodmap.gfx.Mat3, q: bloodmap.tile.Pt, r: f64, weight: f64) -> Option<Bump> {
+    let w = mat.w(q.x, q.y)
+    if w < 0.1 || r <= 0.0 { return .None }
+    let (x, y) = mat.apply(q.x, q.y)
+    // How the picture changes along the two directions of the ground, for one radius.
+    let k = r / w / STEP
+    let xu = (mat.a - x * mat.g) * k
+    let xv = (mat.b - x * mat.h) * k
+    let yu = (mat.d - y * mat.g) * k
+    let yv = (mat.e - y * mat.h) * k
+    let det = xu * yv - xv * yu
+    if std.f64.abs(det) < 1.0e-9 { return .None }
+    let s = reach_for(weight)
+    .Some(Bump {
+        x: x / STEP, y: y / STEP
+        a: yv / det, b: -xv / det, c: -yu / det, d: xu / det
+        wide: std.f64.hypot(xu, xv) * s, tall: std.f64.hypot(yu, yv) * s
+        weight
+    })
+}
+
+/// Adds `b` to rows `top..` of the grid `w` cells wide that `cells` holds.
+priv fn splat(mut cells: [f32], w: u64, top: u64, b: Bump) {
+    let rows = cells.len() / w
+    let y0 = std.f64.max(std.f64.ceil(b.y - b.tall - 0.5) - top.to_f64(), 0.0)
+    let y1 = std.f64.min(std.f64.floor(b.y + b.tall - 0.5) - top.to_f64(), rows.to_f64() - 1.0)
+    let x0 = std.f64.max(std.f64.ceil(b.x - b.wide - 0.5), 0.0)
+    let x1 = std.f64.min(std.f64.floor(b.x + b.wide - 0.5), w.to_f64() - 1.0)
+    if y1 < y0 || x1 < x0 { return }
+    for row in y0.to_u64()..y1.to_u64() + 1 {
+        let dy = (row + top).to_f64() + 0.5 - b.y
+        // Along a row the exponent is a parabola, so each step only multiplies.
+        let dx = x0 + 0.5 - b.x
+        let u = b.a * dx + b.b * dy
+        let v = b.c * dx + b.d * dy
+        let value = b.weight * std.f64.exp(-4.5 * (u * u + v * v))
+        let bend = b.a * b.a + b.c * b.c
+        let grow = std.f64.exp(-4.5 * (2.0 * (u * b.a + v * b.c) + bend))
+        let more = std.f64.exp(-9.0 * bend)
+        for col in x0.to_u64()..x1.to_u64() + 1 {
+            cells[row * w + col] += value.to_f32()
+            value *= grow
+            grow *= more
+        }
+    }
+}
+
+/// The share of a normal curve below `x` standard deviations, to about one in a thousand.
+priv fn below(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.33267 * std.f64.abs(x))
+    let tail = PEAK * std.f64.exp(-x * x / 2.0) * t * (0.4361836 + t * (-0.1201676 + t * 0.937298))
+    if x > 0.0 { 1.0 - tail } else { tail }
+}
+
+/// A piece of line that adds `weight` all along, `r` tile units to either side.
+@derive(Copy)
+priv struct Stick { a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, r: f64, weight: f64, inv: bloodmap.gfx.Mat3, x0: f64, y0: f64, x1: f64, y1: f64 }
+
+priv fn stick_of(mat: bloodmap.gfx.Mat3, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, r: f64, weight: f64) -> Option<Stick> {
+    let far = r * std.f64.max(reach_for(weight), 1.0)
+    let box = bloodmap.tile.Box2.empty()
+    for q in [a, b] {
+        for (u, v) in [(-far, -far), (far, -far), (far, far), (-far, far)] {
+            if mat.w(q.x + u, q.y + v) < 0.1 { return .None }
+            let (x, y) = mat.apply(q.x + u, q.y + v)
+            box = box.with(bloodmap.tile.Pt { x: x / STEP, y: y / STEP })
+        }
+    }
+    .Some(Stick { a, b, r, weight, inv: mat.inverse(), x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 })
+}
+
+priv fn draw_stick(mut cells: [f32], w: u64, top: u64, s: Stick) {
+    let rows = cells.len() / w
+    let len = std.f64.hypot(s.b.x - s.a.x, s.b.y - s.a.y)
+    if len <= 0.0 { return }
+    let ux = (s.b.x - s.a.x) / len
+    let uy = (s.b.y - s.a.y) / len
+    let y0 = std.f64.clamp(s.y0 - top.to_f64(), 0.0, rows.to_f64()).to_u64()
+    let y1 = std.f64.clamp(std.f64.ceil(s.y1) - top.to_f64(), 0.0, rows.to_f64()).to_u64()
+    let x0 = std.f64.clamp(s.x0, 0.0, w.to_f64()).to_u64()
+    let x1 = std.f64.clamp(std.f64.ceil(s.x1), 0.0, w.to_f64()).to_u64()
+    for row in y0..std.num.max(y0, y1) {
+        for col in x0..std.num.max(x0, x1) {
+            let (u, v) = s.inv.apply((col.to_f64() + 0.5) * STEP, ((row + top).to_f64() + 0.5) * STEP)
+            let along = (u - s.a.x) * ux + (v - s.a.y) * uy
+            let off = (u - s.a.x) * uy - (v - s.a.y) * ux
+            let k = 3.0 / s.r
+            let side = off * k
+            if side * side > 20.0 { continue }
+            cells[row * w + col] += (s.weight * std.f64.exp(-side * side / 2.0) * (below((len - along) * k) - below(-along * k))).to_f32()
+        }
+    }
+}
+
+/// A polygon that adds `weight` over its whole area, its edge `sigma` cells soft.
+priv struct Patch { rings: Vec<Vec<bloodmap.tile.Pt>>, sigma: f64, weight: f64 }
+
+/// Adds the crossings of `rings` with the line `y`, left to right, as `(x, direction)`.
+priv fn crossings(rings: Vec<Vec<bloodmap.tile.Pt>>, y: f64) -> Vec<(f64, i64)> {
+    let out: Vec<(f64, i64)> = []
+    for ring in rings {
+        for i in 0..ring.len() {
+            let a = ring[i]
+            let b = ring[if i + 1 < ring.len() { i + 1 } else { 0 }]
+            if (a.y <= y) == (b.y <= y) { continue }
+            out.push((a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y), if a.y < b.y { 1 } else { -1 }))
+        }
+    }
+    out.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+    out
+}
+
+/// Smooths `cells` with a bell of `sigma` cells: along the rows, then along the columns.
+priv fn smooth_out(mut cells: Vec<f32>, w: u64, h: u64, sigma: f64) {
+    let n = std.f64.ceil(sigma * 3.0).to_u64()
+    if n == 0 { return }
+    let bell = [std.f64.exp(-(i * i).to_f64() / (2.0 * sigma * sigma)) for i in 0..n + 1]
+    let sum = bell[0]
+    for i in 1..n + 1 { sum += 2.0 * bell[i] }
+    let part = [(x / sum).to_f32() for x in bell]
+    for pass in 0..2u64 {
+        let (lines, len, stride, next) = if pass == 0 { (h, w, 1u64, w) } else { (w, h, w, 1u64) }
+        let line: Vec<f32> = Vec.filled(len, 0.0)
+        for k in 0..lines {
+            let base = k * next
+            for i in 0..len { line[i] = cells[base + i * stride] }
+            for i in 0..len {
+                let v = line[i] * part[0]
+                for d in 1..n + 1 {
+                    if i >= d { v += line[i - d] * part[d] }
+                    if i + d < len { v += line[i + d] * part[d] }
+                }
+                cells[base + i * stride] = v
+            }
+        }
+    }
+}
+
+priv fn draw_patch(mut cells: Vec<f32>, w: u64, h: u64, p: Patch) {
+    let box = bloodmap.tile.Box2.empty()
+    for ring in p.rings { for q in ring { box = box.with(q) } }
+    let by = p.sigma * 3.0 + 1.0
+    let x0 = std.f64.clamp(box.x0 - by, 0.0, w.to_f64()).to_u64()
+    let y0 = std.f64.clamp(box.y0 - by, 0.0, h.to_f64()).to_u64()
+    let x1 = std.f64.clamp(std.f64.ceil(box.x1 + by), 0.0, w.to_f64()).to_u64()
+    let y1 = std.f64.clamp(std.f64.ceil(box.y1 + by), 0.0, h.to_f64()).to_u64()
+    if x1 <= x0 || y1 <= y0 { return }
+    let wide = x1 - x0
+    let tall = y1 - y0
+    let own: Vec<f32> = Vec.filled(wide * tall, 0.0)
+    for row in 0..tall * 4 {
+        let hits = crossings(p.rings, y0.to_f64() + (row.to_f64() + 0.5) / 4.0)
+        let turn: i64 = 0
+        for i in 0..hits.len() {
+            if turn != 0 {
+                let from = std.f64.clamp(hits[i - 1].0 - x0.to_f64(), 0.0, wide.to_f64())
+                let to = std.f64.clamp(hits[i].0 - x0.to_f64(), 0.0, wide.to_f64())
+                let x = from.to_u64()
+                while x < wide && x.to_f64() < to {
+                    own[row / 4 * wide + x] += ((std.f64.min(to, x.to_f64() + 1.0) - std.f64.max(from, x.to_f64())) * 0.25).to_f32()
+                    x += 1
+                }
+            }
+            turn += hits[i].1
+        }
+    }
+    smooth_out(mut own, wide, tall, p.sigma)
+    let k = p.weight.to_f32()
+    for y in 0..tall { for x in 0..wide { cells[(y0 + y) * w + x0 + x] += own[y * wide + x] * k } }
+}
+
+/// What one share of the features adds.
+priv struct Share { bumps: Vec<Bump>, sticks: Vec<Stick>, patches: Vec<Patch> }
+
+/// Bumps worked out together by one thread.
+const BUMPS: u64 = 4096
+
+/// Grid rows filled by one thread at a time.
+const ROWS: u64 = 16
+
+/// Adds up bumps whose middles share a quarter of a cell. Only for bumps that all have one size.
+priv fn gathered(all: Vec<Bump>, w: u64, h: u64) -> Vec<Bump> {
+    let fine = 2.0
+    let cols = (w.to_f64() * fine).to_u64() + 1
+    let at: Vec<u32> = Vec.filled(cols * ((h.to_f64() * fine).to_u64() + 1), 0)
+    let out: Vec<Bump> = []
+    for b in all {
+        if b.x < 0.0 || b.y < 0.0 || b.x >= w.to_f64() || b.y >= h.to_f64() {
+            out.push(b)
+            continue
+        }
+        let i = (b.y * fine).to_u64() * cols + (b.x * fine).to_u64()
+        if at[i] == 0 {
+            out.push(b)
+            at[i] = out.len().to_u32()
+            continue
+        }
+        let k = at[i].to_u64() - 1
+        let sum = out[k].weight + b.weight
+        let s = std.f64.max(reach_for(sum) / std.f64.max(reach_for(out[k].weight), 0.01), 1.0)
+        let t = b.weight / std.f64.max(sum, 1.0e-12)
+        out[k].x += (b.x - out[k].x) * t
+        out[k].y += (b.y - out[k].y) * t
+        out[k].weight = sum
+        out[k].wide *= s
+        out[k].tall *= s
+    }
+    out
+}
+
+/// The colours of a heatmap whose style does not say.
+priv fn usual(x: f64) -> bloodmap.color.Rgba {
+    let stops: Vec<(f64, bloodmap.color.Rgba)> = [
+        (0.0, bloodmap.color.Rgba { r: 0.0, g: 0.0, b: 1.0, a: 0.0 }), (0.1, bloodmap.color.from_hex(0x4169e1)), (0.3, bloodmap.color.from_hex(0x00ffff))
+        (0.5, bloodmap.color.from_hex(0x00ff00)), (0.7, bloodmap.color.from_hex(0xffff00)), (1.0, bloodmap.color.from_hex(0xff0000))
+    ]
+    for i in 1..stops.len() { if x <= stops[i].0 { return stops[i - 1].1.mix(stops[i].1, (x - stops[i - 1].0) / (stops[i].0 - stops[i - 1].0)) } }
+    stops[stops.len() - 1].1
+}
+
+pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let opacity = props.num("heatmap-opacity", 1.0, 0, w.nowhere)
+    let strength = props.num("heatmap-intensity", 1.0, 0, w.nowhere)
+    if opacity <= 0.0 || strength <= 0.0 { return }
+    let radius = props.dial("heatmap-radius", 30.0)
+    let weight = props.dial("heatmap-weight", 1.0)
+    let mode = props.text("heatmap-geometry-mode", "point", 0, w.nowhere)
+    let cols = (shot.width / STEP).to_u64() + 1
+    let rows = (shot.height / STEP).to_u64() + 1
+    let zoom = shot.cam.zoom
+    let keep = keep_of(w, l, shot)
+    let bumps: Vec<Bump> = []
+    let sticks: Vec<Stick> = []
+    let patches: Vec<Patch> = []
+    let most = if radius.is_fixed() { radius.fixed } else { 100.0 }
+    for sheet in w.sheets(l, shot) {
+        let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
+        let src = tile.layers[sheet.layer]
+        let fit = sheet.fit
+        let found = nearby(tile, sheet.layer, l, fit.view.grow(most * 1.3 / fit.unit), zoom)
+        let ids = found.ids
+        let sifted = found.sifted
+        let starts: Vec<u64> = [i * BUMPS for i in 0..(ids.len() + BUMPS - 1) / BUMPS]
+        let shares = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
+            let out = Share { bumps: [], sticks: [], patches: [] }
+            for k in from..std.num.min(from + BUMPS, ids.len()) {
+                let f = ids[k].to_u64()
+                if !sifted && !passes(keep, zoom, f, src) { continue }
+                let value = weight.at(zoom, f, src) * strength
+                let r = std.f64.max(radius.at(zoom, f, src), 1.0) / fit.unit
+                if value <= 0.0 { continue }
+                let feature = src.features[f]
+                if feature.kind is .Polygon && mode == "polygon" {
+                    if patch_of(src, f, fit, r, value) is .Some(p) { out.patches.push(p.clone()) }
+                    continue
+                }
+                let as_line = !(feature.kind is .Point) && mode != "point"
+                for part in feature.parts.0..feature.parts.1 {
+                    let pts = src.part(part)
+                    for i in 0..pts.len() {
+                        if as_line {
+                            if i > 0 { if stick_of(fit.mat, pts[i - 1], pts[i], r, value) is .Some(s) { out.sticks.push(s) } }
+                            continue
+                        }
+                        let q = pts[i]
+                        if !(q.x >= fit.clip.x0 && q.x < fit.clip.x1 && q.y >= fit.clip.y0 && q.y < fit.clip.y1) { continue }
+                        // A ring ends where it began; that corner counts once.
+                        if feature.kind is .Polygon && i + 1 == pts.len() { continue }
+                        if bump_at(fit.mat, q, r, value * PEAK) is .Some(b) {
+                            if b.x + b.wide > 0.0 && b.x - b.wide < cols.to_f64() && b.y + b.tall > 0.0 && b.y - b.tall < rows.to_f64() { out.bumps.push(b) }
+                        }
+                    }
+                }
+            }
+            out
+        })
+        for s in shares {
+            bumps.append_copy(s.bumps)
+            sticks.append_copy(s.sticks)
+            patches.append_cloned(s.patches)
+        }
+    }
+    if radius.is_fixed() && bumps.len() > 2000 { bumps = gathered(bumps, cols, rows) }
+    let cells: Vec<f32> = Vec.filled(cols * rows, 0.0)
+    for p in patches { draw_patch(mut cells, cols, rows, p) }
+    std.tasks.par_for_chunks_mut(mut cells.view_of_mut(), cols * ROWS, { i, mut part =>
+        let top = i * ROWS
+        let end = (top + ROWS).to_f64()
+        for b in bumps { if b.y + b.tall >= top.to_f64() && b.y - b.tall <= end { splat(mut part, cols, top, b) } }
+        for s in sticks { if s.y1 >= top.to_f64() && s.y0 <= end { draw_stick(mut part, cols, top, s) } }
+    })
+    let lut = list.inks.len()
+    let inputs = [i.to_f64() / 255.0 for i in 0..256u64]
+    if props.has("heatmap-color") { list.inks.append_copy(ramp_at(props, "heatmap-color", inputs.view_of(), w.nowhere)) } else { for x in inputs { list.inks.push(bloodmap.gfx.premixed(usual(x))) } }
+    list.fields.push(bloodmap.gfx.Field { w: cols, h: rows, step: STEP, cells })
+    list.cmds.push(.Heat { field: list.fields.len() - 1, lut, opacity })
+}
+
+/// A polygon in grid cells, or `.None` when part of it is behind the camera.
+priv fn patch_of(src: bloodmap.tile.Layer, f: u64, fit: Fit, r: f64, weight: f64) -> Option<Patch> {
+    let rings: Vec<Vec<bloodmap.tile.Pt>> = []
+    let feature = src.features[f]
+    for part in feature.parts.0..feature.parts.1 {
+        let ring: Vec<bloodmap.tile.Pt> = []
+        for q0 in src.part(part) {
+            // Tiles overlap a little; the rest of the shape comes with the neighbour.
+            let q = bloodmap.tile.Pt { x: std.f64.clamp(q0.x, fit.clip.x0, fit.clip.x1), y: std.f64.clamp(q0.y, fit.clip.y0, fit.clip.y1) }
+            if fit.mat.w(q.x, q.y) < 0.1 { return .None }
+            let (x, y) = fit.mat.apply(q.x, q.y)
+            ring.push(bloodmap.tile.Pt { x: x / STEP, y: y / STEP })
+        }
+        rings.push(move ring)
+    }
+    let b = feature.bounds
+    let middle = fit.mat.w((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    let sigma = r * fit.device() / std.f64.max(middle, 0.1) / 3.0 / STEP
+    .Some(Patch { rings, sigma, weight })
+}
+
+test "a bump is highest in the middle and adds up" {
+    let flat = bloodmap.gfx.IDENTITY
+    let .Some(b) = bump_at(flat, bloodmap.tile.Pt { x: 82.0, y: 82.0 }, 40.0, PEAK) else { fail std.Malformed { at: 0 } }
+    let cells: Vec<f32> = Vec.filled(41 * 41, 0.0)
+    splat(mut cells.view_of_mut(), 41, 0, b)
+    let mid = cells[20 * 41 + 20].to_f64()
+    assert std.f64.abs(mid - PEAK) < 0.001
+    // One radius (ten cells) out it has fallen to exp(-4.5).
+    assert std.f64.abs(cells[20 * 41 + 30].to_f64() - PEAK * std.f64.exp(-4.5)) < 0.001
+    let two = gathered([b, b], 41, 41)
+    assert two.len() == 1 && std.f64.abs(two[0].weight - 2.0 * PEAK) < 1.0e-9
+}
+
+test "a long line adds its whole weight, a patch does inside" {
+    let flat = bloodmap.gfx.IDENTITY
+    let .Some(s) = stick_of(flat, bloodmap.tile.Pt { x: 0.0, y: 82.0 }, bloodmap.tile.Pt { x: 164.0, y: 82.0 }, 20.0, 0.5) else { fail std.Malformed { at: 0 } }
+    let cells: Vec<f32> = Vec.filled(41 * 41, 0.0)
+    draw_stick(mut cells.view_of_mut(), 41, 0, s)
+    assert std.f64.abs(cells[20 * 41 + 20].to_f64() - 0.5) < 0.005
+    let square: Vec<bloodmap.tile.Pt> = [bloodmap.tile.Pt { x: 5.0, y: 5.0 }, bloodmap.tile.Pt { x: 35.0, y: 5.0 }, bloodmap.tile.Pt { x: 35.0, y: 35.0 }, bloodmap.tile.Pt { x: 5.0, y: 35.0 }]
+    let over: Vec<f32> = Vec.filled(41 * 41, 0.0)
+    draw_patch(mut over, 41, 41, Patch { rings: [square], sigma: 2.0, weight: 0.5 })
+    assert std.f64.abs(over[20 * 41 + 20].to_f64() - 0.5) < 0.005 && std.f64.abs(over[20 * 41 + 5].to_f64() - 0.25) < 0.06 && over[0] < 0.01
+}

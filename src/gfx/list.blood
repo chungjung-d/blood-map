@@ -1,0 +1,403 @@
+/// The display list: the only thing that passes from map logic to a renderer.
+///
+/// Map logic decides what to draw and appends commands in paint order. A renderer turns the
+/// list into pixels and knows nothing about tiles, styles or cameras. All coordinates here are
+/// device pixels, y down.
+namespace bloodmap.gfx
+
+@derive(Copy)
+pub struct V2 { pub x: f32, pub y: f32 }
+
+/// A closed outline: `pts[from..to]`, spanning rows `y0..y1`.
+@derive(Copy)
+pub struct Contour { pub from: u32, pub to: u32, pub y0: f32, pub y1: f32 }
+
+/// Device-pixel rectangle a sampled command may touch.
+@derive(Copy)
+pub struct Bounds { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+/// How the outline of a distance field is drawn: `scale` device pixels to a texel, `grow` device
+/// pixels fatter, the last `blur` of them fading.
+@derive(Copy)
+pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64 }
+
+pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
+
+/// Texel rectangle inside a texture.
+@derive(Copy)
+pub struct Texels { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// How near a flat face is at each pixel: the reciprocal of its distance, `x px + y py + c`,
+/// held between `lo` and `hi`.
+@derive(Copy)
+pub struct Plane { pub x: f32, pub y: f32, pub c: f32, pub lo: f32, pub hi: f32 }
+
+/// One face of a solid: contours `from..to`, spanning rows `y0..y1`. `ink` is a colour from
+/// `packed`; with alpha, what lies behind the solid shines through. `skin` is one more than an
+/// index into `skins`, or 0.
+@derive(Copy)
+pub struct Face { pub from: u32, pub to: u32, pub y0: f32, pub y1: f32, pub ink: u32, pub near: Plane, pub skin: u32 = 0 }
+
+/// A repeating picture on faces. `inv` maps device pixels to texels, and `light` multiplies the
+/// colours. With an `ink` (a colour from `packed`) the picture is a distance field.
+@derive(Copy)
+pub struct Skin { pub texture: u64, pub src: Texels, pub inv: Mat3, pub light: (f32, f32, f32), pub ink: u32 }
+
+/// A corner of the ground: its device position, how near it is (the reciprocal of its distance),
+/// and its place in the picture laid over the ground, `(u / q, v / q)`.
+@derive(Copy)
+pub struct Knot { pub x: f32, pub y: f32, pub z: f32, pub u: f32, pub v: f32, pub q: f32 }
+
+/// A row of `cells` quadrilaterals between two rows of knots, starting at `upper` and `lower`,
+/// that spans rows `y0..y1` of the picture. A `loose` one shows from both sides.
+@derive(Copy)
+pub struct Fold { pub upper: u32, pub lower: u32, pub cells: u32, pub y0: f32, pub y1: f32, pub loose: bool }
+
+/// The air around a ball of radius 1. The ray through device pixel `(x, y)` leaves `eye` along
+/// `from + right x + down y`, everything relative to the middle of the ball.
+@derive(Copy)
+pub struct Glow {
+    pub eye: (f64, f64, f64)
+    pub from: (f64, f64, f64)
+    pub right: (f64, f64, f64)
+    pub down: (f64, f64, f64)
+    pub color: bloodmap.color.Rgba
+    /// What is behind it all.
+    pub space: bloodmap.color.Rgba
+}
+
+@derive(Copy)
+pub enum Cmd {
+    Clear { color: bloodmap.color.Rgba }
+    /// Fills the union of contours `from..to`. Outlines wound the other way cut holes. A `crisp`
+    /// shape covers pixels wholly or not at all.
+    Fill { from: u64, to: u64, color: bloodmap.color.Rgba, crisp: bool = false }
+    /// Paints `faces[from..to]`. Only inside a `Begin` with `solid`, where nearer faces hide
+    /// farther ones whatever the order, and faces that share an edge join without a seam.
+    Faces { from: u64, to: u64 }
+    /// Like `Fill`, painted with a repeating image. `inv` maps device pixels to texels. With an
+    /// `ink` (a colour from `packed`) the image is a distance field to be filled with that colour.
+    Pattern { from: u64, to: u64, texture: u64, src: Texels, inv: Mat3, opacity: f64, ink: u32 }
+    /// Like `Fill` for the outline of a line whose middle is `path[steps..end]`, painted along it.
+    /// `inv` maps device pixels to the plane of the path. The outer `blur` of the `half` width fades.
+    Along { from: u64, to: u64, steps: u64, end: u64, inv: Mat3, half: f64, blur: f64, strip: Strip, opacity: f64 }
+    /// Draws part of a texture. `inv` maps device pixels to texels relative to `src`.
+    /// `tiled` pictures end hard at their border, so neighbours meet without a seam. `tone` is one
+    /// more than an index into `tones`, or 0. `sharp` shows texels as squares. With an `ink` (a
+    /// colour from `packed`) the picture is a distance field, as in `Glyph`.
+    Image { texture: u64, src: Texels, inv: Mat3, bounds: Bounds, opacity: f64, tiled: bool, tone: u32 = 0, sharp: bool = false, ink: u32 = 0, edge: Edge = SHARP }
+    /// Paints the shape of the ground with the colours from `inks[lut]` on. `inv` maps device pixels
+    /// to samples.
+    Relief { relief: u64, inv: Mat3, bounds: Bounds, by: ReliefBy, lut: u64, opacity: f64, sharp: bool }
+    /// Paints a field with 256 colours from `inks[lut]` on, for values from 0 to 1.
+    Heat { field: u64, lut: u64, opacity: f64 }
+    /// Paints `dots[from..to]` in order.
+    Dots { from: u64, to: u64 }
+    /// Paints `stamps[from..to]` in order, all out of one texture.
+    Stamps { from: u64, to: u64, texture: u64 }
+    /// Draws a signed-distance glyph, `grow` device pixels fatter than its outline.
+    Glyph { glyph: u64, inv: Mat3, bounds: Bounds, color: bloodmap.color.Rgba, scale: f64, grow: f64, blur: f64 }
+    /// Blends each row of the picture with its own colour: `tints[from + y]` for row `y`. In a
+    /// picture turned by an angle rows run across it: the one of pixel `(x, y)` is
+    /// `turn.0 x + turn.1 y + turn.2`. A `bare` one leaves the ground of `Land` alone.
+    Rows { from: u64, count: u64, turn: (f64, f64, f64) = UPRIGHT, bare: bool = false }
+    /// Sets the shape of the ground to `folds[from..to]`: what `Cloth` covers, and what hides the
+    /// solids behind it.
+    Land { from: u64, to: u64 }
+    /// Lays the picture that `scenes[scene]` makes over the ground.
+    Cloth { scene: u64 }
+    /// Blends the ground with `tints[from..from + 256]`, from the middle of the view to infinity.
+    Haze { from: u64 }
+    /// Paints the air around `glows[glow]`, a ball that `Land` has the shape of.
+    Air { glow: u64 }
+    /// Everything up to the matching `End` is blended as one picture. A `solid` group keeps depth.
+    Begin { opacity: f64, solid: bool, blend: Blend = .Normal }
+    End
+}
+
+/// Rows that run from side to side.
+pub const UPRIGHT: (f64, f64, f64) = (0.0, 1.0, 0.0)
+
+pub struct List {
+    pub width: u64
+    pub height: u64
+    pub pts: Vec<V2>
+    pub contours: Vec<Contour>
+    pub cmds: Vec<Cmd>
+    pub tints: Vec<bloodmap.color.Rgba>
+    pub dots: Vec<Dot>
+    pub stamps: Vec<Stamp>
+    pub faces: Vec<Face>
+    pub path: Vec<Step>
+    pub tones: Vec<Tone>
+    /// Tables of premultiplied colours.
+    pub inks: Vec<u32>
+    pub fields: Vec<Field>
+    pub skins: Vec<Skin>
+    pub knots: Vec<Knot>
+    pub folds: Vec<Fold>
+    pub glows: Vec<Glow>
+    /// Pictures that this one uses.
+    pub scenes: Vec<List>
+    priv open: u64
+}
+
+pub fn List.new(width: u64, height: u64) -> List {
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
+}
+
+pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
+
+/// Closes the outline made of the points added since the last one, dropping degenerate ones.
+pub fn List.close(mut l: List) {
+    let from = l.open
+    let to = l.pts.len()
+    if to < from + 3 {
+        l.pts.truncate(from)
+        return
+    }
+    let y0 = l.pts[from].y
+    let y1 = y0
+    let x0 = l.pts[from].x
+    let x1 = x0
+    for i in from + 1..to {
+        let p = l.pts[i]
+        if p.y < y0 { y0 = p.y }
+        if p.y > y1 { y1 = p.y }
+        if p.x < x0 { x0 = p.x }
+        if p.x > x1 { x1 = p.x }
+    }
+    if y1 <= 0.0 || y0 >= l.height.to_f32() || x1 <= 0.0 || x0 >= l.width.to_f32() {
+        l.pts.truncate(from)
+        return
+    }
+    l.contours.push(Contour { from: from.to_u32(), to: to.to_u32(), y0, y1 })
+    l.open = to
+}
+
+/// Where the next contour will go: the `from` of a fill about to be built.
+pub fn List.mark(l: List) -> u64 { l.contours.len() }
+
+/// Paints every contour added since `from`.
+pub fn List.fill(mut l: List, from: u64, color: bloodmap.color.Rgba) {
+    let to = l.contours.len()
+    if to > from && color.a > 0.0 { l.cmds.push(.Fill { from, to, color }) }
+}
+
+/// Adds a face made of every contour since `from`.
+pub fn List.face(mut l: List, from: u64, color: bloodmap.color.Rgba, near: Plane) { l.skinned(from, color, near, 0) }
+
+/// The same, painted with skin `skin`.
+pub fn List.skinned(mut l: List, from: u64, color: bloodmap.color.Rgba, near: Plane, skin: u32) {
+    let to = l.contours.len()
+    if to == from { return }
+    let y0 = l.contours[from].y0
+    let y1 = l.contours[from].y1
+    for c in l.contours[from..to] {
+        if c.y0 < y0 { y0 = c.y0 }
+        if c.y1 > y1 { y1 = c.y1 }
+    }
+    let at = l.faces.len()
+    l.faces.push(Face { from: from.to_u32(), to: to.to_u32(), y0, y1, ink: packed(color), near, skin })
+    let n = l.cmds.len()
+    if n > 0 {
+        if l.cmds[n - 1] is .Faces { from: first, to: last } {
+            if last == at {
+                l.cmds[n - 1] = .Faces { from: first, to: at + 1 }
+                return
+            }
+        }
+    }
+    l.cmds.push(.Faces { from: at, to: at + 1 })
+}
+
+/// Makes room for everything in `others`, so that appending them copies nothing twice.
+pub fn List.reserve(mut l: List, others: Vec<List>) {
+    let pts: u64 = 0
+    let contours: u64 = 0
+    let cmds: u64 = 0
+    let faces: u64 = 0
+    for o in others {
+        pts += o.pts.len()
+        contours += o.contours.len()
+        cmds += o.cmds.len()
+        faces += o.faces.len()
+    }
+    l.pts.reserve(pts)
+    l.contours.reserve(contours)
+    l.cmds.reserve(cmds)
+    l.faces.reserve(faces)
+}
+
+/// Adds a picture for `Cloth` to use, and says which it is.
+pub fn List.scene(mut l: List, move s: List) -> u64 {
+    l.scenes.push(move s)
+    l.scenes.len() - 1
+}
+
+/// Blends the whole picture row by row, one colour for each; see `Cmd.Rows`.
+pub fn List.rows(mut l: List, tints: Vec<bloodmap.color.Rgba>, turn: (f64, f64, f64), bare: bool) {
+    if tints.is_empty() { return }
+    l.cmds.push(.Rows { from: l.tints.len(), count: tints.len(), turn, bare })
+    l.tints.append_copy(tints)
+}
+
+/// Like `append`, but shapes of one colour that meet where the lists do become one fill, so that
+/// two halves of a shape join without a seam. Faces become one command too.
+pub fn List.join(mut l: List, other: List) {
+    let n = l.cmds.len()
+    let base = l.contours.len()
+    l.append(other)
+    if n == 0 || n >= l.cmds.len() { return }
+    if l.cmds[n - 1] is .Fill { from, to, color, crisp } {
+        if l.cmds[n] is .Fill { from: next, to: end, color: same, .. } {
+            if to == base && next == base && color == same {
+                l.cmds[n - 1] = .Fill { from, to: end, color, crisp }
+                let _ = try l.cmds.remove(n)
+            }
+        }
+        return
+    }
+    if l.cmds[n - 1] is .Faces { from, to } {
+        if l.cmds[n] is .Faces { from: next, to: end } {
+            if to == next {
+                l.cmds[n - 1] = .Faces { from, to: end }
+                let _ = try l.cmds.remove(n)
+            }
+        }
+    }
+}
+
+/// Adds everything in `other` after what `l` already paints.
+pub fn List.append(mut l: List, other: List) {
+    let pts = l.pts.len()
+    let base = l.contours.len()
+    let tints = l.tints.len()
+    l.pts.append_copy(other.pts)
+    let dots = l.dots.len()
+    let stamps = l.stamps.len()
+    let faces = l.faces.len()
+    l.tints.append_copy(other.tints)
+    l.dots.append_copy(other.dots)
+    l.stamps.append_copy(other.stamps)
+    let by = pts.to_u32()
+    for c in other.contours { l.contours.push(Contour { from: c.from + by, to: c.to + by, y0: c.y0, y1: c.y1 }) }
+    let on = base.to_u32()
+    let skins = l.skins.len().to_u32()
+    l.skins.append_copy(other.skins)
+    for f in other.faces { l.faces.push(Face { from: f.from + on, to: f.to + on, skin: if f.skin > 0 { f.skin + skins } else { 0 }, ..f }) }
+    let steps = l.path.len()
+    let tones = l.tones.len()
+    let inks = l.inks.len()
+    let fields = l.fields.len()
+    l.path.append_copy(other.path)
+    l.tones.append_copy(other.tones)
+    l.inks.append_copy(other.inks)
+    for f in other.fields { l.fields.push(f.clone()) }
+    l.open = l.pts.len()
+    for c in other.cmds {
+        l.cmds.push(match c {
+            .Fill { from, to, color, crisp } => .Fill { from: from + base, to: to + base, color, crisp }
+            .Faces { from, to } => .Faces { from: from + faces, to: to + faces }
+            .Pattern { from, to, texture, src, inv, opacity, ink } => .Pattern { from: from + base, to: to + base, texture, src, inv, opacity, ink }
+            .Along { from, to, steps: s, end, inv, half, blur, strip, opacity } => .Along {
+                from: from + base,
+                to: to + base,
+                steps: s + steps,
+                end: end + steps,
+                inv,
+                half,
+                blur,
+                strip: if strip is .Ramp { lut, length } { .Ramp { lut: lut + inks, length } } else { strip },
+                opacity,
+            }
+            .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => .Image { texture, src, inv, bounds, opacity, tiled, tone: if tone > 0 { tone + tones.to_u32() } else { 0 }, sharp, ink, edge }
+            .Relief { relief, inv, bounds, by, lut, opacity, sharp } => .Relief { relief, inv, bounds, by, lut: lut + inks, opacity, sharp }
+            .Heat { field, lut, opacity } => .Heat { field: field + fields, lut: lut + inks, opacity }
+            .Rows { from, count, turn, bare } => .Rows { from: from + tints, count, turn, bare }
+            .Dots { from, to } => .Dots { from: from + dots, to: to + dots }
+            .Stamps { from, to, texture } => .Stamps { from: from + stamps, to: to + stamps, texture }
+            _ => c
+        })
+    }
+}
+
+/// A picture to draw from. Pixels are premultiplied RGBA with red in the low byte.
+pub struct Texture { pub w: u64, pub h: u64, pub px: Vec<u32> }
+
+/// Takes a picture with straight alpha, 4 bytes per pixel.
+pub fn Texture.from_rgba(w: u64, h: u64, rgba: [u8]) -> Texture {
+    let px: Vec<u32> = Vec.with_capacity(w * h)
+    for i in 0..std.num.min(w * h, rgba.len() / 4) {
+        let a = rgba[i * 4 + 3].to_u32()
+        let r = rgba[i * 4].to_u32()
+        let g = rgba[i * 4 + 1].to_u32()
+        let b = rgba[i * 4 + 2].to_u32()
+        px.push(if a == 255 { r | (g << 8) | (b << 16) | (255 << 24) } else { by(r, a) | (by(g, a) << 8) | (by(b, a) << 16) | (a << 24) })
+    }
+    while px.len() < w * h { px.push(0) }
+    Texture { w, h, px }
+}
+
+/// `x` times `a` of 255.
+priv fn by(x: u32, a: u32) -> u32 { (x * a + 127) / 255 }
+
+/// A colour as RGBA bytes, straight alpha, red in the low byte.
+pub fn packed(c: bloodmap.color.Rgba) -> u32 { level(c.r) | (level(c.g) << 8) | (level(c.b) << 16) | (level(c.a) << 24) }
+
+priv fn level(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// A disc with a rim around it. `ink` and `edge` are colours from `packed`; `soft` is how many
+/// pixels the outer border takes to fade.
+@derive(Copy)
+pub struct Dot { pub x: f32, pub y: f32, pub r: f32, pub rim: f32, pub soft: f32, pub ink: u32, pub edge: u32 }
+
+/// One picture out of a sheet. `inv` maps device pixels to texels relative to `src`:
+/// `u = a x + b y + c`, `v = d x + e y + f`.
+@derive(Copy)
+pub struct Stamp {
+    pub inv: (f32, f32, f32, f32, f32, f32)
+    /// Device pixels it may touch.
+    pub x0: f32
+    pub y0: f32
+    pub x1: f32
+    pub y1: f32
+    pub src: Spot
+    pub opacity: f32
+}
+
+/// Texels of a sheet, and how far in from every side they become fully opaque.
+@derive(Copy)
+pub struct Spot { pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub inset: u32 }
+
+/// One signed-distance glyph: 8 texels per 255 steps, the outline at 191.25.
+pub struct Sdf { pub w: u64, pub h: u64, pub dist: Vec<u8> }
+
+/// What commands refer to by index.
+pub struct Assets { pub textures: Vec<Texture>, pub glyphs: Vec<Sdf>, pub reliefs: Vec<Relief> }
+
+pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [] } }
+
+/// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
+pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }
+
+/// The picture as bytes: red, green, blue, alpha.
+pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
+    let chunk: u64 = 65_536
+    let out: Vec<u8> = Vec.filled(f.px.len() * 4, 0)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part =>
+        for k in 0..part.len() / 4 {
+            let p = f.px[i * chunk + k]
+            part[k * 4] = (p & 255).to_u8()
+            part[k * 4 + 1] = ((p >> 8) & 255).to_u8()
+            part[k * 4 + 2] = ((p >> 16) & 255).to_u8()
+            part[k * 4 + 3] = (p >> 24).to_u8()
+        }
+    })
+    out
+}
+
+/// Turns display lists into pixels. Swap the layer to swap the renderer.
+pub shareable service Renderer {
+    fn draw(list: List, assets: Assets) -> Frame
+}

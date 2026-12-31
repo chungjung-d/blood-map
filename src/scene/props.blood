@@ -1,0 +1,150 @@
+/// Style properties resolved at the frame's zoom, ready to read per feature.
+namespace bloodmap.scene
+
+pub struct Props { pub map: Map<str, bloodmap.style.Expr>, pub zoom: f64 }
+
+pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props { Props { map: l.during(m, nowhere), zoom: m.zoom } }
+
+pub fn Props.of(all: Map<str, bloodmap.style.Expr>, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props {
+    let map: Map<str, bloodmap.style.Expr> = Map.with_capacity(all.len())
+    all.for_each { k, e => map.insert(k.clone(), e.during(m, nowhere)) }
+    Props { map, zoom: m.zoom }
+}
+
+/// Property `key` for feature `f`. `.None` when unset, null or of the wrong type.
+pub fn Props.value(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Option<bloodmap.Value> {
+    let .Some(e) = p.map.get_view(key) else { return .None }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom: p.zoom, feature: f }, src)
+    if v is .Some(.Null) { return .None }
+    v
+}
+
+pub fn Props.has(p: Props, key: str) -> bool { p.map.contains_str(key) }
+
+pub fn Props.num(p: Props, key: str, fallback: f64, f: u64, src: bloodmap.tile.Layer) -> f64 {
+    let .Some(v) = p.value(key, f, src) else { return fallback }
+    if v is .Num(n) { n } else { fallback }
+}
+
+pub fn Props.flag(p: Props, key: str, fallback: bool, f: u64, src: bloodmap.tile.Layer) -> bool {
+    let .Some(v) = p.value(key, f, src) else { return fallback }
+    if v is .Bool(b) { b } else { fallback }
+}
+
+pub fn Props.text(p: Props, key: str, fallback: str, f: u64, src: bloodmap.tile.Layer) -> str {
+    let .Some(v) = p.value(key, f, src) else { return fallback.clone() }
+    v.text()
+}
+
+pub fn Props.color(p: Props, key: str, fallback: bloodmap.color.Rgba, f: u64, src: bloodmap.tile.Layer) -> bloodmap.color.Rgba {
+    let .Some(v) = p.value(key, f, src) else { return fallback }
+    bloodmap.style.color_of(v) ?? fallback
+}
+
+/// A list of numbers; `[]` when unset.
+pub fn Props.nums(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<f64> {
+    let .Some(v) = p.value(key, f, src) else { return [] }
+    let .List(xs) = v else { return [] }
+    let out: Vec<f64> = []
+    for x in xs { if x is .Num(n) { out.push(n) } }
+    out
+}
+
+/// A pair such as an offset or a translation.
+pub fn Props.pair(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> (f64, f64) {
+    let xs = p.nums(key, f, src)
+    if xs.len() < 2 { (0.0, 0.0) } else { (xs[0], xs[1]) }
+}
+
+pub fn Props.texts(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<str> {
+    let .Some(v) = p.value(key, f, src) else { return [] }
+    let .List(xs) = v else { return [v.text()] }
+    [x.text() for x in xs]
+}
+
+/// Icon names, best first; `[]` when unset or empty.
+pub fn Props.names(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<str> {
+    let .Some(v) = p.value(key, f, src) else { return [] }
+    if v is .Image(all) { return [n.clone() for n in all if !n.is_empty()] }
+    let one = v.text()
+    if one.is_empty() { [] } else { [one] }
+}
+
+/// A number that is the same for every feature, or an expression that says otherwise. Settling
+/// the common case once saves a lookup per feature.
+pub struct Dial { pub fixed: f64, priv by: Option<bloodmap.style.Expr> }
+
+pub fn Props.dial(p: Props, key: str, fallback: f64) -> Dial {
+    let .Some(e) = p.map.get_view(key) else { return Dial { fixed: fallback, by: .None } }
+    match e {
+        .Lit(v) => Dial { fixed: if v is .Num(n) { n } else { fallback }, by: .None }
+        _ => Dial { fixed: fallback, by: .Some(e.to_owned()) }
+    }
+}
+
+/// Property `key`, if the layer sets it.
+pub fn Props.dial_if(p: Props, key: str) -> Option<Dial> { if p.has(key) { .Some(p.dial(key, 0.0)) } else { .None } }
+
+/// Whether the number is the same for every feature.
+pub fn Dial.is_fixed(d: Dial) -> bool { d.by.is_none() }
+
+pub fn Dial.at(d: Dial, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> f64 {
+    let .Some(e) = d.by else { return d.fixed }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
+    if v is .Some(.Num(n)) { n } else { d.fixed }
+}
+
+/// The number of feature `f`, unless the style leaves it open.
+pub fn Dial.maybe(d: Dial, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> Option<f64> {
+    let .Some(e) = d.by else { return .Some(d.fixed) }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
+    if v is .Some(.Num(n)) { .Some(n) } else { .None }
+}
+
+/// The same for colours.
+pub struct Tint { pub fixed: bloodmap.color.Rgba, priv by: Option<bloodmap.style.Expr> }
+
+pub fn Props.tint(p: Props, key: str, fallback: bloodmap.color.Rgba) -> Tint {
+    let .Some(e) = p.map.get_view(key) else { return Tint { fixed: fallback, by: .None } }
+    match e {
+        .Lit(v) => Tint { fixed: bloodmap.style.color_of(v) ?? fallback, by: .None }
+        _ => Tint { fixed: fallback, by: .Some(e.to_owned()) }
+    }
+}
+
+pub fn Tint.at(t: Tint, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> bloodmap.color.Rgba { t.along(zoom, f, src, 0.0) }
+
+/// The same for a colour that also depends on `input`, such as an elevation.
+pub fn Tint.along(t: Tint, zoom: f64, f: u64, src: bloodmap.tile.Layer, input: f64) -> bloodmap.color.Rgba {
+    let .Some(e) = t.by else { return t.fixed }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f, input }, src)
+    let .Some(got) = v else { return t.fixed }
+    bloodmap.style.color_of(got) ?? t.fixed
+}
+
+/// The same for names, such as the shape of a line's ends.
+pub struct Word { pub fixed: str, priv by: Option<bloodmap.style.Expr> }
+
+pub fn Props.word(p: Props, key: str, fallback: str) -> Word {
+    let .Some(e) = p.map.get_view(key) else { return Word { fixed: fallback.clone(), by: .None } }
+    match e {
+        .Lit(v) => Word { fixed: if v is .Null { fallback.clone() } else { v.text() }, by: .None }
+        _ => Word { fixed: fallback.clone(), by: .Some(e.to_owned()) }
+    }
+}
+
+pub fn Word.at(d: Word, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> str {
+    let .Some(e) = d.by else { return d.fixed.clone() }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
+    let .Some(got) = v else { return d.fixed.clone() }
+    if got is .Null { d.fixed.clone() } else { got.text() }
+}
+
+/// Features `ids` by ascending `key`, or as they are when the layer does not set it.
+pub fn in_order(move ids: Vec<u32>, p: Props, key: str, src: bloodmap.tile.Layer) -> Vec<u32> {
+    if !p.has(key) { return ids }
+    let by = p.dial(key, 0.0)
+    let keyed: Vec<(f64, u32)> = [(by.at(p.zoom, i.to_u64(), src), i) for i in ids]
+    keyed.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    [k.1 for k in keyed]
+}

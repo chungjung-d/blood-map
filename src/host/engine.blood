@@ -1,0 +1,436 @@
+/// The engine: owns a map's data and keeps it ready for whatever the camera needs.
+namespace bloodmap.host
+
+pub struct Engine {
+    pub world: bloodmap.scene.World
+    /// Where the style came from; addresses in it are relative to this.
+    priv base: str
+    /// The highest serial number a layer has had.
+    pub serials: u64
+    /// Addresses that failed, so a hole in the data is asked for once.
+    priv failed: Set<str>
+    /// The part of `failed` that was the network's fault.
+    priv flaky: Set<str>
+    /// Texture slots free for reuse.
+    priv free: Vec<u64>
+    priv ranges: Set<bloodmap.scene.GlyphRange>
+    /// Problems worth telling the user, each once.
+    pub notes: Vec<str>
+}
+
+/// Decoded tiles kept before far ones are forgotten.
+const MAX_TILES: u64 = 300
+
+priv fn absolute(base: str, url: str) -> str {
+    if url.is_empty() || url.contains("://") || !base.contains("://") { return url.clone() }
+    let joined: Option<std.url.Url> = try std.url.resolve(base, url)
+    if joined is .Some(u) { std.text.show(u).replace("%7B", "{").replace("%7D", "}") } else { url.clone() }
+}
+
+priv fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { LoadError } {
+    let got = Files.load([url.clone()], how)
+    match got[0] {
+        .Ok(b) => b.clone()
+        .Err(e) => fail e.clone()
+    }
+}
+
+/// Opens the style at `url` (an address or a file path) with its sources and sprites.
+pub fn Engine.open(url: str) -> Engine needs { Files } fails { LoadError } {
+    let bytes = load_one(url, .Current)?
+    let style = bloodmap.style.read(bytes) catch { e => fail LoadError { url: url.clone(), why: e.message() } }
+    let e = Engine.around(url, move style)
+    for i in 0..e.world.style.sources.len() { e.open_source(i)? }
+    for (prefix, address) in e.world.style.sprites.clone() {
+        let loaded: Option<()> = try e.load_sprite(prefix, absolute(url, address))
+        if loaded.is_none() { e.notes.push("a sprite could not be loaded, so icons are missing") }
+    }
+    e
+}
+
+/// An engine for `style` before anything is loaded. Addresses in it are relative to `base`.
+pub fn Engine.around(base: str, move style: bloodmap.style.Style) -> Engine {
+    let notes = std.mem.take(mut style.warnings)
+    Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), notes }
+}
+
+/// Loads what source number `i` needs before its first tile.
+pub fn Engine.open_source(mut e: Engine, i: u64) needs { Files } fails { LoadError } {
+    let s = e.world.style.sources[i].clone()
+    let at = absolute(e.base, s.url)
+    match s.kind {
+        .Video => e.notes.push("source `${s.name}` is a video, which cannot be decoded here")
+        .Image => {
+            if at.is_empty() { return }
+            let bytes = load_one(at, .Fixed)?
+            match move texture(bytes) {
+                .Some(t) => e.show_picture(s.name, move t)
+                .None => e.notes.push("the picture of source `${s.name}` is damaged")
+            }
+        }
+        .GeoJson => {
+            if at.is_empty() {
+                if s.data is .Some(j) { e.take_geojson(s, j) }
+                return
+            }
+            e.take_geojson(s, parsed(at, load_one(at, .Current)?)?)
+        }
+        _ => {
+            if !at.is_empty() {
+                let j = parsed(at, load_one(at, .Current)?)?
+                e.world.style.sources[i].read_tilejson(j)
+            }
+            let base = if at.is_empty() { e.base.clone() } else { at }
+            for k in 0..e.world.style.sources[i].tiles.len() { e.world.style.sources[i].tiles[k] = absolute(base, e.world.style.sources[i].tiles[k]) }
+        }
+    }
+}
+
+priv fn parsed(url: str, bytes: Vec<u8>) -> std.json.Value fails { LoadError } {
+    let j: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
+    let .Some(doc) = j else { fail LoadError { url: url.clone(), why: "not valid JSON" } }
+    doc
+}
+
+/// Makes `j` the content of the GeoJSON source `s`.
+pub fn Engine.take_geojson(mut e: Engine, s: bloodmap.style.Source, j: std.json.Value) {
+    let id = bloodmap.scene.TileId { z: 0, x: 0, y: 0 }
+    let t = bloodmap.tile.from_source(s, j)
+    e.world.settle(s.name, id, mut t)
+    bloodmap.scene.sort_out(mut t, s.name, e.world.sifts().view_of())
+    e.world.tiles.insert(bloodmap.scene.tile_key(s.name, id), t)
+}
+
+/// Makes `t` the picture of the image source `name`.
+pub fn Engine.show_picture(mut e: Engine, name: str, move t: bloodmap.gfx.Texture) {
+    if e.world.pictures.get_cloned(name) is .Some(at) {
+        e.world.assets.textures[at] = move t
+        return
+    }
+    let at = e.keep_texture(move t)
+    e.world.pictures.insert(name.clone(), at)
+}
+
+pub fn Engine.drop_texture(mut e: Engine, at: u64) {
+    e.world.assets.textures[at] = bloodmap.gfx.Texture { w: 0, h: 0, px: [] }
+    e.free.push(at)
+}
+
+/// Finds a place for a texture.
+priv fn Engine.keep_texture(mut e: Engine, move t: bloodmap.gfx.Texture) -> u64 {
+    let slot = e.free.try_pop()
+    let at = slot ?? e.world.assets.textures.len()
+    if at < e.world.assets.textures.len() { e.world.assets.textures[at] = move t } else { e.world.assets.textures.push(move t) }
+    at
+}
+
+pub fn texture(bytes: [u8]) -> Option<bloodmap.gfx.Texture> {
+    let got: Option<image.Image> = try image.decode(bytes, .default())
+    match move got {
+        .Some(i) => {
+            let w = i.w.to_u64()
+            let h = i.h.to_u64()
+            .Some(bloodmap.gfx.Texture.from_rgba(w, h, i.pixels))
+        }
+        .None => .None
+    }
+}
+
+priv fn Engine.load_sprite(mut e: Engine, prefix: str, base: str) needs { Files } fails { LoadError } {
+    // The sharper sheet suits every scale: icons are drawn by their own pixel ratio.
+    let urls: Vec<str> = ["$base@2x.json", "$base@2x.png", "$base.json", "$base.png"]
+    let got = Files.load(urls, .Fixed)
+    for i in 0..2 {
+        if got[i * 2] is .Ok(index) && got[i * 2 + 1] is .Ok(sheet) {
+            let j: Option<std.json.Value> = try std.json.Value.parse_bytes(index)
+            let .Some(names) = j else { continue }
+            match move texture(sheet) {
+                .Some(t) => {
+                    e.world.add_sprite(prefix, names, t)
+                    return
+                }
+                .None => ()
+            }
+        }
+    }
+    fail LoadError { url: base.clone(), why: "no usable sprite sheet" }
+}
+
+/// What a missing address holds.
+pub enum What { Tile, Picture, Heights, Glyphs(bloodmap.scene.GlyphRange) }
+
+/// Something a frame wants that has not been loaded.
+pub struct Need { pub key: str, pub url: str, pub what: What, pub source: str = "", pub id: bloodmap.scene.TileId = bloodmap.scene.TileId { z: 0, x: 0, y: 0 } }
+
+/// The answer to a `Need`, decoded off the engine's thread.
+pub enum Loaded {
+    Tile(bloodmap.tile.Tile)
+    Picture(bloodmap.gfx.Texture)
+    Heights { dem: bloodmap.tile.Dem, relief: bloodmap.gfx.Relief }
+    Glyphs(Vec<u8>)
+    /// The server has no such thing, or it is damaged.
+    Absent
+    /// The network failed; asking again later may work.
+    Unreachable(str)
+}
+
+/// What it takes to decode tiles without the engine at hand.
+pub struct Recipe { sifts: Vec<bloodmap.scene.Sift>, sources: Vec<bloodmap.style.Source> }
+
+pub fn Recipe.empty() -> Recipe { Recipe { sifts: [], sources: [] } }
+
+pub fn Engine.recipe(e: Engine) -> Recipe {
+    let sources: Vec<bloodmap.style.Source> = []
+    for s in e.world.style.sources { if s.kind is .Vector || s.kind is .Raster || s.kind is .Dem { sources.push(s.clone()) } }
+    Recipe { sifts: e.world.sifts(), sources }
+}
+
+/// Loads and decodes `needs`, one answer each, in order. `how` comes from the engine the answers
+/// are for.
+pub fn fetch(needs: [Need], how: Recipe) -> Vec<Loaded> needs { Files, std.tasks.Tasks } {
+    let got: Vec<Result<Vec<u8>, LoadError>> = []
+    let fleeting = [how.sources.any({ s => s.volatile && s.name == n.source }) for n in needs]
+    if fleeting.any({ x => x }) {
+        // Two loads, one that may keep copies and one that may not.
+        let kept = Files.load([needs[i].url.clone() for i in 0..needs.len() if !fleeting[i]], .Fixed)
+        let fresh = Files.load([needs[i].url.clone() for i in 0..needs.len() if fleeting[i]], .Never)
+        let a: u64 = 0
+        let b: u64 = 0
+        for f in fleeting {
+            if f {
+                got.push(fresh[b].clone())
+                b += 1
+            } else {
+                got.push(kept[a].clone())
+                a += 1
+            }
+        }
+    } else {
+        got = Files.load([n.url.clone() for n in needs], .Fixed)
+    }
+    let slots: Vec<u64> = [i for i in 0..needs.len()]
+    std.tasks.par_map_dynamic(slots.view_of(), 1, { i => decoded(needs[i], got[i], how) })
+}
+
+priv fn decoded(n: Need, got: Result<Vec<u8>, LoadError>, how: Recipe) -> Loaded {
+    let at = how.sources.find_index({ s => s.name == n.source })
+    match got {
+        .Err(e) => {
+            if !e.why.starts_with("HTTP ") { return .Unreachable("${e.url}: ${e.why}") }
+            let .Some(i) = at else { return .Absent }
+            // Where a tileset with everything in it has no tile, there is nothing to see.
+            if e.why != "HTTP 404" || how.sources[i].sparse { return .Absent }
+            match n.what {
+                .Tile => .Tile(bloodmap.tile.Tile.new([]))
+                .Picture => .Picture(bloodmap.gfx.Texture { w: 0, h: 0, px: [] })
+                _ => .Absent
+            }
+        }
+        .Ok(bytes) => match n.what {
+            .Tile => {
+                let .Some(i) = at else { return .Absent }
+                let t: Option<bloodmap.tile.Tile> = try bloodmap.tile.decode(bytes)
+                match move t {
+                    .Some(t) => {
+                        bloodmap.scene.locate(mut t, how.sources[i], n.id)
+                        bloodmap.scene.sort_out(mut t, n.source, how.sifts.view_of())
+                        .Tile(move t)
+                    }
+                    .None => .Absent
+                }
+            }
+            .Picture => {
+                if bytes.is_empty() { return .Picture(bloodmap.gfx.Texture { w: 0, h: 0, px: [] }) }
+                match move texture(bytes) {
+                    .Some(t) => .Picture(move t)
+                    .None => .Absent
+                }
+            }
+            .Heights => {
+                let .Some(i) = at else { return .Absent }
+                let got: Option<image.Image> = try image.decode(bytes, .default())
+                let .Some(p) = got else { return .Absent }
+                match move bloodmap.tile.Dem.from_rgba(p.w.to_u64(), p.h.to_u64(), p.pixels, how.sources[i].heights) {
+                    .Some(d) => {
+                        let relief = d.relief(n.id.z, n.id.y)
+                        .Heights { dem: move d, relief: move relief }
+                    }
+                    .None => .Absent
+                }
+            }
+            .Glyphs(_) => .Glyphs(bytes.clone())
+        }
+    }
+}
+
+/// Half the width of the world in Web Mercator metres.
+const HALF_WORLD: f64 = 20_037_508.342_789_244
+
+/// The address of tile `t`, for a screen of `scale` device pixels per pixel.
+priv fn tile_url(s: bloodmap.style.Source, t: bloodmap.scene.TileId, scale: f64) -> str {
+    let n = std.f64.exp2(t.z.to_f64()).to_i64()
+    let y = if s.tms { n - 1 - t.y } else { t.y }
+    let x = t.column()
+    let url = s.tiles[(x + t.y.to_u64()) % s.tiles.len()].replace("{z}", "${t.z}").replace("{x}", "$x").replace("{y}", "$y").replace("{ratio}", if scale > 1.0 { "@2x" } else { "" })
+    if !url.contains("{") { return url }
+    let quad = ""
+    for i in 0..t.z {
+        let bit = t.z - 1 - i
+        quad.push("${((x >> bit) & 1) + ((t.y.to_u64() >> bit) & 1) * 2}")
+    }
+    let side = HALF_WORLD * 2.0 / n.to_f64()
+    let x0 = x.to_f64() * side - HALF_WORLD
+    let y1 = HALF_WORLD - t.y.to_f64() * side
+    let edges: Vec<str> = [bloodmap.Value.Num(v).text() for v in [x0, y1 - side, x0 + side, y1]]
+    let box = std.text.join(edges, ",")
+    let hex = "0123456789abcdef"
+    let i = x % 16
+    let k = t.y.to_u64() % 16
+    url.replace("{quadkey}", quad).replace("{bbox-epsg-3857}", box).replace("{bbox}", box).replace("{prefix}", "${hex[i..i + 1]}${hex[k..k + 1]}")
+}
+
+/// What the camera wants that is neither loaded nor known to be missing: tiles nearest the
+/// centre first, then glyphs for the labels in the tiles already here.
+pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs { std.tasks.Tasks } {
+    let cam = cam0.sane()
+    let out: Vec<Need> = []
+    let done: Set<str> = Set.new()
+    let stage = e.world.stage(cam)
+    let names: Vec<str> = []
+    if e.world.style.terrain is .Some((source, _)) { names.push(source.clone()) }
+    for i in e.world.shown(cam) { names.push(e.world.style.layers[i].source.clone()) }
+    for name in names {
+        if name.is_empty() || !done.insert(name.clone()) { continue }
+        let .Some(s) = e.world.source(name) else { continue }
+        if s.tiles.is_empty() { continue }
+        for t in bloodmap.scene.covered(s, stage) { e.want_tile(s, t, cam.scale, mut out) }
+    }
+    if e.world.style.glyphs.is_empty() { return out }
+    for r in e.world.glyph_ranges(stage, e.ranges) {
+        let stack = ""
+        std.url.encode_component(mut stack, r.stack)
+        let url = e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")
+        out.push(Need { key: "glyphs/${r.stack}/${r.from}", url, what: .Glyphs(r.clone()) })
+    }
+    out
+}
+
+/// Asks for tile `t0` of `s`, or for the nearest coarser one when the server leaves tiles out.
+priv fn Engine.want_tile(e: Engine, s: bloodmap.style.Source, t0: bloodmap.scene.TileId, scale: f64, mut out: Vec<Need>) {
+    let t = t0
+    for _ in 0..11 {
+        let key = bloodmap.scene.tile_key(s.name, t)
+        if e.world.holds(s.kind, key) || out.any({ n => n.key == key }) { return }
+        if !e.failed.contains(key) {
+            let what: What = if s.kind is .Raster { .Picture } else if s.kind is .Dem { .Heights } else { .Tile }
+            out.push(Need { key, url: tile_url(s, t, scale), what, source: s.name.clone(), id: t })
+            return
+        }
+        if !s.sparse || t.z <= s.min_zoom { return }
+        let .Some(up) = t.parent() else { return }
+        t = up
+    }
+}
+
+/// Takes the answer to `n` into the world.
+pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
+    if n.what is .Glyphs(r) { e.ranges.insert(r.clone()) }
+    match move got {
+        .Tile(t) => {
+            // Another style of the same source name may have come along since the tile was asked for.
+            e.world.settle(n.source, n.id, mut t)
+            e.world.tiles.insert(n.key.clone(), t)
+        }
+        .Picture(t) => {
+            let at = e.keep_texture(move t)
+            e.world.rasters.insert(n.key.clone(), at)
+            // Without a clock there is no fading.
+            if e.world.now > 0.0 { e.world.births.insert(n.key.clone(), e.world.now) }
+        }
+        .Heights { dem, relief } => e.world.add_dem(n.source, n.id, move dem, move relief)
+        .Glyphs(bytes) => {
+            if n.what is .Glyphs(r) {
+                let read: Option<()> = try e.world.add_glyphs(r.stack, bytes)
+                if read.is_none() { e.notes.push("a glyph range of ${r.stack} is damaged") }
+            }
+        }
+        .Absent => { let _ = e.failed.insert(n.key.clone()) }
+        .Unreachable(why) => {
+            if e.flaky.is_empty() { e.notes.push(why) }
+            e.failed.insert(n.key.clone())
+            let _ = e.flaky.insert(n.key.clone())
+        }
+    }
+}
+
+/// Makes everything the network failed to deliver eligible again.
+pub fn Engine.retry(mut e: Engine) {
+    for key in e.flaky.items() {
+        e.failed.remove(key)
+        if key.starts_with("glyphs/") { e.ranges.retain({ r => "glyphs/${r.stack}/${r.from}" != key }) }
+    }
+    e.flaky = Set.new()
+}
+
+/// Forgets tiles far from `cam` once there are too many.
+pub fn Engine.trim(mut e: Engine, cam0: bloodmap.scene.Camera) {
+    if e.world.tiles.len() + e.world.rasters.len() + e.world.reliefs.len() <= MAX_TILES { return }
+    let stage = e.world.stage(cam0)
+    let keep: Set<str> = Set.new()
+    for s in e.world.style.sources {
+        for t in bloodmap.scene.covered(s, stage) {
+            let id = t
+            // Ancestors stand in while their children load.
+            loop {
+                keep.insert(bloodmap.scene.tile_key(s.name, id))
+                let .Some(up) = id.parent() else { break }
+                id = up
+            }
+        }
+        keep.insert(bloodmap.scene.tile_key(s.name, bloodmap.scene.TileId { z: 0, x: 0, y: 0 }))
+    }
+    e.world.tiles.retain({ k, _ => keep.contains(k) })
+    let far: Vec<str> = [k.clone() for k in e.world.reliefs.keys() if !keep.contains(k)]
+    for k in far { e.world.drop_dem(k) }
+    e.world.births.retain({ k, _ => keep.contains(k) })
+    let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if !keep.contains(k)]
+    for k in gone {
+        if e.world.rasters.remove(k) is .Some(at) {
+            e.drop_texture(at)
+        }
+    }
+}
+
+/// Loads everything a frame at `cam` needs. Missing pieces leave holes, not errors.
+pub fn Engine.prepare(mut e: Engine, cam: bloodmap.scene.Camera) needs { Files, std.tasks.Tasks } {
+    e.trim(cam)
+    loop {
+        let needs = e.wants(cam)
+        if needs.is_empty() { return }
+        let got = fetch(needs.view_of(), e.recipe())
+        for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
+    }
+}
+
+/// Loads what is missing and draws the frame.
+pub fn Engine.render(mut e: Engine, cam: bloodmap.scene.Camera) -> bloodmap.gfx.Frame needs { Files, std.tasks.Tasks, bloodmap.gfx.Renderer } {
+    e.prepare(cam)
+    bloodmap.gfx.Renderer.draw(e.world.compose(cam), e.world.assets)
+}
+
+/// Encodes a frame as PNG.
+pub fn png(f: bloodmap.gfx.Frame) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(f.px.len() * 4)
+    for p in f.px {
+        let a = p >> 24
+        if a == 255 || a == 0 {
+            pixels.push_u32_le(p)
+        } else {
+            let r = std.num.min((p & 255) * 255 / a, 255)
+            let g = std.num.min(((p >> 8) & 255) * 255 / a, 255)
+            let b = std.num.min(((p >> 16) & 255) * 255 / a, 255)
+            pixels.push_u32_le(r | (g << 8) | (b << 16) | (a << 24))
+        }
+    }
+    image.png_encode(image.Image { w: f.width.to_u32(), h: f.height.to_u32(), pixels })?
+}

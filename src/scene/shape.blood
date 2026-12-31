@@ -1,0 +1,289 @@
+/// Text shaping: characters into positioned glyphs, wrapped, justified and anchored.
+namespace bloodmap.scene
+
+/// Glyph bitmaps are drawn for this font size; everything here is in units of it.
+pub const EM: f64 = 24.0
+
+/// One character or picture of a text, before it has a place.
+@derive(Copy)
+pub struct Item {
+    pub cp: u32
+    /// `.None` when the font lacks it: it takes no room.
+    pub glyph: Option<Glyph>
+    pub scale: f64 = 1.0
+    /// One more than its picture among those of the text, or 0 for a character.
+    pub picture: u32 = 0
+    /// Width and height of the picture.
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    /// One more than its colour among those of the text, or 0 for the usual one.
+    pub tint: u32 = 0
+    /// Where it sits among larger ones: 0 at the top, 1 on the baseline.
+    pub align: f64 = 1.0
+}
+
+/// One glyph or picture with its place: `(x, y)` is where the top left of its bitmap goes, relative
+/// to the anchor, and `w` by `h` is the size of the bitmap, `scale` units to a texel.
+@derive(Copy)
+pub struct Spot {
+    pub sdf: u64
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    /// The middle of the character along the line, and the middle of the line.
+    pub mid: f64
+    pub row: f64
+    pub scale: f64
+    pub picture: u32
+    pub tint: u32
+    /// In vertical text this character stands upright instead of lying on its side.
+    pub stands: bool
+    /// How much more room it takes when it does.
+    pub extra: f64
+}
+
+/// A text with everything in its place. When it runs `down`, all of this is still as if it ran to the
+/// right: it takes a quarter turn to the right around the anchor to get there.
+pub struct Shaped { pub spots: Vec<Spot>, pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64, pub down: bool }
+
+/// Alignment as fractions: 0 puts the left or top edge at the anchor, 1 the right or bottom.
+pub fn anchor_of(name: str) -> (f64, f64) {
+    let h: f64 = if name.contains("left") { 0.0 } else if name.contains("right") { 1.0 } else { 0.5 }
+    let v: f64 = if name.starts_with("top") { 0.0 } else if name.starts_with("bottom") { 1.0 } else { 0.5 }
+    (h, v)
+}
+
+pub fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        out.push(cp)
+    }
+    out
+}
+
+/// Scripts that may wrap between any two characters. Hangul is not one: it wraps at spaces.
+priv fn wraps_anywhere(c: u32) -> bool {
+    (c >= 0x2e80 && c <= 0x312f) || (c >= 0x3190 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff)
+}
+
+priv fn may_break_after(text: Vec<Item>, i: u64) -> bool {
+    let c = text[i].cp
+    if c == ' ' || c == '-' || c == '/' || c == 0x200b || c == 0xb7 { return true }
+    i + 1 < text.len() && wraps_anywhere(c) && wraps_anywhere(text[i + 1].cp)
+}
+
+/// Scripts whose characters stand upright one below the other in vertical text.
+pub fn stands_upright(c: u32) -> bool {
+    if c < 0x1100 { return c == 0xa7 || c == 0xa9 || c == 0xae || c == 0xb1 || (c >= 0xbc && c <= 0xbe) || c == 0xd7 || c == 0xf7 }
+    if c <= 0x11ff || (c >= 0xac00 && c <= 0xd7ff) || (c >= 0xa960 && c <= 0xa97f) { return true }
+    // Brackets, dashes and marks that lie down with the line.
+    if c >= 0x3008 && c <= 0x301f && c != 0x3012 && c != 0x3013 { return false }
+    if c == 0x30fc || c == 0xff08 || c == 0xff09 || c == 0xff0d || (c >= 0xff1a && c <= 0xff1e) || c == 0xff3b || c == 0xff3d || c == 0xff3f || (c >= 0xff5b && c <= 0xffdf) { return false }
+    (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffe7) || (c >= 0x1f000 && c <= 0x3ffff) || (c >= 0xa000 && c <= 0xa4cf)
+}
+
+/// Whether a text of these characters may run down.
+pub fn may_run_down(text: Vec<Item>) -> bool { text.any { i => stands_upright(i.cp) } }
+
+priv fn Item.advance(i: Item, s: Setting) -> f64 {
+    if i.picture > 0 { return i.w + s.spacing }
+    let .Some(g) = i.glyph else { return 0.0 }
+    (if s.down && stands_upright(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
+}
+
+/// The characters of `text` with their glyphs.
+pub fn items_of(text: str, font: Map<u32, Glyph>) -> Vec<Item> { [Item { cp: c, glyph: font.get_cloned(c) } for c in code_points(text)] }
+
+/// Where lines end (exclusive), choosing breaks that make them about equally long.
+priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
+    let max = s.max
+    let total = 0.0
+    for c in text { total += c.advance(s) }
+    let forced = text.any { c => c.cp == '\n' }
+    if !forced && (max <= 0.0 || total <= max) { return [text.len()] }
+    let target = if max > 0.0 { total / std.f64.max(std.f64.ceil(total / max), 1.0) } else { 1.0e9 }
+    // Shortest path over candidate breaks, by squared distance from the target width.
+    let ends: Vec<u64> = [0]
+    let xs: Vec<f64> = [0.0]
+    let costs: Vec<f64> = [0.0]
+    let from: Vec<u64> = [0]
+    let x = 0.0
+    for i in 0..text.len() {
+        x += text[i].advance(s)
+        let last = i + 1 == text.len()
+        let hard = text[i].cp == '\n'
+        if !last && !hard && !may_break_after(text, i) { continue }
+        let best = 1.0e300
+        let via: u64 = 0
+        for k in 0..ends.len() {
+            let gap = x - xs[k] - target
+            let slack = if last && gap < 0.0 { gap * gap / 2.0 } else { gap * gap }
+            if costs[k] + slack < best {
+                best = costs[k] + slack
+                via = k
+            }
+        }
+        if hard {
+            // Nothing may reach back over a forced break.
+            for k in 0..costs.len() { costs[k] = 1.0e200 }
+            best = 0.0
+        }
+        ends.push(i + 1)
+        xs.push(x)
+        costs.push(best)
+        from.push(via)
+    }
+    let out: Vec<u64> = []
+    let k = ends.len() - 1
+    while k > 0 {
+        out.push(ends[k])
+        k = from[k]
+    }
+    out.reverse()
+    out
+}
+
+/// `max` and `spacing` are in em units times `EM`, like all lengths here.
+@derive(Copy)
+pub struct Setting {
+    pub max: f64 = 0.0
+    pub spacing: f64 = 0.0
+    pub line_height: f64 = 28.8
+    pub justify: f64 = 0.5
+    /// Alignment to the anchor, as `anchor_of` gives it.
+    pub h: f64 = 0.5
+    pub v: f64 = 0.5
+    /// Further moved by this much, right and down.
+    pub by: (f64, f64)
+    pub down: bool = false
+}
+
+/// Puts `text` in its place; `.None` when none of it can be shown.
+pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
+    let ends = wrap(text, s)
+    let spots: Vec<Spot> = []
+    // First spot, width, middle and lower end of every line.
+    let lines: Vec<(u64, f64)> = []
+    let widest = 0.0
+    let tall = 0.0
+    let any = false
+    let i: u64 = 0
+    for end in ends {
+        let stop = end
+        while i < stop && text[i].cp == ' ' { i += 1 }
+        while stop > i && (text[stop - 1].cp == ' ' || text[stop - 1].cp == '\n') { stop -= 1 }
+        // The largest thing on the line sets its height.
+        let most = if i < stop { 0.0 } else { 1.0 }
+        for k in i..stop { most = std.f64.max(most, if text[k].picture > 0 { text[k].h / EM } else { text[k].scale }) }
+        let height = s.line_height * most
+        let row = tall + height / 2.0
+        let x = 0.0
+        let first = spots.len()
+        while i < stop {
+            let c = text[i]
+            let room = c.advance(s)
+            i += 1
+            if c.picture > 0 {
+                any = true
+                spots.push(Spot { sdf: 0, x, y: row - 17.0 * most + (EM * most - c.h) * c.align, w: c.w, h: c.h, mid: x + c.w / 2.0, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: false, extra: 0.0 })
+            } else if c.glyph is .Some(g) {
+                any = true
+                let stands = stands_upright(c.cp)
+                // Narrow characters stay in the middle of the room they get.
+                let slack = (room - s.spacing - g.advance * c.scale) / 2.0
+                if g.sdf is .Some(sdf) {
+                    spots.push(Spot {
+                        sdf,
+                        x: x + slack + (g.left - BORDER) * c.scale,
+                        y: row - 17.0 * most + (most - c.scale) * EM * c.align - (g.top + BORDER) * c.scale,
+                        w: g.w + BORDER * 2.0,
+                        h: g.h + BORDER * 2.0,
+                        mid: x + slack + g.advance * c.scale / 2.0,
+                        row,
+                        scale: c.scale,
+                        picture: 0,
+                        tint: c.tint,
+                        stands,
+                        extra: if stands { (EM - g.advance) * c.scale } else { 0.0 },
+                    })
+                }
+            }
+            x += room
+        }
+        i = end
+        if x > 0.0 { x -= s.spacing }
+        widest = std.f64.max(widest, x)
+        tall += height
+        lines.push((first, x))
+    }
+    if !any { return .None }
+    // Text that runs down is still laid out to the right here, so directions trade places.
+    let h = if s.down { s.v } else { s.h }
+    let v = if s.down { 1.0 - s.h } else { s.v }
+    let (right, below) = if s.down { (s.by.1, -s.by.0) } else { s.by }
+    let dy = below - v * tall
+    for n in 0..lines.len() {
+        let (first, width) = lines[n]
+        let stop = if n + 1 < lines.len() { lines[n + 1].0 } else { spots.len() }
+        let dx = (widest - width) * s.justify - widest * h + right
+        for k in first..stop {
+            spots[k].x += dx
+            spots[k].mid += dx
+            spots[k].y += dy
+            spots[k].row += dy
+        }
+    }
+    .Some(Shaped { spots, x0: right - widest * h, y0: dy, x1: right + widest * (1.0 - h), y1: dy + tall, down: s.down })
+}
+
+/// Every glyph 10 wide and 20 tall, for tests.
+priv fn mono(chars: str) -> Map<u32, Glyph> {
+    let out: Map<u32, Glyph> = Map.new()
+    for c in code_points(chars) {
+        out.insert(c, Glyph { sdf: if c == ' ' { .None } else { .Some(0) }, w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 })
+    }
+    out
+}
+
+test "a single line is centred on its anchor" {
+    let .Some(s) = shape(items_of("abcd", mono("abcd")), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    assert s.x0 == -20.0 && s.x1 == 20.0 && s.spots.len() == 4
+    assert s.spots[0].mid == -15.0
+}
+
+test "long text wraps into even lines" {
+    let .Some(s) = shape(items_of("aa bb cc dd", mono("abcd ")), Setting { max: 60.0, by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    assert s.y1 - s.y0 == 28.8 * 2.0
+    assert s.x1 - s.x0 == 50.0
+}
+
+test "ideographs wrap without spaces, Hangul does not" {
+    let han = shape(items_of("東京東京", mono("東京")), Setting { max: 20.0, by: (0.0, 0.0) })
+    let hangul = shape(items_of("서울서울", mono("서울")), Setting { max: 20.0, by: (0.0, 0.0) })
+    assert if han is .Some(s) { s.y1 - s.y0 > 30.0 } else { false }
+    assert if hangul is .Some(s) { s.y1 - s.y0 < 30.0 } else { false }
+}
+
+test "text without glyphs has no shape" {
+    assert shape(items_of("xyz", mono("abc")), Setting { by: (0.0, 0.0) }) is .None
+}
+
+test "text that runs down trades width for height" {
+    // Its top at the anchor: that is where the text begins.
+    let .Some(s) = shape(items_of("서울", mono("서울")), Setting { by: (0.0, 0.0), h: 0.5, v: 0.0, down: true }) else { fail std.Malformed { at: 0 } }
+    assert s.down && s.x0 == 0.0 && s.x1 == 48.0 && s.spots[0].stands && s.spots[0].mid == 12.0
+    assert may_run_down(items_of("a서", mono("a서"))) && !may_run_down(items_of("ab", mono("ab")))
+}
+
+test "larger parts make their line taller, and pictures take the room they need" {
+    let text = items_of("ab", mono("ab"))
+    text[1].scale = 2.0
+    text.push(Item { cp: 0xfffc, glyph: .None, picture: 1, w: 30.0, h: 12.0, align: 0.5 })
+    let .Some(s) = shape(text, Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    assert s.y1 - s.y0 == 28.8 * 2.0 && s.x1 - s.x0 == 60.0
+    // Both sit on one baseline. The bitmap begins 5 below the top of the em box.
+    assert std.f64.abs((s.spots[0].y - 5.0 + EM) - (s.spots[1].y - 5.0 * 2.0 + EM * 2.0)) < 1.0e-9
+    assert s.spots[2].picture == 1
+}

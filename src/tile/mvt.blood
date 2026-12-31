@@ -1,0 +1,156 @@
+/// Mapbox Vector Tile 2.1 decoding.
+namespace bloodmap.tile
+
+pub enum DecodeError { Wire(proto.Error), Gzip, BadGeometry }
+
+pub fn DecodeError.message(e: DecodeError) -> str {
+    match e {
+        .Wire(w) => "a malformed vector tile (byte ${w.at})"
+        .Gzip => "a corrupt gzip stream"
+        .BadGeometry => "a malformed tile geometry"
+    }
+}
+
+const LIMITS: proto.Options = proto.Options {
+    max_message_bytes: 67_108_864,
+    max_fields: 16_777_216,
+    discard_unknown: true,
+}
+
+priv fn read_value(r0: proto.Reader, data: [u8]) -> bloodmap.Value fails { proto.Error } {
+    let r = r0.clone()
+    let out: bloodmap.Value = .Null
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => { out = .Str(r.string(data, f)?) }
+            2 => { out = .Num(r.float(data, f)?.to_f64()) }
+            3 => { out = .Num(r.double(data, f)?) }
+            4 => { out = .Num(r.int64(data, f)?.to_f64()) }
+            5 => { out = .Num(r.uint64(data, f)?.to_f64()) }
+            6 => { out = .Num(r.sint64(data, f)?.to_f64()) }
+            7 => { out = .Bool(r.bool(data, f)?) }
+            _ => ()
+        }
+    }
+    out
+}
+
+priv fn zigzag(v: u32) -> i64 { (v >> 1).to_i64() ^ -((v & 1).to_i64()) }
+
+/// Appends one feature's command stream to the layer as parts, and returns its bounds.
+priv fn read_geometry(mut l: Layer, cmds: Vec<u32>, kind: Kind) -> Box2 fails { DecodeError } {
+    let bounds = Box2.empty()
+    let x: i64 = 0
+    let y: i64 = 0
+    let i: u64 = 0
+    let open = l.pts.len()
+    while i < cmds.len() {
+        let word = cmds[i]
+        let op = word & 7
+        let count = (word >> 3).to_u64()
+        i += 1
+        if op == 7 {
+            // ClosePath: repeat the ring's first point.
+            if l.pts.len() > open { l.pts.push(l.pts[open]) }
+            continue
+        }
+        if op != 1 && op != 2 { fail .BadGeometry }
+        if count > (cmds.len() - i) / 2 { fail .BadGeometry }
+        if op == 1 && kind != .Point && l.pts.len() > open {
+            l.end_part()
+            open = l.pts.len()
+        }
+        for _ in 0..count {
+            x += zigzag(cmds[i])
+            y += zigzag(cmds[i + 1])
+            i += 2
+            let p = Pt { x: x.to_f64(), y: y.to_f64() }
+            bounds = bounds.with(p)
+            l.pts.push(p)
+        }
+    }
+    if l.pts.len() > open { l.end_part() }
+    bounds
+}
+
+priv fn read_feature(mut l: Layer, r0: proto.Reader, data: [u8], mut cmds: Vec<u32>) fails { proto.Error, DecodeError } {
+    let r = r0.clone()
+    let id = 0.0
+    let has_id = false
+    let kind: Option<Kind> = .None
+    let tag_from = l.tags.len()
+    cmds.clear()
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => {
+                id = r.uint64(data, f)?.to_f64()
+                has_id = true
+            }
+            2 => r.read_repeated_uint32(data, f, mut l.tags)?
+            3 => {
+                kind = match r.enum_i32(data, f)? {
+                    1 => .Some(.Point)
+                    2 => .Some(.Line)
+                    3 => .Some(.Polygon)
+                    _ => .None
+                }
+            }
+            4 => r.read_repeated_uint32(data, f, mut cmds)?
+            _ => ()
+        }
+    }
+    let .Some(k) = kind else { return }
+    let part_from = l.parts.len() - 1
+    let bounds = read_geometry(mut l, cmds, k)?
+    l.features.push(Feature {
+        id,
+        has_id,
+        kind: k,
+        tags: (tag_from, l.tags.len()),
+        parts: (part_from, l.parts.len() - 1),
+        bounds,
+    })
+}
+
+priv fn read_layer(r0: proto.Reader, data: [u8], mut cmds: Vec<u32>) -> Layer fails { proto.Error, DecodeError } {
+    let r = r0.clone()
+    let l = Layer.new("", 4096.0)
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => { l.name = r.string(data, f)? }
+            2 => read_feature(mut l, r.child(data, f)?, data, mut cmds)?
+            3 => l.keys.push(r.string(data, f)?)
+            4 => l.values.push(read_value(r.child(data, f)?, data)?)
+            5 => { l.extent = r.uint32(data, f)?.to_f64() }
+            _ => ()
+        }
+    }
+    l
+}
+
+priv fn read_tile(data: [u8]) -> Tile fails { proto.Error, DecodeError } {
+    let r = proto.Reader.new(data, LIMITS)?
+    let layers: Vec<Layer> = []
+    let cmds: Vec<u32> = []
+    while r.next(data)? is .Some(f) {
+        if f.number() == 3 { layers.push(read_layer(r.child(data, f)?, data, mut cmds)?) }
+    }
+    Tile.new(move layers)
+}
+
+/// Decodes a vector tile, gzip-wrapped or plain.
+pub fn decode(bytes: [u8]) -> Tile fails { DecodeError } {
+    let packed = bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
+    if packed {
+        let plain = std.compress.gzip.decompress(bytes, LIMITS.max_message_bytes) catch { _ => fail .Gzip }
+        return decode_plain(plain)?
+    }
+    decode_plain(bytes)?
+}
+
+priv fn decode_plain(data: [u8]) -> Tile fails { DecodeError } {
+    read_tile(data) catch {
+        proto.Error { at, fault } => fail .Wire(proto.Error { at, fault })
+        e => fail e
+    }
+}

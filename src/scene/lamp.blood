@@ -1,0 +1,64 @@
+/// The light that solids stand in.
+namespace bloodmap.scene
+
+/// The `light` of a style, settled for one frame.
+@derive(Copy)
+pub struct Lamp {
+    pub color: bloodmap.color.Rgba
+    pub intensity: f64
+    /// Light that comes from everywhere.
+    pub glow: bloodmap.color.Rgba
+    pub ambient: f64
+    /// How dark shadows on the ground are.
+    pub shadow: f64
+    /// Towards the light: east, south, up.
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn World.lamp(w: World, cam: Camera) -> Lamp {
+    let p = Props.of(w.style.light, w.moment(cam), w.nowhere)
+    let color = p.color("light-color", bloodmap.color.from_hex(0xffffff), 0, w.nowhere)
+    let intensity = std.f64.clamp(p.num("light-intensity", 0.5, 0, w.nowhere), 0.0, 1.0)
+    let at = p.nums("light-position", 0, w.nowhere)
+    let turn = if p.text("light-anchor", "viewport", 0, w.nowhere) == "map" { 0.0 } else { cam.bearing }
+    let azimuth = if at.len() > 1 { at[1] } else { 210.0 }
+    let polar = if at.len() > 2 { at[2] } else { 30.0 }
+    let (sa, ca) = std.f64.sin_cos((azimuth + turn - 90.0) * std.f64.PI / 180.0)
+    let (sp, cp) = std.f64.sin_cos(polar * std.f64.PI / 180.0)
+    Lamp {
+        color, intensity
+        glow: p.color("light-ambient-color", color, 0, w.nowhere)
+        ambient: std.f64.clamp(p.num("light-ambient-intensity", 1.0 - intensity, 0, w.nowhere), 0.0, 1.0)
+        shadow: std.f64.clamp(p.num("light-shadow-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
+        x: ca * sp, y: sa * sp, z: cp
+    }
+}
+
+/// What light makes of each of red, green and blue of `c` on a face with this unit normal; `z`
+/// points up. `shade` darkens walls near the ground.
+priv fn Lamp.falls(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> (f64, f64, f64) {
+    let facing = std.f64.clamp((nx * l.x + ny * l.y + nz * l.z) * 1.15, 0.0, 1.0)
+    let bright = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
+    let low = l.ambient * (1.0 - facing) * shade
+    let high = std.f64.max(1.0 - bright + l.intensity, 1.0) * facing * shade
+    (l.glow.r * low + l.color.r * high, l.glow.g * low + l.color.g * high, l.glow.b * low + l.color.b * high)
+}
+
+pub fn Lamp.lit(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> bloodmap.color.Rgba {
+    let (r, g, b) = l.falls(c, nx, ny, nz, shade)
+    bloodmap.color.Rgba { r: std.f64.clamp((c.r + 0.03) * r, 0.0, 1.0), g: std.f64.clamp((c.g + 0.03) * g, 0.0, 1.0), b: std.f64.clamp((c.b + 0.03) * b, 0.0, 1.0), a: c.a }
+}
+
+/// The same as a factor for the colours of a picture.
+pub fn Lamp.on_picture(l: Lamp, nx: f64, ny: f64, nz: f64, shade: f64) -> (f32, f32, f32) {
+    let (r, g, b) = l.falls(bloodmap.color.from_hex(0x808080), nx, ny, nz, shade)
+    (r.to_f32(), g.to_f32(), b.to_f32())
+}
+
+/// Where the shadow of something a metre high falls: metres east and south.
+pub fn Lamp.cast(l: Lamp) -> (f64, f64) {
+    let down = std.f64.max(l.z, 0.15)
+    (-l.x / down, -l.y / down)
+}

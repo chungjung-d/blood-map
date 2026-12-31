@@ -1,0 +1,249 @@
+/// Where symbols go: points, and places along lines.
+namespace bloodmap.scene
+
+/// A line with the distance of every point from its start.
+pub struct Path { pts: Vec<bloodmap.tile.Pt>, at: Vec<f64> }
+
+/// The point `s` along the path, and the direction there.
+pub fn Path.point(p: Path, s: f64) -> (f64, f64, f64) {
+    let i: u64 = 1
+    while i + 1 < p.at.len() && p.at[i] < s { i += 1 }
+    let a = p.pts[i - 1]
+    let b = p.pts[i]
+    let len = p.at[i] - p.at[i - 1]
+    let t = if len > 0.0 { (s - p.at[i - 1]) / len } else { 0.0 }
+    (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, std.f64.atan2(b.y - a.y, b.x - a.x))
+}
+
+pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
+    let out = Path { pts: [], at: [] }
+    let sum = 0.0
+    for q in pts {
+        if out.pts.len() > 0 {
+            let last = out.pts[out.pts.len() - 1]
+            let d = std.f64.hypot(q.x - last.x, q.y - last.y)
+            if d == 0.0 { continue }
+            sum += d
+        }
+        out.pts.push(q)
+        out.at.push(sum)
+    }
+    if out.pts.len() < 2 { .None } else { .Some(out) }
+}
+
+/// `line` on screen, measured. `.None` when it reaches behind the camera.
+priv fn project(line: [bloodmap.tile.Pt], mat: bloodmap.gfx.Mat3) -> Option<Path> {
+    let pts: Vec<bloodmap.tile.Pt> = []
+    for q in line {
+        if mat.w(q.x, q.y) < 0.1 { return .None }
+        let (x, y) = mat.apply(q.x, q.y)
+        pts.push(bloodmap.tile.Pt { x, y })
+    }
+    Path.new(pts.view_of())
+}
+
+/// The same over ground that is not level.
+priv fn Desk.drawn(d: Desk, w: World, fit: Fit, line: [bloodmap.tile.Pt], up: f64) -> Option<Path> {
+    let pts: Vec<bloodmap.tile.Pt> = []
+    for q in line {
+        let (u, v) = fit.to_world.apply(q.x, q.y)
+        let p = bloodmap.tile.Pt { x: u, y: v }
+        let (x, y, far) = d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
+        if far < 0.1 { return .None }
+        pts.push(bloodmap.tile.Pt { x: x / far, y: y / far })
+    }
+    Path.new(pts.view_of())
+}
+
+/// The line a symbol follows, and how far along it the symbol is.
+pub struct Road { path: Path, at: f64 }
+
+/// Where a symbol goes: a point of the tile, which `mat` puts on screen at `(x, y)`.
+/// `clear` is how much of it the haze leaves, `far` how far away it is.
+pub struct Anchor {
+    at: bloodmap.tile.Pt
+    mat: bloodmap.gfx.Mat3
+    x: f64
+    y: f64
+    far: f64
+    clear: f64
+    /// CSS pixels to a tile unit.
+    unit: f64
+    /// The line on the ground, in tile units, and on screen.
+    flat: Option<Road>
+    seen: Option<Road>
+}
+
+/// The visual middle of a polygon's outer ring.
+priv fn centroid(ring: [bloodmap.tile.Pt]) -> bloodmap.tile.Pt {
+    let area = 0.0
+    let x = 0.0
+    let y = 0.0
+    let o = ring[0]
+    for i in 1..ring.len() {
+        let a = ring[i - 1]
+        let b = ring[i]
+        let k = (a.x - o.x) * (b.y - o.y) - (b.x - o.x) * (a.y - o.y)
+        area += k
+        x += (a.x + b.x - 2.0 * o.x) * k
+        y += (a.y + b.y - 2.0 * o.y) * k
+    }
+    if area == 0.0 { return o }
+    bloodmap.tile.Pt { x: o.x + x / area / 3.0, y: o.y + y / area / 3.0 }
+}
+
+/// Half-open, so a point on a tile edge belongs to one tile only.
+priv fn owns(b: bloodmap.tile.Box2, p: bloodmap.tile.Pt) -> bool { p.x >= b.x0 && p.x < b.x1 && p.y >= b.y0 && p.y < b.y1 }
+
+priv fn on_screen(cam: Camera, x: f64, y: f64) -> bool {
+    let m = 64.0 * cam.scale
+    x > -m && y > -m && x < cam.width.to_f64() * cam.scale + m && y < cam.height.to_f64() * cam.scale + m
+}
+
+/// Anchors every `spacing` tile units along `line`, or its middle when it is short; with how far
+/// along each is.
+priv fn along(line: [bloodmap.tile.Pt], spacing: f64, need: f64, middle: bool) -> Vec<(bloodmap.tile.Pt, f64)> {
+    let total = 0.0
+    for i in 1..line.len() { total += std.f64.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y) }
+    let out: Vec<(bloodmap.tile.Pt, f64)> = []
+    if total < need || total == 0.0 { return out }
+    let next = if middle || total < spacing * 1.5 { total / 2.0 } else { spacing / 2.0 }
+    let step = if middle || total < spacing * 1.5 { total } else { spacing }
+    let sum = 0.0
+    for i in 1..line.len() {
+        let a = line[i - 1]
+        let b = line[i]
+        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        while len > 0.0 && next <= sum + len {
+            if next > total - need / 2.0 { return out }
+            let t = (next - sum) / len
+            if next >= need / 2.0 - 1.0e-9 { out.push((bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, next)) }
+            next += step
+        }
+        sum += len
+    }
+    out
+}
+
+/// The distance along `path` that comes closest to `(x, y)`.
+priv fn nearest(path: Path, x: f64, y: f64) -> f64 {
+    let best = 1.0e300
+    let at = 0.0
+    for i in 1..path.pts.len() {
+        let a = path.pts[i - 1]
+        let b = path.pts[i]
+        let len = path.at[i] - path.at[i - 1]
+        if len <= 0.0 { continue }
+        let t = std.f64.clamp(((x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)) / (len * len), 0.0, 1.0)
+        let d = std.f64.hypot(a.x + (b.x - a.x) * t - x, a.y + (b.y - a.y) * t - y)
+        if d < best {
+            best = d
+            at = path.at[i - 1] + len * t
+        }
+    }
+    at
+}
+
+/// The anchor at `p`, `up` metres above the ground or the sea, if it can be seen.
+pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> Option<Anchor> {
+    if !owns(fit.clip, p) { return .None }
+    let level = d.stage.is_flat()
+    let (u, v) = fit.to_world.apply(p.x, p.y)
+    let at = bloodmap.tile.Pt { x: u, y: v }
+    let mat = if level && up == 0.0 { fit.mat } else { (if d.absolute { d.stage.level(at, up) } else { d.stage.above(w, at, up) }).after(fit.to_world) }
+    let far = mat.w(p.x, p.y)
+    if far < 0.1 { return .None }
+    let (x, y) = mat.apply(p.x, p.y)
+    let clear = d.air.clear(far)
+    if clear < FAINT || !on_screen(d.cam, x, y) { return .None }
+    if !level && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
+    .Some(Anchor { at: p, mat, x, y, far, clear, unit: fit.unit, flat: .None, seen: .None })
+}
+
+/// Every point the symbol of feature `f` stands at.
+pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64) -> Vec<Anchor> {
+    let out: Vec<Anchor> = []
+    let feature = src.features[f]
+    let stop = if feature.kind is .Point { feature.parts.1 } else { std.num.min(feature.parts.0 + 1, feature.parts.1) }
+    for part in feature.parts.0..stop {
+        let run = src.part(part)
+        if run.is_empty() { continue }
+        let count = if feature.kind is .Point { run.len() } else { 1 }
+        for i in 0..count {
+            let p = match feature.kind {
+                .Polygon => centroid(run)
+                .Line => run[run.len() / 2]
+                .Point => run[i]
+            }
+            match move d.anchor(w, fit, p, up) {
+                .Some(a) => out.push(move a)
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+/// Every place along the lines of feature `f`. `need` is the length of the symbol in tile units.
+pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64, spacing: f64, need: f64) -> Vec<Anchor> {
+    let out: Vec<Anchor> = []
+    let feature = src.features[f]
+    let whole_zoom = fit.unit / std.f64.exp2(d.cam.zoom - std.f64.floor(d.cam.zoom))
+    // The line is only looked at the way it is used.
+    let flat = d.text.lies || d.icon.lies
+    let seen = !d.text.lies || !d.icon.lies
+    for part in feature.parts.0..feature.parts.1 {
+        let line = src.part(part)
+        if line.len() < 2 { continue }
+        for (p, s) in along(line, spacing / whole_zoom, need, d.centred) {
+            match move d.anchor(w, fit, p, up) {
+                .Some(a) => {
+                    if seen {
+                        match move (if d.stage.is_flat() { project(line, a.mat) } else { d.drawn(w, fit, line, up) }) {
+                            .Some(path) => {
+                                // Pitch bends lengths, so find the anchor on the projected path again.
+                                let at = nearest(path, a.x, a.y)
+                                a.seen = .Some(Road { path: move path, at })
+                            }
+                            .None => if !flat { continue }
+                        }
+                    }
+                    if flat {
+                        match move Path.new(line) {
+                            .Some(path) => { a.flat = .Some(Road { path: move path, at: s }) }
+                            .None => ()
+                        }
+                    }
+                    out.push(move a)
+                }
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+/// The transform for something at `a` that is `size` CSS pixels to a unit and turned by `turn`, and
+/// how many device pixels a unit comes to there.
+pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloodmap.gfx.Mat3, f64) {
+    let bearing = d.cam.bearing * std.f64.PI / 180.0
+    let k = size * d.cam.scale
+    if how.lies {
+        // Things shrink with distance, but only half as much as the ground does.
+        let grow = std.f64.clamp(0.5 + 0.5 * a.far, 0.0, 4.0)
+        let angle = if how.turns { turn } else { turn + bearing }
+        let mat = moved(a.mat, how.by, 1.0).after(bloodmap.gfx.place(a.at.x, a.at.y, angle, size * grow / a.unit))
+        return (mat, k * grow / a.far)
+    }
+    let grow = std.f64.clamp(0.5 + 0.5 / a.far, 0.0, 4.0)
+    (bloodmap.gfx.place(a.x + how.by.0, a.y + how.by.1, if how.turns { turn - bearing } else { turn }, k * grow), k * grow)
+}
+
+test "a path knows where it is" {
+    let line: [bloodmap.tile.Pt; 3] = [bloodmap.tile.Pt { x: 0.0, y: 0.0 }, bloodmap.tile.Pt { x: 10.0, y: 0.0 }, bloodmap.tile.Pt { x: 10.0, y: 10.0 }]
+    let .Some(p) = Path.new(line) else { fail std.Malformed { at: 0 } }
+    let (x, y, a) = p.point(15.0)
+    assert x == 10.0 && y == 5.0 && std.f64.abs(a - std.f64.PI / 2.0) < 1.0e-9
+    assert nearest(p, 12.0, 4.0) == 14.0
+    assert along(line, 8.0, 2.0, false).len() == 2 && along(line, 8.0, 2.0, true).len() == 1
+}

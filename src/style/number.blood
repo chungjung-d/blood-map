@@ -1,0 +1,136 @@
+/// `number-format`: numbers written the way people of one place write them.
+namespace bloodmap.style
+
+/// What `number-format` may be asked for.
+pub struct NumberStyle {
+    pub locale: str = ""
+    /// An ISO 4217 code, or empty.
+    pub currency: str = ""
+    /// A CLDR unit name, or empty.
+    pub unit: str = ""
+    pub least: Option<f64> = .None
+    pub most: Option<f64> = .None
+}
+
+/// How a locale splits numbers: between thousands, before the fraction, and whether the currency
+/// comes last.
+priv fn marks_of(locale: str) -> (str, str, bool) {
+    let parts = std.text.split(locale.replace("_", "-"), "-")
+    match if parts.is_empty() { "" } else { parts[0].clone() } {
+        "de" | "nl" | "it" | "es" | "id" | "tr" | "da" | "el" | "hr" | "sl" | "ro" | "vi" | "ca" => (".", ",", true)
+        "pt" => if locale.ends_with("PT") { ("\u{a0}", ",", true) } else { (".", ",", false) }
+        "fr" => ("\u{202f}", ",", true)
+        "ru" | "uk" | "be" | "bg" | "cs" | "sk" | "pl" | "sv" | "nb" | "nn" | "no" | "fi" | "hu" | "et" | "lt" | "lv" => ("\u{a0}", ",", true)
+        _ => (",", ".", false)
+    }
+}
+
+priv fn symbol_of(code: str) -> str {
+    match code {
+        "USD" => "$$"
+        "EUR" => "€"
+        "GBP" => "£"
+        "JPY" => "¥"
+        "CNY" => "CN¥"
+        "KRW" => "₩"
+        "INR" => "₹"
+        "VND" => "₫"
+        "ILS" => "₪"
+        "BRL" => "R$$"
+        "CAD" => "CA$$"
+        "AUD" => "A$$"
+        "MXN" => "MX$$"
+        "NZD" => "NZ$$"
+        "HKD" => "HK$$"
+        "TWD" => "NT$$"
+        _ => "$code\u{a0}"
+    }
+}
+
+priv fn unit_of(name: str) -> str {
+    match name {
+        "meter" => " m"
+        "kilometer" => " km"
+        "centimeter" => " cm"
+        "millimeter" => " mm"
+        "mile" => " mi"
+        "foot" => " ft"
+        "inch" => " in"
+        "yard" => " yd"
+        "gram" => " g"
+        "kilogram" => " kg"
+        "pound" => " lb"
+        "ounce" => " oz"
+        "liter" => " L"
+        "milliliter" => " mL"
+        "second" => " sec"
+        "minute" => " min"
+        "hour" => " hr"
+        "day" => " days"
+        "celsius" => "°C"
+        "fahrenheit" => "°F"
+        "degree" => " deg"
+        "percent" => "%"
+        "acre" => " ac"
+        "hectare" => " ha"
+        "byte" => " byte"
+        "kilobyte" => " kB"
+        "megabyte" => " MB"
+        "gigabyte" => " GB"
+        "kilometer-per-hour" => " km/h"
+        "mile-per-hour" => " mph"
+        "meter-per-second" => " m/s"
+        _ => " $name"
+    }
+}
+
+/// Splits the digits of a whole number into groups. India counts in lakhs after the first three.
+priv fn grouped(digits: str, mark: str, lakhs: bool) -> str {
+    let n = digits.len()
+    let out = ""
+    for i in 0..n {
+        let left = n - i
+        if i > 0 && (if lakhs { left == 3 || (left > 3 && left % 2 == 1) } else { left % 3 == 0 }) { out.push(mark) }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Writes `x` as `s` asks.
+pub fn write_number(x: f64, s: NumberStyle) -> str {
+    if x.is_nan() { return "NaN" }
+    let whole = s.currency == "JPY" || s.currency == "KRW" || s.currency == "VND"
+    let least = s.least ?? if s.currency.is_empty() || whole { 0.0 } else { 2.0 }
+    let usual = if !s.currency.is_empty() { least } else { 3.0 }
+    let most = std.f64.clamp(s.most ?? std.f64.max(usual, least), 0.0, 20.0)
+    least = std.f64.clamp(least, 0.0, most)
+    let fixed = std.text.fmt_f64_fixed(std.f64.abs(x), most.to_u64())
+    let parts = std.text.split(fixed, ".")
+    let fraction = if parts.len() > 1 { parts[1].clone() } else { "" }
+    while fraction.len().to_f64() > least && fraction.ends_with("0") { fraction = fraction[0..fraction.len() - 1].clone() }
+    let (mark, point, last) = marks_of(s.locale)
+    let out = grouped(parts[0], mark, s.locale == "hi" || s.locale.ends_with("-IN"))
+    if !fraction.is_empty() { out = "$out$point$fraction" }
+    if !s.currency.is_empty() {
+        let sign = symbol_of(s.currency)
+        out = if last { "$out\u{a0}${sign.trim()}" } else { "$sign$out" }
+    } else if !s.unit.is_empty() {
+        out = "$out${unit_of(s.unit)}"
+    }
+    if x < 0.0 { "-$out" } else { out }
+}
+
+test "numbers follow the locale" {
+    assert write_number(1234567.891, NumberStyle {}) == "1,234,567.891"
+    assert write_number(1234567.891, NumberStyle { locale: "de" }) == "1.234.567,891"
+    assert write_number(1234567.0, NumberStyle { locale: "en-IN" }) == "12,34,567"
+    assert write_number(-0.5, NumberStyle { most: .Some(0.0) }) == "-1" || write_number(-0.5, NumberStyle { most: .Some(0.0) }) == "-0"
+    assert write_number(12.0, NumberStyle { least: .Some(2.0) }) == "12.00"
+}
+
+test "money and measures" {
+    assert write_number(9.5, NumberStyle { currency: "USD" }) == "$$9.50"
+    assert write_number(1200.0, NumberStyle { locale: "ko", currency: "KRW" }) == "₩1,200"
+    assert write_number(1200.0, NumberStyle { locale: "de", currency: "EUR" }) == "1.200,00\u{a0}€"
+    assert write_number(3.25, NumberStyle { unit: "kilometer" }) == "3.25 km"
+}

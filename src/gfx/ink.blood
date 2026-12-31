@@ -1,0 +1,98 @@
+/// Ways to colour things in beyond one flat colour.
+namespace bloodmap.gfx
+
+/// How a group's picture is mixed with what is under it, as CSS and the style spec define them.
+@derive(Copy, Eq, Show)
+pub enum Blend {
+    Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion
+    Hue, Saturation, Color, Luminosity, PlusLighter
+}
+
+/// The blend mode a style calls `name`.
+pub fn Blend.named(name: str) -> Blend {
+    match name {
+        "multiply" => .Multiply
+        "screen" => .Screen
+        "overlay" => .Overlay
+        "darken" => .Darken
+        "lighten" => .Lighten
+        "color-dodge" => .ColorDodge
+        "color-burn" => .ColorBurn
+        "hard-light" => .HardLight
+        "soft-light" => .SoftLight
+        "difference" => .Difference
+        "exclusion" => .Exclusion
+        "hue" => .Hue
+        "saturation" => .Saturation
+        "color" => .Color
+        "luminosity" => .Luminosity
+        "plus-lighter" => .PlusLighter
+        _ => .Normal
+    }
+}
+
+/// A linear change of colours: each of red, green and blue becomes a weighted sum of the three plus
+/// a constant.
+@derive(Copy)
+pub struct Tone { pub r: (f32, f32, f32, f32), pub g: (f32, f32, f32, f32), pub b: (f32, f32, f32, f32) }
+
+/// One vertex of a line that is coloured in along its length: where it is in the line's own plane,
+/// how far along the line, which row of the picture it is on, and how many rows from there the line
+/// may reach.
+@derive(Copy)
+pub struct Step { pub x: f64, pub y: f64, pub d: f64, pub row: f32, pub reach: f32 }
+
+/// What a line is coloured in with.
+@derive(Copy)
+pub enum Strip {
+    Ink(bloodmap.color.Rgba)
+    /// 256 colours from `inks[lut]` on, spread over `length`.
+    Ramp { lut: u64, length: f64 }
+    /// A picture repeated along the line, `per` texels to a unit. `ink` as in `Cmd.Pattern`.
+    Picture { texture: u64, src: Texels, per: f64, ink: u32 }
+}
+
+/// Numbers on a coarse grid laid over the picture: cell `x`, `y` is centred on device pixel
+/// `(x + 0.5) * step`.
+pub struct Field { pub w: u64, pub h: u64, pub step: f64, pub cells: Vec<f32> }
+
+/// The shape of the ground in one tile: for each sample how steeply it rises to the east and to the
+/// south, and how high it is.
+pub struct Relief { pub side: u64, pub east: Vec<f32>, pub south: Vec<f32>, pub height: Vec<f32> }
+
+/// Slopes and heights are looked up in a table through a square root, which is finest near 0.
+pub const SLOPES: u64 = 256
+pub const SLOPE_SPAN: f32 = 4.0
+pub const HEIGHTS: u64 = 8192
+pub const HEIGHT_SPAN: f32 = 12000.0
+
+/// Where `x`, up to `span` either way, falls among `n` entries.
+@inline
+pub fn entry(x: f32, span: f32, n: u64) -> u64 {
+    let half = n.to_f32() * 0.5
+    let k = std.f32.sqrt(std.f32.min(std.f32.abs(x) / span, 1.0)) * half
+    std.f32.clamp(if x < 0.0 { half - k } else { half + k }, 0.0, n.to_f32() - 1.0).to_u64()
+}
+
+/// The value at the middle of entry `i`.
+pub fn entry_value(i: u64, span: f64, n: u64) -> f64 {
+    let half = n.to_f64() / 2.0
+    let k = (i.to_f64() + 0.5 - half) / half
+    if k < 0.0 { -k * k * span } else { k * k * span }
+}
+
+/// What a relief is painted by.
+@derive(Copy, Eq)
+pub enum ReliefBy {
+    /// Entry `entry(south) * SLOPES + entry(east)` of the table.
+    Slope
+    Height
+}
+
+/// A colour as a premultiplied pixel.
+pub fn premixed(c: bloodmap.color.Rgba) -> u32 { packed(bloodmap.color.Rgba { r: c.r * c.a, g: c.g * c.a, b: c.b * c.a, a: c.a }) }
+
+test "table entries and their values agree" {
+    for i in [0u64, 100, 127, 128, 200, 255] { assert entry(entry_value(i, 4.0, 256).to_f32(), 4.0, 256) == i }
+    assert entry(100.0, 4.0, 256) == 255 && entry(-100.0, 4.0, 256) == 0
+}

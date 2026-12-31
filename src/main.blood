@@ -1,0 +1,131 @@
+/// `bloodmap`: renders MapLibre styles to pictures and serves an interactive map.
+namespace bloodmap
+
+/// Draw maps from MapLibre styles.
+@derive(cli.Command)
+pub struct Render {
+    @cli.Command(help: "MapLibre style: an address or a file", default: "https://tiles.openfreemap.org/styles/liberty")
+    style: str
+    @cli.Command(help: "Longitude and latitude of the centre, as LNG,LAT; by default where the style starts", default: "", allow_hyphen_values: true)
+    center: str
+    @cli.Command(short: "z", help: "Zoom level, 0 to 22", default: "")
+    zoom: str
+    @cli.Command(help: "Degrees clockwise from north", default: "", allow_hyphen_values: true)
+    bearing: str
+    @cli.Command(help: "Tilt in degrees, 0 to 85", default: "")
+    pitch: str
+    @cli.Command(help: "Degrees the camera is turned around its own axis", default: "", allow_hyphen_values: true)
+    roll: str
+    @cli.Command(help: "Picture size in CSS pixels, as WxH", default: "1024x768")
+    size: str
+    @cli.Command(help: "Device pixels per CSS pixel", default: "2")
+    scale: str
+    @cli.Command(short: "o", help: "Where to write the PNG", default: "map.png")
+    out: str
+    @cli.Command(help: "Draw the frame this many times and report the average", default: "1")
+    repeat: str
+    @cli.Command(help: "Report what each layer costs")
+    explain: bool
+}
+
+priv fn camera(r: Render, style: bloodmap.style.Style) -> bloodmap.scene.Camera fails { bloodmap.host.BadArgument } {
+    let (w, h) = bloodmap.host.two(r.size, "x", "--size")?
+    if w < 1.0 || h < 1.0 { fail bloodmap.host.BadArgument { what: "--size must be at least 1x1" } }
+    let look = bloodmap.host.Look { center: r.center.clone(), zoom: r.zoom.clone(), bearing: r.bearing.clone(), pitch: r.pitch.clone(), roll: r.roll.clone() }
+    look.camera(style, w.to_u64(), h.to_u64(), bloodmap.host.number(r.scale, "--scale")?)?
+}
+
+priv fn millis(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1.0e6, 1) }
+
+priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bloodmap.host.BadArgument, bloodmap.host.LoadError, std.sys.IoError, image.Error } {
+    let t0 = std.time.Timer.start()
+    let e = bloodmap.host.Engine.open(r.style)?
+    let cam = camera(r, e.world.style)?
+    let t1 = t0.elapsed_ms()
+    e.prepare(cam)
+    let t2 = t0.elapsed_ms()
+    let times = std.num.max(bloodmap.host.number(r.repeat, "--repeat")?.to_u64(), 1)
+    let compose: u64 = 0
+    let draw: u64 = 0
+    let wants: u64 = 0
+    let bytes: u64 = 0
+    let list = bloodmap.gfx.List.new(1, 1)
+    let frame = bloodmap.gfx.Frame { width: 0, height: 0, px: [] }
+    for _ in 0..times {
+        let t = std.time.Timer.start()
+        list = e.world.compose(cam)
+        compose += t.elapsed_ns()
+        t = std.time.Timer.start()
+        frame = bloodmap.gfx.Renderer.draw(list, e.world.assets)
+        draw += t.elapsed_ns()
+        if times > 1 {
+            t = std.time.Timer.start()
+            let _ = e.wants(cam)
+            wants += t.elapsed_ns()
+            t = std.time.Timer.start()
+            let _ = frame.bytes()
+            bytes += t.elapsed_ns()
+        }
+    }
+    if r.explain { explain(mut e, cam) }
+    let t4 = t0.elapsed_ms()
+    std.sys.Fs.write(r.out, bloodmap.host.png(frame)?)?
+    let t5 = t0.elapsed_ms()
+    for n in e.notes { std.sys.Stdio.eprintln("note: $n") }
+    std.sys.Stdio.eprintln("style ${t1} ms, data ${t2 - t1} ms, compose ${millis(compose / times)} ms, draw ${millis(draw / times)} ms, png ${t5 - t4} ms")
+    if times > 1 { std.sys.Stdio.eprintln("per frame also: wants ${millis(wants / times)} ms, bytes ${millis(bytes / times)} ms") }
+    std.sys.Stdio.eprintln("${list.cmds.len()} commands, ${list.contours.len()} contours, ${list.pts.len()} points")
+    std.sys.Stdio.write_out("${r.out}\n")?
+}
+
+/// Draws every layer by itself and prints what it takes, costliest first.
+priv fn explain(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Stdio, std.sys.Clock } {
+    let all = std.mem.take(mut e.world.style.layers)
+    let rows: Vec<(u64, str)> = []
+    for l in all {
+        e.world.style.layers = [l.clone()]
+        let compose: u64 = std.u64.MAX
+        let draw: u64 = std.u64.MAX
+        let list = bloodmap.gfx.List.new(1, 1)
+        for _ in 0..3 {
+            let t = std.time.Timer.start()
+            list = e.world.compose(cam)
+            compose = std.num.min(compose, t.elapsed_ns())
+            t = std.time.Timer.start()
+            let _ = bloodmap.gfx.Renderer.draw(list, e.world.assets)
+            draw = std.num.min(draw, t.elapsed_ns())
+        }
+        rows.push((compose + draw, "${millis(compose)} + ${millis(draw)} ms  ${list.cmds.len()} commands, ${list.contours.len()} contours, ${list.pts.len()} points  ${l.id}"))
+    }
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    for (_, text) in rows { std.sys.Stdio.eprintln(text) }
+    e.world.style.layers = all
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live } {
+        provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
+            provide { http.Client.Redirects(http.RedirectConfig {}) } {
+                provide { bloodmap.host.Files.Cached(bloodmap.host.cache_dir()) } {
+                    try {
+                        render(cli.parse<Render>(std.os.args())?)?
+                        0
+                    } catch {
+                        bloodmap.host.BadArgument { what } => complain(what),
+                        bloodmap.host.LoadError { url, why } => complain("$url: $why"),
+                        std.sys.IoError { path, .. } => complain("cannot write $path"),
+                        image.Error.Malformed => complain("cannot encode the picture"),
+                        image.Error.Unsupported => complain("cannot encode the picture"),
+                        image.Error.PixelLimit { .. } => complain("the picture is too large to encode"),
+                        u => cli.report(u),
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodmap: $what")
+    1
+}

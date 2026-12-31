@@ -1,0 +1,78 @@
+/// Lines coloured in along their length: blurred, patterned or with a gradient.
+///
+/// Each pixel looks for the nearest piece of the line, which tells how far along and how far off
+/// its middle it is. That works in the plane of the map, so it holds in perspective too.
+namespace bloodmap.soft
+
+/// What `Cmd.Along` says about one line.
+@derive(Copy)
+pub struct Course { pub steps: u64, pub end: u64, pub inv: bloodmap.gfx.Mat3, pub half: f64, pub blur: f64, pub strip: bloodmap.gfx.Strip, pub opacity: f32 }
+
+/// The colour a distance-field texel gives: `ink` (from `packed`) where it is inside the shape.
+/// `per` is texels per pixel.
+pub fn drawn(texel: u32, ink: u32, per: f32) -> u32 {
+    let d = (texel >> 24).to_f32()
+    let c = std.f32.clamp((d - 191.25) * 8.0 / 255.0 / std.f32.max(per, 0.05) + 0.5, 0.0, 1.0)
+    over(0, ink | 0xff000000, weight(c * (ink >> 24).to_f32() / 255.0))
+}
+
+/// Colours in what the mask of `b` holds.
+pub fn along(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, c: Course) {
+    if c.end < c.steps + 2 {
+        b.mask.drain { _, _, _, _ => () }
+        return
+    }
+    let top = b.top.to_f64()
+    let w = b.w
+    let steps = list.path.view_of()[c.steps..c.end]
+    // Only pieces that come near these rows matter.
+    let lo = b.top.to_f32()
+    let hi = (b.top + b.h).to_f32()
+    let near: Vec<u32> = []
+    for i in 1..steps.len() {
+        let a = steps[i - 1]
+        let z = steps[i]
+        let by = std.f32.max(a.reach, z.reach) + 2.0
+        if std.f32.max(a.row, z.row) + by >= lo && std.f32.min(a.row, z.row) - by <= hi { near.push(i.to_u32()) }
+    }
+    b.mask.drain { y, x0, x1, cover =>
+        for x in x0..x1 {
+            let (u, v) = c.inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5 + top)
+            let best = 1.0e300
+            let far_along = 0.0
+            let across = 0.0
+            for k in near {
+                let p = steps[k.to_u64() - 1]
+                let q = steps[k.to_u64()]
+                let dx = q.x - p.x
+                let dy = q.y - p.y
+                let len2 = dx * dx + dy * dy
+                let t = if len2 > 0.0 { std.f64.clamp(((u - p.x) * dx + (v - p.y) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+                let ex = u - p.x - dx * t
+                let ey = v - p.y - dy * t
+                let d2 = ex * ex + ey * ey
+                if d2 < best {
+                    best = d2
+                    far_along = p.d + (q.d - p.d) * t
+                    across = if dx * ey - dy * ex < 0.0 { -1.0f64 } else { 1.0f64 }
+                }
+            }
+            let off = std.f64.sqrt(best)
+            let a = cover * c.opacity
+            if c.blur > 0.0 { a *= std.f64.clamp((c.half - off) / c.blur, 0.0, 1.0).to_f32() }
+            if a <= 0.002 { continue }
+            let at = y * w + x
+            let ink: u32 = match c.strip {
+                .Ink(color) => bloodmap.gfx.premixed(color)
+                .Ramp { lut, length } => list.inks[lut + std.f64.clamp(far_along / length * 255.0 + 0.5, 0.0, 255.0).to_u64()]
+                .Picture { texture, src, per, ink } => {
+                    let m = std.f64.clamp(src.h / 2.0 + off * across * per, 0.0, src.h)
+                    let spot = spot_of(src)
+                    let texel = sample(assets.textures[texture], spot, wrap(far_along * per, src.w).to_f32(), m.to_f32(), true)
+                    if ink == 0 { texel } else { drawn(texel, ink, 1.0) }
+                }
+            }
+            px[at] = lay(px[at], ink, weight(a))
+        }
+    }
+}

@@ -1,0 +1,122 @@
+/// `bloodmap.bench`: how long a frame takes with many markers or many buildings.
+namespace bloodmap.bench
+
+/// Measure frame times on made-up maps.
+@derive(cli.Command)
+pub struct Bench {
+    @cli.Command(help: "Picture size in CSS pixels, as WxH", default: "1200x800")
+    size: str
+    @cli.Command(help: "Device pixels per CSS pixel", default: "2")
+    scale: str
+    @cli.Command(help: "Largest number of markers to try", default: "1000000")
+    max: str
+    @cli.Command(help: "Only cases whose name contains this", default: "")
+    only: str
+    @cli.Command(help: "Also save a picture of every case in this directory", default: "")
+    out: str
+}
+
+/// One thing to measure: a style over made-up data, seen by one camera.
+struct Case { name: str, layers: str, source: str, zoom: f64, pitch: f64, buildings: bool }
+
+priv const DOT: str = "{\"id\":\"m\",\"type\":\"circle\",\"source\":\"data\",\"paint\":{\"circle-radius\":4,\"circle-color\":\"#e6463c\",\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
+priv const TINTED: str = "{\"id\":\"m\",\"type\":\"circle\",\"source\":\"data\",\"paint\":{\"circle-radius\":[\"get\",\"size\"],\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-opacity\":0.8}}"
+priv const ICON: str = "{\"id\":\"m\",\"type\":\"symbol\",\"source\":\"data\",\"layout\":{\"icon-image\":\"pin\"}}"
+priv const ICONS: str = "{\"id\":\"m\",\"type\":\"symbol\",\"source\":\"data\",\"layout\":{\"icon-image\":\"pin\",\"icon-allow-overlap\":true}}"
+priv const SOLID: str = "{\"id\":\"b\",\"type\":\"fill-extrusion\",\"source\":\"data\",\"paint\":{\"fill-extrusion-height\":[\"get\",\"height\"],\"fill-extrusion-color\":\"#dcd8d0\",\"fill-extrusion-opacity\":0.9}}"
+
+priv fn cases() -> Vec<Case> {
+    [
+        Case { name: "circles", layers: DOT, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
+        Case { name: "circles, data-driven", layers: TINTED, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
+        Case { name: "circles, zoomed in", layers: DOT, source: "", zoom: 15.0, pitch: 45.0, buildings: false }
+        Case { name: "icons that make room", layers: ICON, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
+        Case { name: "icons, all shown", layers: ICONS, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
+        Case { name: "buildings", layers: SOLID, source: "", zoom: 14.5, pitch: 60.0, buildings: true }
+        Case { name: "buildings, up close", layers: SOLID, source: "", zoom: 16.5, pitch: 75.0, buildings: true }
+    ]
+}
+
+/// The middle one, and the one that 95 of 100 stay below.
+priv fn spread(v: Vec<f64>) -> (f64, f64) {
+    let s = v.clone()
+    s.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    (s[s.len() / 2], s[std.num.min(s.len() * 95 / 100, s.len() - 1)])
+}
+
+priv fn fixed(x: f64) -> str { std.text.fmt_f64_fixed(x, 1) }
+
+/// Frames measured per case at most, after two to warm up; slow cases stop after two seconds.
+const FRAMES: u64 = 40
+
+priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodmap.style.Error, bloodmap.host.BadArgument, std.sys.IoError, image.Error } {
+    let (w, h) = bloodmap.host.two(b.size, "x", "--size")?
+    let t = std.time.Timer.start()
+    let data = if c.buildings { city(std.f64.sqrt(n.to_f64()).to_u64()) } else { towns(n) }
+    let world = world(move data, c.source, c.layers)?
+    let setup = t.elapsed_ms()
+    let compose: Vec<f64> = []
+    let draw: Vec<f64> = []
+    let both: Vec<f64> = []
+    let run = std.time.Timer.start()
+    let last = bloodmap.gfx.Frame { width: 0, height: 0, px: [] }
+    for i in 0..FRAMES + 2 {
+        // Turning a little keeps any one frame from being special.
+        let cam = bloodmap.scene.Camera {
+            lng: LNG,
+            lat: LAT,
+            zoom: c.zoom,
+            bearing: i.to_f64() * 2.0,
+            pitch: c.pitch,
+            width: w.to_u64(),
+            height: h.to_u64(),
+            scale: bloodmap.host.number(b.scale, "--scale")?,
+        }
+        t = std.time.Timer.start()
+        let list = world.compose(cam)
+        let composed = t.elapsed_ns().to_f64() / 1.0e6
+        last = bloodmap.gfx.Renderer.draw(list, world.assets)
+        let all = t.elapsed_ns().to_f64() / 1.0e6
+        if i < 2 { continue }
+        compose.push(composed)
+        draw.push(all - composed)
+        both.push(all)
+        if run.elapsed_ms() > 2000 { break }
+    }
+    let (mid, high) = spread(both)
+    std.sys.Stdio.write_out("| ${c.name} | $n | ${fixed(spread(compose).0)} | ${fixed(spread(draw).0)} | ${fixed(mid)} | ${fixed(high)} | $setup |\n")?
+    if !b.out.is_empty() {
+        let file = "${b.out}/${c.name.replace(",", "").replace(" ", "-")}-$n.png"
+        std.sys.Fs.write(file, bloodmap.host.png(last)?)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { bloodmap.soft.Cpu } {
+            try {
+                let b = cli.parse<Bench>(std.os.args())?
+                let max = bloodmap.host.number(b.max, "--max")?.to_u64()
+                std.sys.Stdio.write_out("Milliseconds per frame at ${b.size} @${b.scale}x.\n\n| case | features | compose | draw | frame | 95th | setup |\n|---|--:|--:|--:|--:|--:|--:|\n")?
+                for c in cases() {
+                    if !b.only.is_empty() && !c.name.contains(b.only) { continue }
+                    for n in [1_000u64, 10_000, 100_000, 1_000_000] {
+                        if n <= max { measure(c, n, b)? }
+                    }
+                }
+                0
+            } catch {
+                bloodmap.host.BadArgument { what } => complain(what),
+                bloodmap.style.Error.Json { .. } | bloodmap.style.Error.NotV8 | bloodmap.style.Error.Missing { .. } => complain("a benchmark style is broken"),
+                std.sys.IoError { path, .. } => complain("cannot write $path"),
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot encode a picture"),
+                u => cli.report(u),
+            }
+        }
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodmap: $what")
+    1
+}

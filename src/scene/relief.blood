@@ -1,0 +1,184 @@
+/// Hillshade and color-relief layers: the shape of the ground made visible.
+///
+/// Every tile comes with its slopes and heights worked out, so a frame only decides which colour
+/// goes with which slope or height and leaves the lookup to the renderer.
+namespace bloodmap.scene
+
+/// Lights and colours of a hillshade layer. `azimuths` and `altitudes` are radians.
+priv struct Hill { how: str, azimuths: Vec<f64>, altitudes: Vec<f64>, shadows: Vec<bloodmap.color.Rgba>, lights: Vec<bloodmap.color.Rgba>, accent: bloodmap.color.Rgba, strength: f64 }
+
+/// A colour as four sums-to-be: red, green and blue times alpha, and alpha.
+priv fn add(mut to: bloodmap.color.Rgba, c: bloodmap.color.Rgba, k: f64) {
+    to.r += c.r * c.a * k
+    to.g += c.g * c.a * k
+    to.b += c.b * c.a * k
+    to.a += c.a * k
+}
+
+/// Which way a slope faces.
+priv fn aspect(x: f64, y: f64) -> f64 {
+    if x != 0.0 { std.f64.atan2(y, -x) } else { std.f64.PI / 2.0 * (if y > 0.0 { 1.0 } else { -1.0 }) }
+}
+
+/// How far `angle` is from facing the light, 0 to 1.
+priv fn turned(angle: f64) -> f64 { std.f64.abs(std.f64.rem_euclid(angle / std.f64.PI + 0.5, 2.0) - 1.0) }
+
+/// How directly light `i` falls on a slope.
+priv fn facing(h: Hill, i: u64, x: f64, y: f64) -> f64 {
+    let (sin_az, cos_az) = std.f64.sin_cos(h.azimuths[i] + std.f64.PI)
+    let (sin_alt, cos_alt) = std.f64.sin_cos(h.altitudes[i])
+    (sin_alt - (y * cos_az * cos_alt - x * sin_az * cos_alt)) / std.f64.sqrt(1.0 + x * x + y * y)
+}
+
+/// The premultiplied colour of ground that rises by `x` to the east and `y` to the south.
+priv fn Hill.shade(h: Hill, x0: f64, y0: f64) -> bloodmap.color.Rgba {
+    let out = bloodmap.color.CLEAR
+    if h.how == "standard" {
+        let slope = std.f64.atan(0.625 * std.f64.hypot(x0, y0))
+        let base = 1.875 - h.strength * 1.75
+        let most = 0.5 * std.f64.PI
+        // Stronger settings bend the curve so that gentle slopes show more.
+        let bent = if h.strength != 0.5 { (std.f64.pow(base, slope) - 1.0) / (std.f64.pow(base, most) - 1.0) * most } else { slope }
+        let k = std.f64.clamp(h.strength * 2.0, 0.0, 1.0)
+        let lit = turned(aspect(x0, y0) + h.azimuths[0] + std.f64.PI)
+        let side = std.f64.sin(bent) * k
+        add(mut out, h.shadows[0], (1.0 - lit) * side)
+        add(mut out, h.lights[0], lit * side)
+        add(mut out, h.accent, (1.0 - std.f64.cos(bent)) * k * (1.0 - out.a))
+        return out
+    }
+    let x = x0 * h.strength * 2.0
+    let y = y0 * h.strength * 2.0
+    let steep = std.f64.atan(std.f64.hypot(x, y))
+    match h.how {
+        "igor" => {
+            let lit = 1.0 - turned(aspect(x, y) + h.azimuths[0] + std.f64.PI)
+            let k = steep * 2.0 / std.f64.PI
+            add(mut out, h.shadows[0], k * lit)
+            add(mut out, h.lights[0], k * (1.0 - lit))
+        }
+        "combined" => {
+            let angle = std.f64.clamp(std.f64.acos(std.f64.clamp(facing(h, 0, x, y), -1.0, 1.0)), 0.0, std.f64.PI / 2.0)
+            let k = steep * 4.0 / std.f64.PI / std.f64.PI
+            add(mut out, h.shadows[0], angle * k)
+            add(mut out, h.lights[0], (std.f64.PI / 2.0 - angle) * k)
+        }
+        _ => {
+            let n = h.azimuths.len()
+            for i in 0..n {
+                let lit = std.f64.clamp(facing(h, i, x, y), 0.0, 1.0)
+                if lit > 0.5 { add(mut out, h.lights[i], (2.0 * lit - 1.0) / n.to_f64()) } else { add(mut out, h.shadows[i], (1.0 - 2.0 * lit) / n.to_f64()) }
+            }
+        }
+    }
+    out
+}
+
+/// The numbers of a property that is one number or a list of them.
+priv fn many(p: Props, key: str, fallback: f64, nowhere: bloodmap.tile.Layer) -> Vec<f64> {
+    let .Some(v) = p.value(key, 0, nowhere) else { return [fallback] }
+    if v is .Num(n) { return [n] }
+    let all = p.nums(key, 0, nowhere)
+    if all.is_empty() { [fallback] } else { all }
+}
+
+priv fn colors(p: Props, key: str, fallback: bloodmap.color.Rgba, nowhere: bloodmap.tile.Layer) -> Vec<bloodmap.color.Rgba> {
+    let .Some(v) = p.value(key, 0, nowhere) else { return [fallback] }
+    let .List(xs) = v else { return [bloodmap.style.color_of(v) ?? fallback] }
+    let out = [bloodmap.style.color_of(x) ?? fallback for x in xs]
+    if out.is_empty() { [fallback] } else { out }
+}
+
+/// Entry `i` of `all`, or the last one.
+priv fn nth<T: std.Copy>(all: Vec<T>, i: u64) -> T { all[std.num.min(i, all.len() - 1)] }
+
+priv fn Hill.of(p: Props, cam: Camera, nowhere: bloodmap.tile.Layer) -> Hill {
+    let how = p.text("hillshade-method", "standard", 0, nowhere)
+    let turn = if p.text("hillshade-illumination-anchor", "viewport", 0, nowhere) == "viewport" { cam.bearing } else { 0.0 }
+    let directions = many(p, "hillshade-illumination-direction", 335.0, nowhere)
+    let altitudes = many(p, "hillshade-illumination-altitude", 45.0, nowhere)
+    let shadows = colors(p, "hillshade-shadow-color", bloodmap.color.BLACK, nowhere)
+    let lights = colors(p, "hillshade-highlight-color", bloodmap.color.from_hex(0xffffff), nowhere)
+    let n = if how == "multidirectional" { std.num.max(std.num.max(directions.len(), altitudes.len()), std.num.max(shadows.len(), lights.len())) } else { 1 }
+    let rad = std.f64.PI / 180.0
+    Hill {
+        how,
+        azimuths: [(nth(directions, i) + turn) * rad for i in 0..n],
+        altitudes: [nth(altitudes, i) * rad for i in 0..n],
+        shadows: [nth(shadows, i) for i in 0..n],
+        lights: [nth(lights, i) for i in 0..n],
+        accent: p.color("hillshade-accent-color", bloodmap.color.BLACK, 0, nowhere),
+        strength: std.f64.clamp(p.num("hillshade-exaggeration", 0.5, 0, nowhere), 0.0, 1.0),
+    }
+}
+
+/// Lays the loaded elevation tiles of the layer's source on the ground.
+priv fn lay_tiles(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, by: bloodmap.gfx.ReliefBy, lut: u64, opacity: f64, mut list: bloodmap.gfx.List) {
+    let sharp = props.text("resampling", "linear", 0, w.nowhere) == "nearest"
+    for p in w.places(l.source, shot.stage) {
+        let .Some(relief): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
+        let side = w.assets.reliefs[relief].side.to_f64()
+        let mat = shot.ground.after(p.id.to_world(side))
+        list.cmds.push(.Relief { relief, inv: mat.inverse(), bounds: covers(mat, p.part, side, side, list), by, lut, opacity, sharp })
+    }
+}
+
+pub fn hillshade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let hill = Hill.of(props, shot.cam, w.nowhere)
+    if hill.strength <= 0.0 { return }
+    let n = bloodmap.gfx.SLOPES
+    let rows: Vec<u64> = [i for i in 0..n]
+    let table = std.tasks.par_map_dynamic(rows.view_of(), 8, { row =>
+        let y = bloodmap.gfx.entry_value(row, bloodmap.gfx.SLOPE_SPAN.to_f64(), n)
+        [bloodmap.gfx.packed(hill.shade(bloodmap.gfx.entry_value(i, bloodmap.gfx.SLOPE_SPAN.to_f64(), n), y)) for i in 0..n]
+    })
+    let lut = list.inks.len()
+    for row in table { list.inks.append_copy(row) }
+    lay_tiles(w, l, props, shot, .Slope, lut, 1.0, mut list)
+}
+
+/// Evaluates `key` at each of `inputs`, for ramps along something other than the zoom.
+pub fn ramp_at(p: Props, key: str, inputs: [f64], nowhere: bloodmap.tile.Layer) -> Vec<u32> {
+    let .Some(e) = p.map.get_view(key) else { return [0 for _ in inputs] }
+    let out: Vec<u32> = Vec.with_capacity(inputs.len())
+    for x in inputs {
+        let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom: p.zoom, feature: std.u64.MAX, input: x }, nowhere)
+        let c = if v is .Some(got) { bloodmap.style.color_of(got) ?? bloodmap.color.CLEAR } else { bloodmap.color.CLEAR }
+        out.push(bloodmap.gfx.premixed(c))
+    }
+    out
+}
+
+pub fn color_relief_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let opacity = props.num("color-relief-opacity", 1.0, 0, w.nowhere)
+    if opacity <= 0.0 || !props.has("color-relief-color") { return }
+    let n = bloodmap.gfx.HEIGHTS
+    let rows: Vec<u64> = [i for i in 0..n / 256]
+    let table = std.tasks.par_map_dynamic(rows.view_of(), 1, { row =>
+        let heights = [bloodmap.gfx.entry_value(row * 256 + i, bloodmap.gfx.HEIGHT_SPAN.to_f64(), n) for i in 0..256u64]
+        ramp_at(props, "color-relief-color", heights.view_of(), w.nowhere)
+    })
+    let lut = list.inks.len()
+    for row in table { list.inks.append_copy(row) }
+    lay_tiles(w, l, props, shot, .Height, lut, opacity, mut list)
+}
+
+test "a slope facing the light is bright and one facing away is dark" {
+    let hill = Hill {
+        how: "basic",
+        azimuths: [0.0],
+        altitudes: [std.f64.PI / 4.0],
+        shadows: [bloodmap.color.BLACK],
+        lights: [bloodmap.color.from_hex(0xffffff)],
+        accent: bloodmap.color.BLACK,
+        strength: 0.5,
+    }
+    // Light from the north: ground that falls towards the north faces it, so it rises to the south.
+    let lit = hill.shade(0.0, 1.0)
+    let dark = hill.shade(0.0, -1.0)
+    assert lit.r > 0.9 && lit.a > 0.9 && dark.r == 0.0 && dark.a > 0.9
+    for how in ["standard", "igor", "combined", "multidirectional"] {
+        let h = Hill { how: how.clone(), ..hill.clone() }
+        assert h.shade(0.0, 1.0).r > h.shade(0.0, -1.0).r
+    }
+}

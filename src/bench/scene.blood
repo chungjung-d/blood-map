@@ -1,0 +1,105 @@
+/// Made-up maps for measuring: the same every run, and nothing to download.
+namespace bloodmap.bench
+
+/// A small repeatable random generator (xorshift64*).
+pub struct Dice { state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed * 2 + 1 } }
+
+/// Uniform in 0..1.
+@overflow(wrap)
+pub fn Dice.roll(mut d: Dice) -> f64 {
+    d.state = d.state ^ (d.state >> 12)
+    d.state = d.state ^ (d.state << 25)
+    d.state = d.state ^ (d.state >> 27)
+    ((d.state * 0x2545f4914f6cdd1d) >> 11).to_f64() / 9_007_199_254_740_992.0
+}
+
+/// Around zero, mostly within 1: close to a normal distribution.
+priv fn Dice.bell(mut d: Dice) -> f64 { (d.roll() + d.roll() + d.roll() + d.roll() - 2.0) * 1.2 }
+
+pub const LNG: f64 = 126.978
+pub const LAT: f64 = 37.5665
+
+/// `n` points in thirty towns within about 20 km, with a `kind` (0 to 4) and a `size` each.
+pub fn towns(n: u64) -> bloodmap.tile.Tile {
+    let dice = Dice.new(7)
+    let centers: Vec<(f64, f64, f64)> = [(LNG + dice.bell() * 0.13, LAT + dice.bell() * 0.1, 0.008 + dice.roll() * 0.04) for _ in 0..30]
+    let l = bloodmap.tile.Layer.new("", bloodmap.tile.GEOJSON_EXTENT)
+    l.keys = ["kind", "size"]
+    for k in 0..5 { l.values.push(.Num(k.to_f64())) }
+    for k in 0..8 { l.values.push(.Num(k.to_f64() + 2.0)) }
+    for i in 0..n {
+        let (x, y, spread) = centers[(dice.roll() * 30.0).to_u64()]
+        let at = bloodmap.tile.mercator(x + dice.bell() * spread, y + dice.bell() * spread * 0.8)
+        let p = bloodmap.tile.Pt { x: at.x * l.extent, y: at.y * l.extent }
+        let tag = l.tags.len()
+        let part = l.parts.len() - 1
+        for t in [0u32, (dice.roll() * 5.0).to_u32(), 1u32, 5 + (dice.roll() * 8.0).to_u32()] { l.tags.push(t) }
+        l.pts.push(p)
+        l.end_part()
+        l.features.push(bloodmap.tile.Feature { id: i.to_f64(), has_id: true, kind: .Point, tags: (tag, tag + 4), parts: (part, part + 1), bounds: bloodmap.tile.Box2.empty().with(p) })
+    }
+    l.build_index()
+    bloodmap.tile.Tile.new([move l])
+}
+
+/// A grid city of `side` by `side` blocks, about 45 m apart, with a tall middle.
+pub fn city(side: u64) -> bloodmap.tile.Tile {
+    let dice = Dice.new(11)
+    let l = bloodmap.tile.Layer.new("", bloodmap.tile.GEOJSON_EXTENT)
+    l.keys = ["height"]
+    let mid = bloodmap.tile.mercator(LNG, LAT)
+    // Tile units per metre at this latitude.
+    let metre = l.extent / 40_075_016.7 / std.f64.cos(LAT * std.f64.PI / 180.0)
+    for i in 0..side * side {
+        let u = (i % side).to_f64() - side.to_f64() / 2.0
+        let v = (i / side).to_f64() - side.to_f64() / 2.0
+        let near = std.f64.exp(-(u * u + v * v) / (side * side).to_f64() * 12.0)
+        let height = 6.0 + dice.roll() * 14.0 + near * dice.roll() * dice.roll() * 220.0
+        let w = (14.0 + dice.roll() * 8.0) * metre
+        let h = (14.0 + dice.roll() * 8.0) * metre
+        let x = mid.x * l.extent + u * 45.0 * metre
+        let y = mid.y * l.extent + v * 45.0 * metre
+        let bounds = bloodmap.tile.Box2.empty()
+        let ring: Vec<(f64, f64)> = [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h), (x - w, y - h)]
+        for (px, py) in ring {
+            let p = bloodmap.tile.Pt { x: px, y: py }
+            bounds = bounds.with(p)
+            l.pts.push(p)
+        }
+        l.end_part()
+        l.values.push(.Num(height))
+        l.tags.push(0)
+        l.tags.push(i.to_u32())
+        l.features.push(bloodmap.tile.Feature { id: 0.0, has_id: false, kind: .Polygon, tags: (i * 2, i * 2 + 2), parts: (i, i + 1), bounds })
+    }
+    l.build_index()
+    bloodmap.tile.Tile.new([move l])
+}
+
+/// A round pin with a white rim, `side` texels wide.
+priv fn pin(side: u64) -> bloodmap.gfx.Texture {
+    let rgba: Vec<u8> = []
+    let mid = side.to_f64() / 2.0
+    for i in 0..side * side {
+        let dx = (i % side).to_f64() + 0.5 - mid
+        let dy = (i / side).to_f64() + 0.5 - mid
+        let r = std.f64.hypot(dx, dy)
+        let ink = std.f64.clamp(mid * 0.75 - r + 0.5, 0.0, 1.0)
+        let all = std.f64.clamp(mid * 0.95 - r + 0.5, 0.0, 1.0)
+        for c in [230.0f64, 70.0, 50.0] { rgba.push((255.0 + (c - 255.0) * ink).to_u8()) }
+        rgba.push((all * 255.0).to_u8())
+    }
+    bloodmap.gfx.Texture.from_rgba(side, side, rgba)
+}
+
+/// A world with one source, `data`, and the style layers `layers` (JSON, comma separated).
+pub fn world(move data: bloodmap.tile.Tile, source: str, layers: str) -> bloodmap.scene.World fails { bloodmap.style.Error } {
+    let text = "{\"version\":8,\"sources\":{\"data\":{\"type\":\"geojson\"$source}},\"layers\":[{\"id\":\"paper\",\"type\":\"background\",\"paint\":{\"background-color\":\"#f2efe9\"}},$layers]}"
+    let w = bloodmap.scene.World.new(bloodmap.style.read(std.bytes.of_str(text))?)
+    w.tiles.insert(bloodmap.scene.tile_key("data", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }), data)
+    let index: Option<std.json.Value> = try std.json.Value.parse_bytes(std.bytes.of_str("{\"pin\":{\"x\":0,\"y\":0,\"width\":40,\"height\":40,\"pixelRatio\":2}}"))
+    if index is .Some(j) { w.add_sprite("", j, pin(40)) }
+    w
+}

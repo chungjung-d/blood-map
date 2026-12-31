@@ -1,0 +1,201 @@
+/// Changing a map while it runs: the counterparts of MapLibre's `Map` methods. Values are JSON as
+/// in a style document.
+namespace bloodmap.host
+
+pub enum ControlError { NoLayer { id: str }, NoSource { name: str }, Bad { what: str }, Load(LoadError) }
+
+pub fn ControlError.message(e: ControlError) -> str {
+    match e {
+        .NoLayer(id) => "there is no layer `$id`"
+        .NoSource(name) => "there is no source `$name`"
+        .Bad(what) => "$what is not supported"
+        .Load(l) => "${l.url}: ${l.why}"
+    }
+}
+
+priv fn Engine.layer_at(e: Engine, id: str) -> u64 fails { ControlError } {
+    let .Some(i) = e.world.style.layers.find_index({ l => l.id == id }) else { fail .NoLayer(id.clone()) }
+    i
+}
+
+/// A number no layer has had.
+priv fn Engine.next_serial(e: Engine) -> u64 {
+    let most: u64 = 0
+    for l in e.world.style.layers { most = std.num.max(most, l.serial) }
+    std.num.max(most, e.serials) + 1
+}
+
+/// Works out again what the layers of `source` show in the tiles already here.
+priv fn Engine.resift(mut e: Engine, source: str, serial: u64) {
+    let sifts = [s.clone() for s in e.world.sifts() if s.is_for(serial)]
+    if sifts.is_empty() { return }
+    e.world.tiles.for_each_mut { k, t => if k.starts_with("$source/") { bloodmap.scene.sort_out(mut t, source, sifts.view_of()) } }
+}
+
+/// Adds a source, loading what it needs before its first tile.
+pub fn Engine.add_source(mut e: Engine, name: str, j: std.json.Value) needs { Files } fails { ControlError } {
+    let s = bloodmap.style.Source.from_json(name, j) catch { u => fail .Bad(u.what) }
+    e.remove_source(name)
+    e.world.style.sources.push(move s)
+    e.open_source(e.world.style.sources.len() - 1) catch { l => fail .Load(l) }
+}
+
+/// Removes a source with its tiles. Layers that use it stay and show nothing.
+pub fn Engine.remove_source(mut e: Engine, name: str) {
+    let .Some(i) = e.world.style.sources.find_index({ s => s.name == name }) else { return }
+    let _ = try e.world.style.sources.remove(i)
+    e.world.tiles.retain({ k, _ => !k.starts_with("$name/") })
+    let old: Vec<str> = [k.clone() for k in e.world.reliefs.keys() if k.starts_with("$name/")]
+    for k in old { e.world.drop_dem(k) }
+    let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if k.starts_with("$name/")]
+    for k in gone { if e.world.rasters.remove(k) is .Some(at) { e.drop_texture(at) } }
+    if e.world.pictures.remove(name) is .Some(at) { e.drop_texture(at) }
+}
+
+/// Replaces the content of a GeoJSON source.
+pub fn Engine.set_data(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
+    let .Some(i) = e.world.style.sources.find_index({ s => s.name == name && s.kind is .GeoJson }) else { fail .NoSource(name.clone()) }
+    let s = e.world.style.sources[i].clone()
+    e.take_geojson(s, j)
+}
+
+/// Moves the corners of an image source, clockwise from the top left, in degrees.
+pub fn Engine.set_corners(mut e: Engine, name: str, move corners: Vec<(f64, f64)>) fails { ControlError } {
+    let .Some(i) = e.world.style.sources.find_index({ s => s.name == name }) else { fail .NoSource(name.clone()) }
+    e.world.style.sources[i].corners = move corners
+}
+
+/// Adds a layer in front of all others, or behind the layer `before` unless that is empty.
+pub fn Engine.add_layer(mut e: Engine, j: std.json.Value, before: str) fails { ControlError } {
+    let notes: Vec<str> = []
+    let read = bloodmap.style.Layer.from_json(j, mut notes)
+    let .Some(l) = move read else { fail .Bad(if notes.is_empty() { "the layer" } else { notes[0].clone() }) }
+    e.notes.append_move(notes)
+    let _ = try e.remove_layer(l.id)
+    l.serial = e.next_serial()
+    e.serials = l.serial
+    let at = if before.is_empty() { e.world.style.layers.len() } else { e.layer_at(before)? }
+    let source = l.source.clone()
+    let serial = l.serial
+    let _ = try e.world.style.layers.insert(at, move l)
+    e.resift(source, serial)
+}
+
+pub fn Engine.remove_layer(mut e: Engine, id: str) fails { ControlError } {
+    let i = e.layer_at(id)?
+    let serial = e.world.style.layers[i].serial
+    let _ = try e.world.style.layers.remove(i)
+    e.world.tiles.for_each_mut { _, t => let _ = t.picks.remove(serial) }
+}
+
+/// Moves a layer behind `before`, or to the front when that is empty.
+pub fn Engine.move_layer(mut e: Engine, id: str, before: str) fails { ControlError } {
+    let i = e.layer_at(id)?
+    let l = e.world.style.layers[i].clone()
+    let _ = try e.world.style.layers.remove(i)
+    let at = if before.is_empty() { e.world.style.layers.len() } else { e.layer_at(before)? }
+    let _ = try e.world.style.layers.insert(at, move l)
+}
+
+/// Replaces the filter of a layer; null shows everything.
+pub fn Engine.set_filter(mut e: Engine, id: str, j: std.json.Value) fails { ControlError } {
+    let i = e.layer_at(id)?
+    let keep: Option<bloodmap.style.Expr> = .None
+    if !j.is_null() {
+        let made = bloodmap.style.filter(j) catch { u => fail .Bad(u.what) }
+        keep = .Some(made)
+    }
+    let old = e.world.style.layers[i].serial
+    let serial = e.next_serial()
+    e.serials = serial
+    e.world.style.layers[i].filter = move keep
+    e.world.style.layers[i].serial = serial
+    e.world.tiles.for_each_mut { _, t => let _ = t.picks.remove(old) }
+    e.resift(e.world.style.layers[i].source.clone(), serial)
+}
+
+/// Sets a paint or layout property; null restores its default. Paint changes glide as the style's
+/// `transition` says, by the clock in `Engine.tick`.
+pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) fails { ControlError } {
+    let i = e.layer_at(id)?
+    if j.is_null() {
+        let _ = e.world.style.layers[i].props.remove(key)
+        let _ = e.world.style.layers[i].fades.remove(key)
+        return
+    }
+    let made = bloodmap.style.property(key, j) catch { u => fail .Bad(u.what) }
+    e.world.style.layers[i].set(key, made, e.world.style.glide, e.world.now)
+}
+
+/// Shows a layer from `least` zoom up to, not including, `most`.
+pub fn Engine.set_zoom_range(mut e: Engine, id: str, least: f64, most: f64) fails { ControlError } {
+    let i = e.layer_at(id)?
+    e.world.style.layers[i].min_zoom = least
+    e.world.style.layers[i].max_zoom = most
+}
+
+/// Merges the object `j` into the state of feature `id`, which `feature-state` reads.
+pub fn Engine.set_feature_state(mut e: Engine, source: str, layer: str, id: str, j: std.json.Value) {
+    let .Object { keys, values } = j else { return }
+    let place = "$source\n$layer"
+    let all = e.world.states.take_or(place, Map.new())
+    let mine = all.take_or(id, Map.new())
+    for i in 0..keys.len() { mine.insert(keys.get(i).clone(), bloodmap.Value.from_json(values.get(i))) }
+    all.insert(id.clone(), mine.clone())
+    e.world.states.insert(place, all)
+    e.world.tiles.for_each_mut { k, t =>
+        if k.starts_with("$source/") { for l in mut t.layers { if l.name == layer { l.states.insert(id.clone(), mine.clone()) } } }
+    }
+}
+
+/// Forgets the state of feature `id`, or of every feature of the source layer when that is empty.
+pub fn Engine.remove_feature_state(mut e: Engine, source: str, layer: str, id: str) {
+    let place = "$source\n$layer"
+    let all: Map<str, Map<str, bloodmap.Value>> = e.world.states.take_or(place, Map.new())
+    if id.is_empty() { all = Map.new() } else { let _ = all.remove(id) }
+    e.world.states.insert(place, all.clone())
+    e.world.tiles.for_each_mut { k, t => if k.starts_with("$source/") { for l in mut t.layers { if l.name == layer { l.states = all.clone() } } } }
+}
+
+/// Sets what `global-state` reads; null restores the style's default.
+pub fn Engine.set_global_state(mut e: Engine, key: str, j: std.json.Value) {
+    if j.is_null() { let _ = e.world.state.remove(key) } else { e.world.state.insert(key.clone(), bloodmap.Value.from_json(j)) }
+}
+
+/// Adds a picture (PNG, JPEG or WebP) as icon `name`. `options` as in a sprite's index.
+pub fn Engine.add_image(mut e: Engine, name: str, bytes: [u8], options: std.json.Value) fails { ControlError } {
+    match move texture(bytes) {
+        .Some(t) => e.world.add_image(name, t, options)
+        .None => fail .Bad("the picture `$name`")
+    }
+}
+
+/// Tells the engine what time it is, in milliseconds on any clock that only counts up.
+pub fn Engine.tick(mut e: Engine, now: f64) { e.world.now = now }
+
+test "layers, filters and state change while the map is up" {
+    let bytes = std.bytes.of_str(r##"{"version":8,"sources":{"p":{"type":"geojson","data":{"type":"FeatureCollection","features":[
+        {"type":"Feature","id":1,"properties":{"a":1},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","id":2,"properties":{"a":2},"geometry":{"type":"Point","coordinates":[1,0]}}]}}},
+        "layers":[{"id":"dots","type":"circle","source":"p","filter":["==",["get","a"],1]}]}"##)
+    let style = bloodmap.style.read(bytes) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    provide { Files.Fixture(Map.new()) } {
+        e.open_source(0) catch { _ => fail std.Malformed { at: 0 } }
+    }
+    let key = "p/0/0/0"
+    let serial = e.world.style.layers[0].serial
+    assert e.world.tiles.get(key)?.picks.get_cloned(serial) == .Some([0])
+    e.set_filter("dots", std.json.Value.parse(r#"["==",["get","a"],2]"#)?) catch { _ => fail std.Malformed { at: 0 } }
+    let next = e.world.style.layers[0].serial
+    assert next != serial && e.world.tiles.get(key)?.picks.get_cloned(next) == .Some([1]) && e.world.tiles.get(key)?.picks.get_cloned(serial).is_none()
+    e.set_feature_state("p", "", "2", std.json.Value.parse(r#"{"hot":true}"#)?)
+    assert e.world.tiles.get(key)?.layers[0].state(1, "hot").same(.Bool(true)) && e.world.tiles.get(key)?.layers[0].state(0, "hot") is .Null
+    e.add_layer(std.json.Value.parse(r#"{"id":"under","type":"circle","source":"p"}"#)?, "dots") catch { _ => fail std.Malformed { at: 0 } }
+    assert e.world.style.layers[0].id == "under" && e.world.style.layers[1].id == "dots"
+    e.move_layer("under", "") catch { _ => fail std.Malformed { at: 0 } }
+    assert e.world.style.layers[1].id == "under"
+    assert (try e.remove_layer("nope")).is_err()
+    e.remove_source("p")
+    assert e.world.tiles.is_empty()
+}

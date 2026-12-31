@@ -1,0 +1,214 @@
+/// Everything a frame can draw from: the style plus whatever data has arrived so far.
+namespace bloodmap.scene
+
+@derive(Copy)
+pub struct Glyph {
+    /// Index into `Assets.glyphs`, or `.None` for blank glyphs such as the space.
+    pub sdf: Option<u64>
+    pub w: f64
+    pub h: f64
+    pub left: f64
+    pub top: f64
+    pub advance: f64
+}
+
+pub struct World {
+    pub style: bloodmap.style.Style
+    /// Decoded tiles by `source/z/x/y`. A missing tile is simply not there yet.
+    pub tiles: Map<str, bloodmap.tile.Tile>
+    /// Raster tiles by the same key, as texture indices.
+    pub rasters: Map<str, u64>
+    /// Glyphs by `fontstack`, then code point.
+    pub fonts: Map<str, Map<u32, Glyph>>
+    pub icons: Map<str, Icon>
+    /// The texture all icons are on.
+    pub sprite: Option<u64>
+    pub shelf: Shelf
+    pub stretches: Vec<Stretch>
+    /// Elevation tiles: heights here, what renderers need at the same places in `Assets.reliefs`.
+    pub dems: Vec<bloodmap.tile.Dem>
+    /// Where the tile with a key like those of `tiles` is among them, and which places are free.
+    pub reliefs: Map<str, u64>
+    priv spare: Vec<u64>
+    /// When raster tiles arrived, for fading them in.
+    pub births: Map<str, f64>
+    /// Pictures of image sources by the source's name.
+    pub pictures: Map<str, u64>
+    /// What the application said about features: by source, source layer (`source` and `layer` with
+    /// a line break between) and id.
+    pub states: Map<str, Map<str, Map<str, bloodmap.Value>>>
+    /// Milliseconds on a clock that only counts up; what moves by itself goes by this.
+    pub now: f64
+    /// Global state the application set, over the defaults of the style.
+    pub state: Map<str, bloodmap.Value>
+    pub assets: bloodmap.gfx.Assets
+    /// An empty layer for evaluating properties that belong to no feature.
+    pub nowhere: bloodmap.tile.Layer
+}
+
+pub fn World.new(move style: bloodmap.style.Style) -> World {
+    World {
+        style,
+        tiles: Map.new(),
+        rasters: Map.new(),
+        fonts: Map.new(),
+        icons: Map.new(),
+        sprite: .None,
+        shelf: Shelf.new(),
+        stretches: [],
+        dems: [],
+        reliefs: Map.new(),
+        spare: [],
+        births: Map.new(),
+        pictures: Map.new(),
+        states: Map.new(),
+        now: 0.0,
+        state: Map.new(),
+        assets: bloodmap.gfx.Assets.new(),
+        nowhere: bloodmap.tile.Layer.new("", 4096.0),
+    }
+}
+
+/// What expressions can know about a frame before looking at any feature.
+pub fn World.moment(w: World, cam: Camera) -> bloodmap.style.Moment {
+    let state = w.style.state.clone()
+    w.state.for_each { k, v => state.insert(k.clone(), v.clone()) }
+    bloodmap.style.Moment { zoom: cam.zoom, pitch: cam.pitch, bearing: cam.bearing, state, now: w.now }
+}
+
+pub fn tile_key(source: str, t: TileId) -> str { "$source/${t.z}/${t.column()}/${t.y}" }
+
+pub fn World.source(w: World, name: str) -> Option<view bloodmap.style.Source> from { w } {
+    let .Some(i) = w.style.sources.find_index({ s => s.name == name }) else { return .None }
+    .Some(w.style.sources[i])
+}
+
+/// Takes a decoded tile of source `s`. Everything about it that depends on where it is or on the
+/// source is settled here, before anything looks at its features.
+pub fn World.settle(w: World, s: str, id: TileId, mut t: bloodmap.tile.Tile) {
+    let .Some(src) = w.source(s) else { return }
+    locate(mut t, src, id)
+    for l in mut t.layers { if w.states.get_view("$s\n${l.name}") is .Some(all) { l.states = all.to_owned() } }
+}
+
+/// Takes elevation tile `id` of source `s`, with what `Dem.relief` made of it, and joins its edges
+/// to the neighbours already here.
+pub fn World.add_dem(mut w: World, s: str, id: TileId, move d: bloodmap.tile.Dem, move r: bloodmap.gfx.Relief) {
+    for i in 0..9i64 {
+        let dx = i % 3 - 1
+        let dy = i / 3 - 1
+        if dx == 0 && dy == 0 { continue }
+        let key = tile_key(s, TileId { z: id.z, x: id.x + dx, y: id.y + dy })
+        let .Some(at): Option<u64> = w.reliefs.get_cloned(key) else { continue }
+        let other = std.mem.replace(mut w.dems[at], bloodmap.tile.Dem.none())
+        d.border(other, dx, dy)
+        other.border(d, -dx, -dy)
+        if other.side == d.side { other.refresh(mut w.assets.reliefs[at], id.z, id.y + dy, edge(-dx, d.side), edge(-dy, d.side)) }
+        d.refresh(mut r, id.z, id.y, edge(dx, d.side), edge(dy, d.side))
+        w.dems[at] = move other
+    }
+    let key = tile_key(s, id)
+    w.drop_dem(key)
+    let slot = w.spare.try_pop()
+    let at = slot ?? w.assets.reliefs.len()
+    if at < w.assets.reliefs.len() {
+        w.assets.reliefs[at] = move r
+        w.dems[at] = move d
+    } else {
+        w.assets.reliefs.push(move r)
+        w.dems.push(move d)
+    }
+    w.reliefs.insert(key, at)
+}
+
+/// The samples along the side that faces a neighbour `d` tiles over.
+priv fn edge(d: i64, n: u64) -> (u64, u64) { if d < 0 { (0, 1) } else if d > 0 { (n - 1, n) } else { (0, n) } }
+
+pub fn World.drop_dem(mut w: World, key: str) {
+    if w.reliefs.remove(key) is .Some(at) {
+        w.assets.reliefs[at] = bloodmap.gfx.Relief { side: 0, east: [], south: [], height: [] }
+        w.dems[at] = bloodmap.tile.Dem.none()
+        w.spare.push(at)
+    }
+}
+
+/// Tells the layers of `t` where they lie and what their features are called.
+pub fn locate(mut t: bloodmap.tile.Tile, s: bloodmap.style.Source, id: TileId) {
+    let side = 1.0 / std.f64.exp2(id.z.to_f64())
+    for l in mut t.layers {
+        l.origin = bloodmap.tile.Pt { x: id.x.to_f64() * side, y: id.y.to_f64() * side }
+        l.unit = side / l.extent
+        l.promote = s.promoted(l.name)
+    }
+}
+
+/// The style layers `cam` can see, in paint order.
+pub fn World.shown(w: World, cam: Camera) -> Vec<u64> {
+    let m = w.moment(cam)
+    [i for i in 0..w.style.layers.len() if cam.zoom >= w.style.layers[i].min_zoom && cam.zoom < w.style.layers[i].max_zoom && !w.is_hidden(w.style.layers[i], m)]
+}
+
+priv fn World.is_hidden(w: World, l: bloodmap.style.Layer, m: bloodmap.style.Moment) -> bool {
+    let .Some(e) = l.props.get_view("visibility") else { return false }
+    e.during(m, w.nowhere) is .Lit(.Str(s)) && s == "none"
+}
+
+/// Whether a raster tile is still fading in.
+priv fn World.is_growing(w: World) -> bool {
+    let out = false
+    w.births.for_each { _, born => if w.now - born < 300.0 { out = true } }
+    out
+}
+
+/// Whether the picture changes though the camera does not.
+pub fn World.is_restless(w: World) -> bool { w.style.layers.any({ l => l.is_fading(w.now) }) || w.is_growing() }
+
+/// Reads one glyph range (a fontstack PBF) into `fonts`.
+pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Error } {
+    let r = proto.Reader.new(bytes, .standard())?
+    let table = w.fonts.take_or(stack, Map.new())
+    while r.next(bytes)? is .Some(f) {
+        if f.number() != 1 { continue }
+        let s = r.child(bytes, f)?
+        while s.next(bytes)? is .Some(g) {
+            if g.number() != 3 { continue }
+            let (id, glyph) = read_glyph(mut w.assets, s.child(bytes, g)?, bytes)?
+            table.insert(id, glyph)
+        }
+    }
+    w.fonts.insert(stack.clone(), move table)
+}
+
+/// Texels of padding around every glyph bitmap.
+pub const BORDER: f64 = 3.0
+
+priv fn read_glyph(mut assets: bloodmap.gfx.Assets, r0: proto.Reader, data: [u8]) -> (u32, Glyph) fails { proto.Error } {
+    let r = r0.clone()
+    let id: u32 = 0
+    let w: u32 = 0
+    let h: u32 = 0
+    let left: i32 = 0
+    let top: i32 = 0
+    let advance: u32 = 0
+    let dist: Vec<u8> = []
+    while r.next(data)? is .Some(f) {
+        match f.number() {
+            1 => { id = r.uint32(data, f)? }
+            2 => { dist = r.bytes(data, f)? }
+            3 => { w = r.uint32(data, f)? }
+            4 => { h = r.uint32(data, f)? }
+            5 => { left = r.sint32(data, f)? }
+            6 => { top = r.sint32(data, f)? }
+            7 => { advance = r.uint32(data, f)? }
+            _ => ()
+        }
+    }
+    let gw = w.to_u64() + 6
+    let gh = h.to_u64() + 6
+    let sdf: Option<u64> = .None
+    if w > 0 && h > 0 && dist.len() == gw * gh {
+        sdf = .Some(assets.glyphs.len())
+        assets.glyphs.push(bloodmap.gfx.Sdf { w: gw, h: gh, dist })
+    }
+    (id, Glyph { sdf, w: w.to_f64(), h: h.to_f64(), left: left.to_f64(), top: top.to_f64(), advance: advance.to_f64() })
+}

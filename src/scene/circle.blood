@@ -1,0 +1,132 @@
+/// Circle layers: dots, up to millions of them.
+namespace bloodmap.scene
+
+/// Dots worked out together by one thread.
+const DOTS: u64 = 4096
+
+/// How the circles of a layer look, with everything that is the same for all of them settled.
+priv struct Look { radius: Dial, blur: Dial, color: Tint, opacity: Dial, rim: Dial, rim_color: Tint, rim_opacity: Dial, shrink: bool, flat: bool }
+
+priv fn Look.of(p: Props, nowhere: bloodmap.tile.Layer) -> Look {
+    Look {
+        radius: p.dial("circle-radius", 5.0),
+        blur: p.dial("circle-blur", 0.0),
+        color: p.tint("circle-color", bloodmap.color.BLACK),
+        opacity: p.dial("circle-opacity", 1.0),
+        rim: p.dial("circle-stroke-width", 0.0),
+        rim_color: p.tint("circle-stroke-color", bloodmap.color.BLACK),
+        rim_opacity: p.dial("circle-stroke-opacity", 1.0),
+        // Far circles are drawn smaller unless told otherwise.
+        shrink: p.text("circle-pitch-scale", "map", 0, nowhere) != "viewport",
+        flat: p.text("circle-pitch-alignment", "viewport", 0, nowhere) == "map",
+    }
+}
+
+/// A circle lying on the ground, as a polygon around `(x, y)` with a radius in CSS pixels.
+priv fn lying(fit: Fit, m: bloodmap.gfx.Mat3, p: bloodmap.tile.Pt, r: f64, mut list: bloodmap.gfx.List) {
+    let n = std.f64.clamp(std.f64.ceil(r * 1.5) + 8.0, 12.0, 96.0)
+    let i = 0.0
+    while i < n {
+        let (sin, cos) = std.f64.sin_cos(i / n * std.f64.TAU)
+        let u = p.x + cos * r / fit.unit
+        let v = p.y + sin * r / fit.unit
+        if m.w(u, v) < 0.1 { break }
+        let (x, y) = m.apply(u, v)
+        list.point(x, y)
+        i += 1.0
+    }
+    list.close()
+}
+
+pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let look = Look.of(props, w.nowhere)
+    let cam = shot.cam
+    let s = cam.scale
+    let keep = keep_of(w, l, shot)
+    for sheet in w.sheets(l, shot) {
+        let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
+        let src = tile.layers[sheet.layer]
+        let fit = sheet.fit
+        let by = shift_of(w, props, "circle-translate", shot.cam)
+        let mat = moved(fit.mat, by, s)
+        let found = nearby(tile, sheet.layer, l, fit.view.grow(64.0 / fit.unit), cam.zoom)
+        let ids = in_order(found.ids, props, "circle-sort-key", src)
+        let sifted = found.sifted
+        let starts: Vec<u64> = [i * DOTS for i in 0..(ids.len() + DOTS - 1) / DOTS]
+        let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
+            let part = bloodmap.gfx.List.new(list.width, list.height)
+            for k in from..std.num.min(from + DOTS, ids.len()) {
+                let f = ids[k].to_u64()
+                if !sifted && !passes(keep, cam.zoom, f, src) { continue }
+                circles(w, src, f, look, shot, fit, mat, by, mut part)
+            }
+            part
+        })
+        let first = list.dots.len()
+        for part in parts { list.append(part) }
+        let to = list.dots.len()
+        if to > first { list.cmds.push(.Dots { from: first, to }) }
+    }
+}
+
+priv fn circles(
+    w: World,
+    src: bloodmap.tile.Layer,
+    f: u64,
+    look: Look,
+    shot: Shot,
+    fit: Fit,
+    level: bloodmap.gfx.Mat3,
+    by: (f64, f64),
+    mut list: bloodmap.gfx.List,
+) {
+    let zoom = shot.cam.zoom
+    let r = look.radius.at(zoom, f, src)
+    let rim = look.rim.at(zoom, f, src)
+    if r + rim <= 0.0 { return }
+    let color = faded(look.color.at(zoom, f, src), look.opacity.at(zoom, f, src))
+    let edge = faded(look.rim_color.at(zoom, f, src), look.rim_opacity.at(zoom, f, src))
+    let blur = look.blur.at(zoom, f, src)
+    let feature = src.features[f]
+    let hilly = shot.is_hilly()
+    for part in feature.parts.0..feature.parts.1 {
+        for q in src.part(part) {
+            if !(q.x >= fit.clip.x0 && q.x < fit.clip.x1 && q.y >= fit.clip.y0 && q.y < fit.clip.y1) { continue }
+            let mat = level
+            if hilly {
+                let (u, v) = fit.to_world.apply(q.x, q.y)
+                let p = bloodmap.tile.Pt { x: u, y: v }
+                if shot.stage.hides(w, p, 0.0) { continue }
+                mat = moved(shot.stage.above(w, p, 0.0).after(fit.to_world), by, shot.cam.scale)
+            }
+            let far = mat.w(q.x, q.y)
+            if far < 0.1 { continue }
+            let (x, y) = mat.apply(q.x, q.y)
+            let size = shot.cam.scale / if look.shrink { far } else { 1.0 }
+            let out = (r + rim) * size + 1.0
+            if x < -out || y < -out || x > shot.width + out || y > shot.height + out { continue }
+            if look.flat && shot.cam.pitch > 0.0 {
+                // On the ground, constant size on screen means growing with distance.
+                let k = if look.shrink { 1.0 } else { far }
+                if rim > 0.0 {
+                    let from = list.mark()
+                    lying(fit, mat, q, (r + rim) * k, mut list)
+                    list.fill(from, shot.fade(edge, far))
+                }
+                let from = list.mark()
+                lying(fit, mat, q, r * k, mut list)
+                list.fill(from, shot.fade(color, far))
+                continue
+            }
+            list.dots.push(bloodmap.gfx.Dot {
+                x: x.to_f32(),
+                y: y.to_f32(),
+                r: (r * size).to_f32(),
+                rim: (rim * size).to_f32(),
+                soft: (blur * (r + rim) * size).to_f32(),
+                ink: bloodmap.gfx.packed(shot.fade(color, far)),
+                edge: bloodmap.gfx.packed(shot.fade(edge, far)),
+            })
+        }
+    }
+}

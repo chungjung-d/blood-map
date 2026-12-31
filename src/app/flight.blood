@@ -1,0 +1,67 @@
+/// A flight around the starting point that measures how smoothly the window keeps up.
+namespace bloodmap.app
+
+/// Seconds given to loading before the flight starts.
+const WARM_UP: f64 = 3.0
+
+pub struct Flight {
+    pub seconds: f64
+    from: bloodmap.scene.Camera
+    clock: std.time.Timer
+    last: std.time.Timer
+    gaps: Vec<f64>
+    draws: Vec<f64>
+    widths: Vec<f64>
+}
+
+pub fn Flight.new(from: bloodmap.scene.Camera, seconds: f64) -> Flight needs { std.sys.Clock } {
+    Flight { seconds, from, clock: std.time.Timer.start(), last: std.time.Timer.start(), gaps: [], draws: [], widths: [] }
+}
+
+/// Seconds in the air; negative while still loading.
+pub fn Flight.time(f: Flight) -> f64 needs { std.sys.Clock } { f.clock.elapsed_ns().to_f64() / 1.0e9 - WARM_UP }
+
+pub fn Flight.is_over(f: Flight) -> bool needs { std.sys.Clock } { f.time() > f.seconds }
+
+/// Where the camera is now: turning, drifting and changing height, in a window like `c`.
+pub fn Flight.camera(f: Flight, c: bloodmap.scene.Camera) -> bloodmap.scene.Camera needs { std.sys.Clock } {
+    let t = std.f64.max(f.time(), 0.0)
+    let from = f.from
+    let reach = 0.012 * std.f64.exp2(14.0 - from.zoom)
+    bloodmap.scene.Camera {
+        lng: from.lng + reach * std.f64.sin(t),
+        lat: from.lat + reach / 2.0 * std.f64.sin(t * 0.7),
+        bearing: from.bearing + 25.0 * std.f64.sin(t * 0.5),
+        zoom: from.zoom + 0.6 * std.f64.sin(t * 0.9),
+        ..c
+    }
+}
+
+/// Notes that a picture reached the window.
+pub fn Flight.note(mut f: Flight, shot: Shot) needs { std.sys.Clock } {
+    if f.time() > 0.2 {
+        f.gaps.push(f.last.elapsed_ns().to_f64() / 1.0e6)
+        f.draws.push(shot.ms)
+        f.widths.push(shot.w.to_f64())
+    }
+    f.last = std.time.Timer.start()
+}
+
+priv fn spread(name: str, all: Vec<f64>) -> str {
+    let v = all.clone()
+    if v.is_empty() { return "$name: nothing" }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let at = [std.text.fmt_f64_fixed(v[((v.len() - 1).to_f64() * share).to_u64()], 1) for share in [0.5f64, 0.9, 0.99, 1.0]]
+    "$name: middle ${at[0]}, 90% under ${at[1]}, 99% under ${at[2]}, worst ${at[3]}"
+}
+
+/// What the flight showed, for people.
+pub fn Flight.report(f: Flight) -> str {
+    let lines: Vec<str> = [
+        "${f.gaps.len()} pictures in ${std.text.fmt_f64_fixed(f.seconds, 0)} seconds"
+        spread("ms between pictures", f.gaps)
+        spread("ms to draw one", f.draws)
+        spread("pixels across", f.widths)
+    ]
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,55 @@
+/// Vector tile and GeoJSON decoding.
+namespace bloodmap.tile
+
+/// A one-layer tile holding one polygon with `class: "park"`.
+priv fn encoded() -> Vec<u8> {
+    let value = proto.Writer.new()
+    value.string(1, "park")
+    let feature = proto.Writer.new()
+    feature.uint64(1, 42)
+    feature.packed_uint32(2, [0, 0])
+    feature.enum_i32(3, 3)
+    // MoveTo(1) 10,10; LineTo(2) +20,0 0,+20; ClosePath.
+    feature.packed_uint32(4, [9, 20, 20, 18, 40, 0, 0, 40, 15])
+    let layer = proto.Writer.new()
+    layer.string(1, "landuse")
+    layer.message(2, feature.finish().view_of())
+    layer.string(3, "class")
+    layer.message(4, value.finish().view_of())
+    layer.uint32(5, 512)
+    let tile = proto.Writer.new()
+    tile.message(3, layer.finish().view_of())
+    tile.finish()
+}
+
+test "a polygon round-trips with its tags" {
+    let t = decode(encoded())?
+    let .Some(i) = t.layer_index("landuse") else { fail std.Malformed { at: 0 } }
+    let l = t.layers[i]
+    assert l.extent == 512.0
+    assert l.features.len() == 1 && l.features[0].id == 42.0 && l.features[0].kind == .Polygon
+    assert l.prop(0, "class").same(.Str("park"))
+    assert l.prop(0, "nope") is .Null
+    let ring = l.part(0)
+    assert ring.len() == 4 && ring[1].x == 30.0 && ring[2].y == 30.0 && ring[3].x == 10.0
+    assert l.features[0].bounds.x1 == 30.0
+}
+
+test "damaged input fails instead of trapping" {
+    let bytes = encoded()
+    for cut in 1..bytes.len() {
+        let part = bytes.slice(0, cut)
+        let result: Result<Tile, DecodeError> = try decode(part)
+        assert result.is_ok() || result.is_err()
+    }
+    assert (try decode([0x1f, 0x8b, 0, 0])) is .Err(_)
+}
+
+test "GeoJSON polygons get opposite winding for holes" {
+    let j = std.json.Value.parse(r#"{"type":"Feature","id":5,"properties":{"a":1},"geometry":{"type":"Polygon","coordinates":
+        [[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[4,2],[4,4],[2,4],[2,2]]]}}"#)?
+    let t = from_geojson(j)
+    let l = t.layers[0]
+    assert signed_area(l.part(0)) > 0.0 && signed_area(l.part(1)) < 0.0
+    assert l.prop(0, "a").same(.Num(1.0))
+}

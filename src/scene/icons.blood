@@ -1,0 +1,164 @@
+/// Icons: every picture of the style's sprites, and those the application adds, on one sheet.
+namespace bloodmap.scene
+
+/// Where one icon is on the sheet.
+@derive(Copy)
+pub struct Icon {
+    pub src: bloodmap.gfx.Texels
+    pub spot: bloodmap.gfx.Spot
+    pub ratio: f64
+    pub sdf: bool
+    /// Its entry in `World.stretches`, if parts of it stretch.
+    pub stretch: Option<u64>
+}
+
+/// How an icon grows to fit a text, in texels from its top left corner.
+pub struct Stretch {
+    /// The columns and rows that stretch; empty when all do.
+    pub x: Vec<(f64, f64)>
+    pub y: Vec<(f64, f64)>
+    /// Where the text goes: left, top, right and bottom.
+    pub content: Option<(f64, f64, f64, f64)>
+    /// `stretchOrShrink`, `stretchOnly` or `proportional`, for each direction.
+    pub fit_width: str
+    pub fit_height: str
+}
+
+/// Fills the sheet from left to right, one shelf below the other.
+pub struct Shelf { x: u64, y: u64, h: u64 }
+
+pub fn Shelf.new() -> Shelf { Shelf { x: 0, y: 0, h: 0 } }
+
+/// Smallest width of the sheet.
+const SHEET: u64 = 1024
+
+/// How many texels in from every side of `s` everything is opaque; at least half its size if never.
+priv fn inset_of(t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot) -> u32 {
+    let half = std.num.min(s.w, s.h) / 2
+    let out: u32 = 0
+    for y in 0..s.h {
+        for x in 0..s.w {
+            // Distance of this texel from the nearest side.
+            let edge = std.num.min(std.num.min(x, s.w - 1 - x), std.num.min(y, s.h - 1 - y))
+            if edge < out { continue }
+            let at = (s.y + y).to_u64() * t.w + (s.x + x).to_u64()
+            if at >= t.px.len() || t.px[at] >> 24 != 255 { out = edge + 1 }
+        }
+    }
+    if out > half { std.num.max(s.w, s.h) } else { out }
+}
+
+/// Copies `t` onto the sheet and says where its top left corner went.
+priv fn World.paste(mut w: World, t: bloodmap.gfx.Texture) -> (u64, u64) {
+    let at = w.sprite ?? w.assets.textures.len()
+    if w.sprite.is_none() {
+        w.assets.textures.push(bloodmap.gfx.Texture { w: std.num.max(t.w, SHEET), h: 0, px: [] })
+        w.sprite = .Some(at)
+    }
+    if t.w > w.assets.textures[at].w {
+        // Too wide: spread the old rows over a wider sheet.
+        let old = std.mem.replace(mut w.assets.textures[at], bloodmap.gfx.Texture { w: t.w, h: 0, px: [] })
+        let px: Vec<u32> = Vec.filled(t.w * old.h, 0)
+        for y in 0..old.h { for x in 0..old.w { px[y * t.w + x] = old.px[y * old.w + x] } }
+        w.assets.textures[at] = bloodmap.gfx.Texture { w: t.w, h: old.h, px }
+    }
+    let wide = w.assets.textures[at].w
+    if w.shelf.x + t.w > wide {
+        w.shelf.y += w.shelf.h
+        w.shelf.x = 0
+        w.shelf.h = 0
+    }
+    let x0 = w.shelf.x
+    let y0 = w.shelf.y
+    // A row and a column stay empty, so that no icon shows a sliver of the next.
+    let end = y0 + t.h + 1
+    while w.assets.textures[at].px.len() < end * wide { w.assets.textures[at].px.push(0) }
+    w.assets.textures[at].h = std.num.max(w.assets.textures[at].h, end)
+    for y in 0..t.h { for x in 0..t.w { w.assets.textures[at].px[(y0 + y) * wide + x0 + x] = t.px[y * t.w + x] } }
+    w.shelf.x = x0 + t.w + 1
+    w.shelf.h = std.num.max(w.shelf.h, t.h + 1)
+    (x0, y0)
+}
+
+priv fn spans_of(j: std.json.Value, key: str) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let .Some(list) = j.get_view(key) else { return out }
+    for i in 0..list.len() {
+        let .Some(pair) = list.at_view(i) else { continue }
+        if pair.at_view(0) is .Some(a) && pair.at_view(1) is .Some(b) { out.push((a.as_f64() ?? 0.0, b.as_f64() ?? 0.0)) }
+    }
+    out
+}
+
+/// The stretching rules in a sprite's index entry, or in the options of an added picture.
+priv fn stretch_of(j: std.json.Value) -> Option<Stretch> {
+    let content: Option<(f64, f64, f64, f64)> = .None
+    if j.get_view("content") is .Some(c) {
+        let v = [if c.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } for i in 0..4u64]
+        if c.len() == 4 { content = .Some((v[0], v[1], v[2], v[3])) }
+    }
+    let s = Stretch {
+        x: spans_of(j, "stretchX"),
+        y: spans_of(j, "stretchY"),
+        content,
+        fit_width: bloodmap.style.text_of(j, "textFitWidth"),
+        fit_height: bloodmap.style.text_of(j, "textFitHeight"),
+    }
+    if s.x.is_empty() && s.y.is_empty() && content.is_none() && s.fit_width.is_empty() && s.fit_height.is_empty() { .None } else { .Some(s) }
+}
+
+priv fn World.name_icon(mut w: World, name: str, at: (u64, u64), j: std.json.Value, size: (f64, f64)) {
+    if size.0 < 1.0 || size.1 < 1.0 { return }
+    let src = bloodmap.gfx.Texels { x: at.0.to_f64(), y: at.1.to_f64(), w: size.0, h: size.1 }
+    let spot = bloodmap.gfx.Spot { x: src.x.to_u32(), y: src.y.to_u32(), w: src.w.to_u32(), h: src.h.to_u32(), inset: 0 }
+    if w.sprite is .Some(sheet) { spot.inset = inset_of(w.assets.textures[sheet], spot) }
+    let stretch: Option<u64> = .None
+    if stretch_of(j) is .Some(s) {
+        stretch = .Some(w.stretches.len())
+        w.stretches.push(s.clone())
+    }
+    w.icons.insert(name.clone(), Icon { src, spot, ratio: std.f64.max(bloodmap.style.number_of(j, "pixelRatio", 1.0), 0.01), sdf: bloodmap.style.flag_of(j, "sdf"), stretch })
+}
+
+/// Takes a sprite: its picture and the JSON index naming the icons in it. Names get `prefix` in
+/// front.
+pub fn World.add_sprite(mut w: World, prefix: str, index: std.json.Value, sheet: bloodmap.gfx.Texture) {
+    let .Object { keys, values } = index else { return }
+    let (dx, dy) = w.paste(sheet)
+    for i in 0..keys.len() {
+        let v = values.get(i)
+        let x = std.f64.max(bloodmap.style.number_of(v, "x", 0.0), 0.0).to_u64()
+        let y = std.f64.max(bloodmap.style.number_of(v, "y", 0.0), 0.0).to_u64()
+        let size = (bloodmap.style.number_of(v, "width", 0.0), bloodmap.style.number_of(v, "height", 0.0))
+        if x.to_f64() + size.0 > sheet.w.to_f64() || y.to_f64() + size.1 > sheet.h.to_f64() { continue }
+        w.name_icon("$prefix${keys.get(i)}", (dx + x, dy + y), v, size)
+    }
+}
+
+/// Takes one picture as icon `name`. `options` may hold what a sprite's index holds: `pixelRatio`,
+/// `sdf`, `stretchX`, `stretchY`, `content`.
+pub fn World.add_image(mut w: World, name: str, t: bloodmap.gfx.Texture, options: std.json.Value) {
+    let at = w.paste(t)
+    w.name_icon(name, at, options, (t.w.to_f64(), t.h.to_f64()))
+}
+
+/// The first of `names` the map has a picture for.
+pub fn World.icon(w: World, names: Vec<str>) -> Option<Icon> {
+    for n in names { if w.icons.get_view(n) is .Some(i) { return .Some(i) } }
+    .None
+}
+
+test "icons from several sheets end up on one" {
+    let style = bloodmap.style.read(b"{\"version\":8,\"sources\":{},\"layers\":[]}") catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(style)
+    let red = bloodmap.gfx.Texture { w: 2, h: 2, px: Vec.filled(4, 0xff0000ff) }
+    let blue = bloodmap.gfx.Texture { w: 1500, h: 1, px: Vec.filled(1500, 0xffff0000) }
+    w.add_sprite("", std.json.Value.parse(r#"{"a":{"x":1,"y":0,"width":1,"height":2,"pixelRatio":2,"stretchX":[[0,1]]}}"#)?, red)
+    w.add_image("b", blue, .Null)
+    let .Some(a) = w.icon(["none", "a"]) else { fail std.Malformed { at: 0 } }
+    let .Some(b) = w.icon(["b"]) else { fail std.Malformed { at: 0 } }
+    let sheet = w.assets.textures[w.sprite ?? 0]
+    assert w.assets.textures.len() == 1 && sheet.w == 1500 && a.ratio == 2.0 && a.stretch == .Some(0)
+    assert sheet.px[a.spot.y.to_u64() * sheet.w + a.spot.x.to_u64()] == 0xff0000ff
+    assert sheet.px[b.spot.y.to_u64() * sheet.w + 700] == 0xffff0000
+}

@@ -1,0 +1,186 @@
+/// GeoJSON shapes inside expressions: `within` and `distance`.
+namespace bloodmap.style
+
+/// A shape in degrees, sorted by what it is made of.
+pub struct Zone {
+    points: Vec<bloodmap.tile.Pt>
+    lines: Vec<Vec<bloodmap.tile.Pt>>
+    /// Polygons, each an outer ring and its holes.
+    areas: Vec<Vec<Vec<bloodmap.tile.Pt>>>
+}
+
+priv fn spot(j: std.json.Value) -> Option<bloodmap.tile.Pt> {
+    let .Some(x) = j.at_view(0) else { return .None }
+    let .Some(y) = j.at_view(1) else { return .None }
+    let .Some(lng) = x.as_f64() else { return .None }
+    let .Some(lat) = y.as_f64() else { return .None }
+    .Some(bloodmap.tile.Pt { x: lng, y: lat })
+}
+
+priv fn run_of(j: std.json.Value) -> Vec<bloodmap.tile.Pt> {
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 0..j.len() { if j.at_view(i) is .Some(p) { if spot(p) is .Some(q) { out.push(q) } } }
+    out
+}
+
+priv fn runs_of(j: std.json.Value) -> Vec<Vec<bloodmap.tile.Pt>> {
+    let out: Vec<Vec<bloodmap.tile.Pt>> = []
+    for i in 0..j.len() { if j.at_view(i) is .Some(r) { out.push(run_of(r)) } }
+    out
+}
+
+priv fn Zone.add(mut z: Zone, j: std.json.Value) {
+    for key in ["features", "geometries"] {
+        if j.get_view(key) is .Some(list) {
+            for i in 0..list.len() { if list.at_view(i) is .Some(one) { z.add(one) } }
+            return
+        }
+    }
+    if j.get_view("geometry") is .Some(g) {
+        z.add(g)
+        return
+    }
+    let .Some(c) = j.get_view("coordinates") else { return }
+    match text_of(j, "type") {
+        "Point" => if spot(c) is .Some(p) { z.points.push(p) }
+        "MultiPoint" => z.points.append_copy(run_of(c))
+        "LineString" => z.lines.push(run_of(c))
+        "MultiLineString" => z.lines.append_move(runs_of(c))
+        "Polygon" => z.areas.push(runs_of(c))
+        "MultiPolygon" => for i in 0..c.len() { if c.at_view(i) is .Some(p) { z.areas.push(runs_of(p)) } }
+        _ => ()
+    }
+}
+
+/// Any GeoJSON object. `.None` when there is no shape in it.
+pub fn Zone.from_json(j: std.json.Value) -> Option<Zone> {
+    let z = Zone { points: [], lines: [], areas: [] }
+    z.add(j)
+    if z.points.is_empty() && z.lines.is_empty() && z.areas.is_empty() { .None } else { .Some(z) }
+}
+
+priv fn cross(o: bloodmap.tile.Pt, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> f64 { (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) }
+
+/// Whether `p` lies on the segment from `a` to `b`.
+priv fn is_on(p: bloodmap.tile.Pt, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> bool {
+    std.f64.abs(cross(p, a, b)) < 1.0e-14 && (p.x - a.x) * (p.x - b.x) + (p.y - a.y) * (p.y - b.y) <= 0.0
+}
+
+/// Strictly inside the polygon `rings`: its border does not count.
+priv fn encloses(rings: Vec<Vec<bloodmap.tile.Pt>>, p: bloodmap.tile.Pt) -> bool {
+    let odd = false
+    for ring in rings {
+        for i in 0..ring.len() {
+            let a = ring[i]
+            let b = ring[if i == 0 { ring.len() - 1 } else { i - 1 }]
+            if is_on(p, a, b) { return false }
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { odd = !odd }
+        }
+    }
+    odd
+}
+
+priv fn crosses(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, c: bloodmap.tile.Pt, d: bloodmap.tile.Pt) -> bool {
+    cross(a, b, c) * cross(a, b, d) < 0.0 && cross(c, d, a) * cross(c, d, b) < 0.0
+}
+
+/// Feature `f` as runs of degrees.
+priv fn runs_in(src: bloodmap.tile.Layer, f: u64) -> Vec<Vec<bloodmap.tile.Pt>> {
+    let out: Vec<Vec<bloodmap.tile.Pt>> = []
+    let feature = src.features[f]
+    for part in feature.parts.0..feature.parts.1 { out.push([src.degrees(q) for q in src.part(part)]) }
+    out
+}
+
+/// Whether feature `f` lies wholly inside. Polygons never do, as the spec has it.
+pub fn Zone.holds(z: Zone, src: bloodmap.tile.Layer, f: u64) -> bool {
+    if f >= src.features.len() { return false }
+    let kind = src.features[f].kind
+    if kind is .Polygon { return false }
+    let runs = runs_in(src, f)
+    for run in runs {
+        if kind is .Point {
+            for p in run { if !z.areas.any({ area => encloses(area, p) }) { return false } }
+        } else if !z.areas.any({ area => threads(area, run) }) {
+            return false
+        }
+    }
+    !runs.is_empty()
+}
+
+/// Whether `line` stays inside `area` all the way.
+priv fn threads(area: Vec<Vec<bloodmap.tile.Pt>>, line: Vec<bloodmap.tile.Pt>) -> bool {
+    if !line.all({ p => encloses(area, p) }) { return false }
+    for i in 1..line.len() {
+        for ring in area {
+            for k in 1..ring.len() { if crosses(line[i - 1], line[i], ring[k - 1], ring[k]) { return false } }
+        }
+    }
+    true
+}
+
+/// Distance from `p` to the segment from `a` to `b`.
+priv fn gap(p: bloodmap.tile.Pt, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = dx * dx + dy * dy
+    let t = if len > 0.0 { std.f64.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0.0, 1.0) } else { 0.0 }
+    std.f64.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t)
+}
+
+/// Shortest distance between two runs of points, joined up unless they are single points.
+priv fn apart(a: Vec<bloodmap.tile.Pt>, b: Vec<bloodmap.tile.Pt>) -> f64 {
+    if a.is_empty() || b.is_empty() { return 1.0e300 }
+    let best = 1.0e300
+    for i in 0..a.len() {
+        for k in 0..b.len() {
+            let p = a[if i == 0 { 0 } else { i - 1 }]
+            let q = b[if k == 0 { 0 } else { k - 1 }]
+            if i > 0 && k > 0 && crosses(p, a[i], q, b[k]) { return 0.0 }
+            best = std.f64.min(best, std.f64.min(gap(a[i], q, b[k]), gap(b[k], p, a[i])))
+        }
+    }
+    best
+}
+
+/// Metres from feature `f` to the nearest part of the shape.
+pub fn Zone.distance(z: Zone, src: bloodmap.tile.Layer, f: u64) -> Option<f64> {
+    if f >= src.features.len() { return .None }
+    let runs = runs_in(src, f)
+    if runs.is_empty() || runs[0].is_empty() { return .None }
+    // Flatten the neighbourhood: degrees to metres on the ellipsoid at this latitude.
+    let e2 = 0.006_694_379_990_14
+    let cos = std.f64.cos(runs[0][0].y * std.f64.PI / 180.0)
+    let w2 = 1.0 / (1.0 - e2 * (1.0 - cos * cos))
+    let ky = 6_378_137.0 * std.f64.PI / 180.0 * std.f64.sqrt(w2)
+    let kx = ky * cos
+    ky = ky * w2 * (1.0 - e2)
+    let near = [flat(r, kx, ky) for r in runs]
+    let kind = src.features[f].kind
+    let best = 1.0e300
+    for mine in near {
+        // Loose points must not be joined up.
+        let pieces: Vec<Vec<bloodmap.tile.Pt>> = if kind is .Point { [[p] for p in mine] } else { [mine.clone()] }
+        for one in pieces {
+            for p in z.points {
+                let q = flat([p], kx, ky)
+                if kind is .Polygon && encloses(near, q[0]) { return .Some(0.0) }
+                best = std.f64.min(best, apart(one, q))
+            }
+            for l in z.lines {
+                let line = flat(l, kx, ky)
+                if kind is .Polygon && !line.is_empty() && encloses(near, line[0]) { return .Some(0.0) }
+                best = std.f64.min(best, apart(one, line))
+            }
+            for area in z.areas {
+                let rings = [flat(r, kx, ky) for r in area]
+                if encloses(rings, one[0]) { return .Some(0.0) }
+                if kind is .Polygon && !rings.is_empty() && !rings[0].is_empty() && encloses(near, rings[0][0]) { return .Some(0.0) }
+                for r in rings { best = std.f64.min(best, apart(one, r)) }
+            }
+        }
+    }
+    .Some(best)
+}
+
+priv fn flat(run: Vec<bloodmap.tile.Pt>, kx: f64, ky: f64) -> Vec<bloodmap.tile.Pt> { [bloodmap.tile.Pt { x: p.x * kx, y: p.y * ky } for p in run] }

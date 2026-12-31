@@ -1,0 +1,650 @@
+/// The software renderer: replays a display list over horizontal bands in parallel.
+namespace bloodmap.soft
+
+priv fn to_byte(x: f64) -> u32 { std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u32() }
+
+/// Opaque pixel of colour `c`, ignoring its alpha.
+priv fn pack(c: bloodmap.color.Rgba) -> u32 {
+    to_byte(c.r) | (to_byte(c.g) << 8) | (to_byte(c.b) << 16) | (255 << 24)
+}
+
+/// `src` over `dst` with weight `a` of 256. Both are premultiplied, and `src` is opaque.
+@overflow(wrap)
+priv fn over(dst: u32, src: u32, a: u32) -> u32 {
+    let inv = 256 - a
+    let rb = ((src & 0xff00ff) * a + (dst & 0xff00ff) * inv) >> 8
+    let ga = ((src >> 8) & 0xff00ff) * a + ((dst >> 8) & 0xff00ff) * inv
+    (rb & 0xff00ff) | (ga & 0xff00ff00)
+}
+
+priv fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
+
+/// One band's working state: rows `top..top + h` of a picture `w` wide.
+pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain> }
+
+/// Where the faces of a solid group collect: allocated once, and cleared only where touched.
+pub struct Solid { px: Vec<u32>, depth: Vec<Front>, top: u64, bottom: u64, veiled: bool }
+
+/// The nearest surface at a pixel of a solid: how near it is, how far off that may be,
+/// how much of the pixel it covers, and how opaque it is.
+@derive(Copy)
+pub struct Front { z: f32, give: f32, cover: f32, veil: f32 }
+
+/// What lies under an open group.
+pub struct Saved { px: Option<Vec<u32>>, opacity: f64, blend: bloodmap.gfx.Blend }
+
+/// Adds the contours that `runs` names to the mask.
+priv fn trace(mut b: Band, list: bloodmap.gfx.List, runs: [u32]) {
+    for i in runs { outline(mut b, list, i.to_u64()) }
+}
+
+priv fn outline(mut b: Band, list: bloodmap.gfx.List, i: u64) {
+    let y0 = b.top.to_f32()
+    let c = list.contours[i]
+    let pts = list.pts.view_of()[c.from.to_u64()..c.to.to_u64()]
+    let prev = pts[pts.len() - 1]
+    for p in pts {
+        b.mask.edge(prev.x, prev.y - y0, p.x, p.y - y0)
+        prev = p
+    }
+}
+
+/// The band-local pixel rectangle covered by `r`: x0, y0, x1, y1.
+priv fn rows(b: Band, r: bloodmap.gfx.Bounds) -> (u64, u64, u64, u64) {
+    let top = b.top.to_f64()
+    let x0 = std.f64.floor(std.f64.max(r.x0, 0.0)).to_u64()
+    let y0 = std.f64.floor(std.f64.max(r.y0 - top, 0.0)).to_u64()
+    let x1 = std.num.min(std.f64.ceil(std.f64.max(r.x1, 0.0)).to_u64(), b.w)
+    let y1 = std.num.min(std.f64.ceil(std.f64.max(r.y1 - top, 0.0)).to_u64(), b.h)
+    (x0, y0, std.num.max(x0, x1), std.num.max(y0, y1))
+}
+
+priv fn spot_of(t: bloodmap.gfx.Texels) -> bloodmap.gfx.Spot {
+    bloodmap.gfx.Spot { x: t.x.to_u32(), y: t.y.to_u32(), w: t.w.to_u32(), h: t.h.to_u32(), inset: 0 }
+}
+
+priv fn wrap(x: f64, n: f64) -> f64 { x - std.f64.floor(x / n) * n }
+
+/// Distance-field value at `(u, v)`, 0 outside the glyph.
+priv fn distance(g: bloodmap.gfx.Sdf, u: f64, v: f64) -> f32 {
+    let x = u - 0.5
+    let y = v - 0.5
+    if x <= -1.0 || y <= -1.0 || x >= g.w.to_f64() || y >= g.h.to_f64() { return 0.0 }
+    let xf = std.f64.floor(x)
+    let yf = std.f64.floor(y)
+    let fx = (x - xf).to_f32()
+    let fy = (y - yf).to_f32()
+    let xi = xf.to_i64()
+    let yi = yf.to_i64()
+    let top = level(g, xi, yi) * (1.0 - fx) + level(g, xi + 1, yi) * fx
+    let bottom = level(g, xi, yi + 1) * (1.0 - fx) + level(g, xi + 1, yi + 1) * fx
+    top * (1.0 - fy) + bottom * fy
+}
+
+priv fn level(g: bloodmap.gfx.Sdf, x: i64, y: i64) -> f32 {
+    if x < 0 || y < 0 || x >= g.w.to_i64() || y >= g.h.to_i64() { return 0.0 }
+    g.dist[y.to_u64() * g.w + x.to_u64()].to_f32()
+}
+
+priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
+    let w = b.w
+    let top = b.top.to_f64()
+    match cmd {
+        .Clear(color) => {
+            let a = to_byte(color.a)
+            let solid = over(0, pack(color), a + (a >> 7))
+            for i in 0..px.len() { px[i] = solid }
+        }
+        .Rows { from, count, turn, bare } => {
+            let most = count.to_f64() - 1.0
+            for y in 0..b.h {
+                if turn.0 == 0.0 {
+                    let c = list.tints[from + std.f64.clamp(turn.1 * (y.to_f64() + top + 0.5) + turn.2, 0.0, most).to_u64()]
+                    if !bare || b.floor.is_empty() {
+                        blend(mut px[y * w..(y + 1) * w], pack(c), weight(c.a.to_f32()))
+                        continue
+                    }
+                }
+                for x in 0..w {
+                    if bare && !b.floor.is_empty() { if b.floor[y * w + x].z > 0.0 { continue } }
+                    let c = list.tints[from + std.f64.clamp(turn.0 * (x.to_f64() + 0.5) + turn.1 * (y.to_f64() + top + 0.5) + turn.2, 0.0, most).to_u64()]
+                    px[y * w + x] = over(px[y * w + x], pack(c), weight(c.a.to_f32()))
+                }
+            }
+        }
+        .Land { .. } => land(mut b, list, runs)
+        .Cloth(scene) => lay_cloth(b, mut px, scenes[scene])
+        .Haze(from) => haze(b, mut px, list.tints.view_of()[from..from + 256])
+        .Air(i) => glow(b, mut px, list.glows[i])
+        .Fill { color, crisp, .. } => {
+            trace(mut b, list, runs)
+            let src = pack(color)
+            let alpha = color.a.to_f32()
+            if crisp {
+                let a = weight(alpha)
+                b.mask.drain { y, x0, x1, c => if c >= 0.5 { blend(mut px[y * w + x0..y * w + x1], src, a) } }
+                return
+            }
+            b.mask.drain { y, x0, x1, c => blend(mut px[y * w + x0..y * w + x1], src, weight(c * alpha)) }
+        }
+        .Faces { .. } => {
+            if b.solid.px.is_empty() { return }
+            let s = std.mem.replace(mut b.solid, Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false })
+            for i in runs { face(mut b, mut s, list, assets, list.faces[i.to_u64()]) }
+            b.solid = move s
+        }
+        .Pattern { texture, src, inv, opacity, ink, .. } => {
+            trace(mut b, list, runs)
+            let k = opacity.to_f32()
+            let spot = spot_of(src)
+            b.mask.drain { y, x0, x1, c =>
+                let a = weight(c * k)
+                for x in x0..x1 {
+                    let (u, v) = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5 + top)
+                    let at = y * w + x
+                    let texel = sample(assets.textures[texture], spot, wrap(u, src.w).to_f32(), wrap(v, src.h).to_f32(), true)
+                    px[at] = lay(px[at], if ink == 0 { texel } else { drawn(texel, ink, 1.0) }, a)
+                }
+            }
+        }
+        .Along { steps, end, inv, half, blur, strip, opacity, .. } => {
+            trace(mut b, list, runs)
+            along(mut b, mut px, list, assets, Course { steps, end, inv, half, blur, strip, opacity: opacity.to_f32() })
+        }
+        .Relief { relief, inv, bounds, by, lut, opacity, sharp } => {
+            let (x0, y0, x1, y1) = rows(b, bounds)
+            let k = weight(opacity.to_f32())
+            let r = assets.reliefs[relief]
+            let n = r.side.to_f64()
+            if r.side == 0 { return }
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let fx = x.to_f64() + 0.5
+                    let fy = y.to_f64() + 0.5 + top
+                    if inv.w(fx, fy) <= 0.0 { continue }
+                    let (u, v) = inv.apply(fx, fy)
+                    if u < 0.0 || v < 0.0 || u >= n || v >= n { continue }
+                    let ink = match by {
+                        .Slope => {
+                            let e = bloodmap.gfx.entry(level_at(r.east, r.side, u, v, sharp), bloodmap.gfx.SLOPE_SPAN, bloodmap.gfx.SLOPES)
+                            let s = bloodmap.gfx.entry(level_at(r.south, r.side, u, v, sharp), bloodmap.gfx.SLOPE_SPAN, bloodmap.gfx.SLOPES)
+                            list.inks[lut + s * bloodmap.gfx.SLOPES + e]
+                        }
+                        .Height => list.inks[lut + bloodmap.gfx.entry(level_at(r.height, r.side, u, v, sharp), bloodmap.gfx.HEIGHT_SPAN, bloodmap.gfx.HEIGHTS)]
+                    }
+                    px[y * w + x] = lay(px[y * w + x], ink, k)
+                }
+            }
+        }
+        .Heat { field, lut, opacity } => {
+            let f = list.fields[field]
+            let k = weight(opacity.to_f32())
+            for y in 0..b.h {
+                let v = (y.to_f64() + 0.5 + top) / f.step
+                for x in 0..w {
+                    let c = grid_at(f, (x.to_f64() + 0.5) / f.step, v)
+                    if c <= 0.0 { continue }
+                    let ink = list.inks[lut + std.f32.min(c * 255.0 + 0.5, 255.0).to_u64()]
+                    px[y * w + x] = lay(px[y * w + x], ink, k)
+                }
+            }
+        }
+        .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => {
+            let (x0, y0, x1, y1) = rows(b, bounds)
+            let k = weight(opacity.to_f32())
+            let spot = spot_of(src)
+            let rim = if tiled { 0.0 } else { 0.5 }
+            let steps = (8.0 / 255.0 * edge.scale).to_f32()
+            let grow = (edge.grow + 0.5).to_f32()
+            let soft = (1.0 / (1.0 + edge.blur)).to_f32()
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let fx = x.to_f64() + 0.5
+                    let fy = y.to_f64() + 0.5 + top
+                    if inv.w(fx, fy) <= 0.0 { continue }
+                    let (u, v) = inv.apply(fx, fy)
+                    if u < -rim || v < -rim || u >= src.w + rim || v >= src.h + rim { continue }
+                    let at = y * w + x
+                    let q = if sharp { std.f64.floor(u) + 0.5 } else { u }
+                    let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
+                    let texel = sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled)
+                    if ink != 0 {
+                        let c = std.f32.clamp((((texel >> 24).to_f32() - 191.25) * steps + grow) * soft, 0.0, 1.0)
+                        if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }
+                        continue
+                    }
+                    px[at] = lay(px[at], if tone == 0 { texel } else { toned(texel, list.tones[tone.to_u64() - 1]) }, k)
+                }
+            }
+        }
+        .Dots { .. } => dots(mut px, w, b.h, top.to_f32(), list, runs)
+        .Stamps { texture, .. } => stamps(mut px, w, b.h, top.to_f32(), list, assets.textures[texture], runs)
+        .Glyph { glyph, inv, bounds, color, scale, grow, blur } => {
+            let (x0, y0, x1, y1) = rows(b, bounds)
+            let src = pack(color)
+            let alpha = color.a.to_f32()
+            let steps = (8.0 / 255.0 * scale).to_f32()
+            let edge = (grow + 0.5).to_f32()
+            let soft = (1.0 / (1.0 + blur)).to_f32()
+            if inv.g != 0.0 || inv.h != 0.0 {
+                // Text that lies on the ground.
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let fx = x.to_f64() + 0.5
+                        let fy = y.to_f64() + 0.5 + top
+                        if inv.w(fx, fy) <= 0.0 { continue }
+                        let (u, v) = inv.apply(fx, fy)
+                        let d = distance(assets.glyphs[glyph], u, v)
+                        if d <= 0.0 { continue }
+                        let a = weight(std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0) * alpha)
+                        if a > 0 { px[y * w + x] = over(px[y * w + x], src, std.num.min(a, 256)) }
+                    }
+                }
+                return
+            }
+            for y in y0..y1 {
+                let (u0, v0) = inv.apply(x0.to_f64() + 0.5, y.to_f64() + 0.5 + top)
+                for x in x0..x1 {
+                    let step = (x - x0).to_f64()
+                    let d = distance(assets.glyphs[glyph], u0 + inv.a * step, v0 + inv.d * step)
+                    if d <= 0.0 { continue }
+                    let c = std.f32.clamp(((d - 191.25) * steps + edge) * soft, 0.0, 1.0)
+                    let a = weight(c * alpha)
+                    if a == 0 { continue }
+                    let at = y * w + x
+                    px[at] = if a >= 256 { src } else { over(px[at], src, a) }
+                }
+            }
+        }
+        .Begin { opacity, solid, blend } => {
+            if !solid {
+                b.saved.push(Saved { px: .Some(px.to_vec()), opacity, blend })
+                for i in 0..px.len() { px[i] = 0 }
+                return
+            }
+            b.saved.push(Saved { px: .None, opacity, blend })
+            if b.solid.px.is_empty() {
+                b.solid.px = Vec.filled(px.len(), 0)
+                b.solid.depth = Vec.filled(px.len(), Front { z: 0.0, give: 0.0, cover: 0.0, veil: 1.0 })
+            }
+            b.solid.top = b.h
+            b.solid.bottom = 0
+            b.solid.veiled = false
+        }
+        .End => {
+            let popped: Option<Saved> = b.saved.try_pop()
+            let .Some(group) = move popped else { return }
+            let a = weight(group.opacity.to_f32())
+            if group.px is .Some(under) {
+                let k = group.opacity.to_f32()
+                if group.blend is .Normal {
+                    for i in 0..px.len() { px[i] = lay(under[i], px[i], a) }
+                } else {
+                    for i in 0..px.len() { px[i] = mixed(under[i], px[i], k, group.blend) }
+                }
+                return
+            }
+            let hidden = !b.floor.is_empty()
+            for i in b.solid.top * w..std.num.max(b.solid.bottom, b.solid.top) * w {
+                let ink = b.solid.px[i]
+                if ink == 0 { continue }
+                b.solid.px[i] = 0
+                if !hidden && !b.solid.veiled {
+                    px[i] = layer(px[i], ink, a)
+                    continue
+                }
+                let front = b.solid.depth[i]
+                if hidden { if front.z + front.give < b.floor[i].z * 0.998 { continue } }
+                px[i] = layer(px[i], ink, weight(group.opacity.to_f32() * front.veil))
+            }
+        }
+    }
+}
+
+/// Adds one face to a solid group.
+priv fn face(mut b: Band, mut s: Solid, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, f: bloodmap.gfx.Face) {
+    let w = b.w
+    let near = f.near
+    for i in f.from..f.to {
+        let c = list.contours[i.to_u64()]
+        if c.y1 > b.top.to_f32() && c.y0 < (b.top + b.h).to_f32() { outline(mut b, list, i.to_u64()) }
+    }
+    let row = (b.top.to_f32() + 0.5) * near.y + near.c + near.x * 0.5
+    // Nearness is known to within a pixel's worth of slope, and faces that meet at an
+    // edge must count as equally near there.
+    let give = std.f32.min(std.f32.abs(near.x) + std.f32.abs(near.y), near.hi - near.lo) + 1.0e-6
+    s.top = std.num.min(s.top, b.mask.top)
+    s.bottom = std.num.max(s.bottom, b.mask.bottom)
+    let veil = (f.ink >> 24).to_f32() / 255.0
+    if veil < 1.0 || f.skin > 0 { s.veiled = true }
+    if f.skin > 0 {
+        let skin = list.skins[f.skin.to_u64() - 1]
+        let spot = spot_of(skin.src)
+        let top = b.top.to_f64()
+        b.mask.drain { y, x0, x1, c =>
+            for x in x0..x1 {
+                let (u, v) = skin.inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5 + top)
+                let texel = sample(assets.textures[skin.texture], spot, wrap(u, skin.src.w).to_f32(), wrap(v, skin.src.h).to_f32(), true)
+                let at = y * w + x
+                let z0 = row + near.y * y.to_f32() + near.x * x.to_f32()
+                let (ink, clear) = coat(texel, skin)
+                stamp(mut s.px[at..at + 1], mut s.depth[at..at + 1], ink, c, near, z0, give, veil * clear)
+            }
+        }
+        return
+    }
+    b.mask.drain { y, x0, x1, c =>
+        let z0 = row + near.y * y.to_f32() + near.x * x0.to_f32()
+        stamp(mut s.px[y * w + x0..y * w + x1], mut s.depth[y * w + x0..y * w + x1], f.ink | (255 << 24), c, near, z0, give, veil)
+    }
+}
+
+/// The opaque colour of a skin where it has `texel`, and how opaque it really is.
+priv fn coat(texel: u32, s: bloodmap.gfx.Skin) -> (u32, f32) {
+    if s.ink != 0 {
+        let d = (texel >> 24).to_f32()
+        return (s.ink | (255 << 24), std.f32.clamp((d - 191.25) * 8.0 / 255.0 + 0.5, 0.0, 1.0))
+    }
+    let a = texel >> 24
+    if a == 0 { return (255 << 24, 0.0) }
+    let k = 255.0 / a.to_f32()
+    let r = std.f32.min((texel & 255).to_f32() * k * s.light.0 + 0.5, 255.0).to_u32()
+    let g = std.f32.min(((texel >> 8) & 255).to_f32() * k * s.light.1 + 0.5, 255.0).to_u32()
+    let b = std.f32.min(((texel >> 16) & 255).to_f32() * k * s.light.2 + 0.5, 255.0).to_u32()
+    (r | (g << 8) | (b << 16) | (255 << 24), a.to_f32() / 255.0)
+}
+
+/// Adds a run of a face to a solid group. `z0` is how near the first pixel is.
+priv fn stamp(mut ink: [u32], mut depth: [Front], src: u32, c: f32, near: bloodmap.gfx.Plane, z0: f32, give: f32, veil: f32) {
+    let a = weight(c)
+    for i in 0..ink.len() {
+        let z = std.f32.clamp(z0 + near.x * i.to_f32(), near.lo, near.hi)
+        let front = depth[i]
+        let dst = ink[i]
+        let full = dst >> 24
+        if full == 0 {
+            ink[i] = over(0, src, a)
+            depth[i] = Front { z, give, cover: c, veil }
+        } else if z > front.z + front.give + give {
+            ink[i] = if a >= 256 { src } else { over(dst, src, a) }
+            if c >= 0.5 { depth[i] = Front { z, give, cover: c, veil } }
+        } else if full < 254 {
+            // Behind or beside: only what is still uncovered shows.
+            ink[i] = dst + over(0, src, std.num.min(a, 255 - full))
+            if front.cover < 0.5 { depth[i] = Front { z, give, cover: c, veil } }
+        } else if front.cover < 0.996 && z >= front.z - front.give - give {
+            // The front surface goes on here, over something drawn earlier behind it.
+            let more = std.f32.min(c, 1.0 - front.cover)
+            ink[i] = over(dst, src, weight(more / (1.0 - front.cover)))
+            depth[i] = Front { cover: front.cover + more, ..front }
+        }
+    }
+}
+
+/// One colour over a run of pixels, with weight `a` of 256.
+@overflow(wrap)
+priv fn blend(mut px: [u32], src: u32, a: u32) {
+    if a == 0 { return }
+    if a >= 256 {
+        for i in 0..px.len() { px[i] = src }
+        return
+    }
+    let inv = 256 - a
+    let rb = (src & 0xff00ff) * a
+    let ga = ((src >> 8) & 0xff00ff) * a
+    for i in 0..px.len() {
+        let d = px[i]
+        let lo = (rb + (d & 0xff00ff) * inv) >> 8
+        let hi = ga + ((d >> 8) & 0xff00ff) * inv
+        px[i] = (lo & 0xff00ff) | (hi & 0xff00ff00)
+    }
+}
+
+/// Premultiplied, possibly see-through `src` over `dst`, with weight `a` of 256.
+@overflow(wrap)
+priv fn layer(dst: u32, src: u32, a: u32) -> u32 {
+    let s = over(0, src, a)
+    s + over(0, dst, 256 - ((s >> 24) * 257 >> 8))
+}
+
+/// `texel` with its colours changed by `t`.
+priv fn toned(texel: u32, t: bloodmap.gfx.Tone) -> u32 {
+    let a = texel >> 24
+    if a == 0 { return 0 }
+    let k = 1.0 / a.to_f32()
+    let r = (texel & 255).to_f32() * k
+    let g = ((texel >> 8) & 255).to_f32() * k
+    let b = ((texel >> 16) & 255).to_f32() * k
+    let top = a.to_f32()
+    let x = std.f32.clamp(r * t.r.0 + g * t.r.1 + b * t.r.2 + t.r.3, 0.0, 1.0) * top
+    let y = std.f32.clamp(r * t.g.0 + g * t.g.1 + b * t.g.2 + t.g.3, 0.0, 1.0) * top
+    let z = std.f32.clamp(r * t.b.0 + g * t.b.1 + b * t.b.2 + t.b.3, 0.0, 1.0) * top
+    (x + 0.5).to_u32() | ((y + 0.5).to_u32() << 8) | ((z + 0.5).to_u32() << 16) | (a << 24)
+}
+
+/// The value at `(u, v)` of a square grid `n` to a side, in samples.
+priv fn level_at(grid: Vec<f32>, n: u64, u: f64, v: f64, sharp: bool) -> f32 {
+    let most = n.to_f64() - 1.0
+    if sharp { return grid[std.f64.min(v, most).to_u64() * n + std.f64.min(u, most).to_u64()] }
+    let x = std.f64.clamp(u - 0.5, 0.0, most)
+    let y = std.f64.clamp(v - 0.5, 0.0, most)
+    let i = x.to_u64()
+    let k = y.to_u64()
+    let fx = (x - i.to_f64()).to_f32()
+    let fy = (y - k.to_f64()).to_f32()
+    let right: u64 = if i + 1 < n { 1 } else { 0 }
+    let low: u64 = if k + 1 < n { n } else { 0 }
+    let at = k * n + i
+    let above = grid[at] + (grid[at + right] - grid[at]) * fx
+    let below = grid[at + low] + (grid[at + low + right] - grid[at + low]) * fx
+    above + (below - above) * fy
+}
+
+/// The value of a field at `(u, v)`, in cells.
+priv fn grid_at(f: bloodmap.gfx.Field, u: f64, v: f64) -> f32 {
+    if f.w == 0 || f.h == 0 { return 0.0 }
+    let x = std.f64.clamp(u - 0.5, 0.0, f.w.to_f64() - 1.0)
+    let y = std.f64.clamp(v - 0.5, 0.0, f.h.to_f64() - 1.0)
+    let i = x.to_u64()
+    let k = y.to_u64()
+    let fx = (x - i.to_f64()).to_f32()
+    let fy = (y - k.to_f64()).to_f32()
+    let right: u64 = if i + 1 < f.w { 1 } else { 0 }
+    let low: u64 = if k + 1 < f.h { f.w } else { 0 }
+    let at = k * f.w + i
+    let above = f.cells[at] + (f.cells[at + right] - f.cells[at]) * fx
+    let below = f.cells[at + low] + (f.cells[at + low + right] - f.cells[at + low]) * fx
+    above + (below - above) * fy
+}
+
+/// Rows per band. Small enough to balance threads, large enough to keep per-band work low.
+const BAND: u64 = 32
+
+/// Shapes sorted into bands together, more or less.
+const GROUP: u64 = 8192
+
+/// Commands `from..to`; of a command with many dots or stamps, only those in `lo..hi`.
+@derive(Copy)
+priv struct Piece { from: u64, to: u64, lo: u64 = 0, hi: u64 = std.u64.MAX }
+
+/// Commands that pieces may share.
+priv fn is_split(c: bloodmap.gfx.Cmd) -> bool { c is .Dots { .. } || c is .Stamps { .. } || c is .Faces { .. } || c is .Land { .. } }
+
+/// Cuts the commands into pieces of about `GROUP` shapes.
+priv fn cuts(list: bloodmap.gfx.List) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let from: u64 = 0
+    let held: u64 = 0
+    for i in 0..list.cmds.len() {
+        let (size, first) = match list.cmds[i] {
+            .Fill { from: a, to: b, .. } | .Pattern { from: a, to: b, .. } | .Along { from: a, to: b, .. } => (b - a, 0u64)
+            .Dots { from: a, to: b } | .Faces { from: a, to: b } | .Land { from: a, to: b } | .Stamps { from: a, to: b, .. } => (b - a, a)
+            _ => (1u64, 0u64)
+        }
+        if size > GROUP && is_split(list.cmds[i]) {
+            if i > from { out.push(Piece { from, to: i }) }
+            let at = first
+            while at < first + size {
+                out.push(Piece { from: i, to: i + 1, lo: at, hi: at + GROUP })
+                at += GROUP
+            }
+            from = i + 1
+            held = 0
+            continue
+        }
+        held += size + 1
+        if held < GROUP { continue }
+        out.push(Piece { from, to: i + 1 })
+        from = i + 1
+        held = 0
+    }
+    if from < list.cmds.len() { out.push(Piece { from, to: list.cmds.len() }) }
+    out
+}
+
+/// A command a band must run, with its contours there: `runs[from..to]`.
+@derive(Copy)
+priv struct Item { cmd: u32, from: u32, to: u32 }
+
+/// What one group of commands asks of one band, in paint order.
+priv struct Bin { items: Vec<Item>, runs: Vec<u32> }
+
+/// The bands that rows `y0..y1` touch, of `n`.
+priv fn bands(y0: f64, y1: f64, n: u64) -> (u64, u64) {
+    let from = std.f64.max(y0, 0.0) / BAND.to_f64()
+    let to = std.f64.ceil(std.f64.max(y1, 0.0) / BAND.to_f64())
+    (from.to_u64(), std.num.min(to.to_u64(), n))
+}
+
+/// Notes that contour, dot or stamp `i` of command `cmd` touches rows `y0..y1`.
+priv fn note(mut out: Vec<Bin>, cmd: u32, i: u64, y0: f64, y1: f64) {
+    let (b0, b1) = bands(y0, y1, out.len())
+    for b in b0..b1 {
+        let at = out[b].runs.len().to_u32()
+        let last = out[b].items.len()
+        out[b].runs.push(i.to_u32())
+        if last > 0 && out[b].items[last - 1].cmd == cmd {
+            out[b].items[last - 1].to = at + 1
+        } else {
+            out[b].items.push(Item { cmd, from: at, to: at + 1 })
+        }
+    }
+}
+
+/// Sorts the commands of `p` into `n` bands.
+priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
+    let out: Vec<Bin> = [Bin { items: [], runs: [] } for _ in 0..n]
+    for k in p.from..p.to {
+        let cmd = k.to_u32()
+        match list.cmds[k] {
+            .Clear(_) | .Rows { .. } | .Begin { .. } | .End | .Cloth(_) | .Haze(_) | .Air(_) => {
+                for i in 0..n { out[i].items.push(Item { cmd, from: 0, to: 0 }) }
+            }
+            .Heat { .. } => { for i in 0..n { out[i].items.push(Item { cmd, from: 0, to: 0 }) } }
+            .Image { bounds, .. } | .Glyph { bounds, .. } | .Relief { bounds, .. } => {
+                let (b0, b1) = bands(bounds.y0, bounds.y1, n)
+                for i in b0..b1 { out[i].items.push(Item { cmd, from: 0, to: 0 }) }
+            }
+            .Fill { from: c0, to: c1, .. } | .Pattern { from: c0, to: c1, .. } | .Along { from: c0, to: c1, .. } => {
+                for c in c0..c1 { note(mut out, cmd, c, list.contours[c].y0.to_f64(), list.contours[c].y1.to_f64()) }
+            }
+            .Dots { from: d0, to: d1 } => {
+                for i in std.num.max(d0, p.lo)..std.num.min(d1, p.hi) {
+                    let d = list.dots[i]
+                    let r = d.r + d.rim + 0.5
+                    note(mut out, cmd, i, (d.y - r).to_f64(), (d.y + r).to_f64())
+                }
+            }
+            .Faces { from: f0, to: f1 } => {
+                for i in std.num.max(f0, p.lo)..std.num.min(f1, p.hi) { note(mut out, cmd, i, list.faces[i].y0.to_f64(), list.faces[i].y1.to_f64()) }
+            }
+            .Land { from: g0, to: g1 } => {
+                for i in std.num.max(g0, p.lo)..std.num.min(g1, p.hi) { note(mut out, cmd, i, list.folds[i].y0.to_f64(), list.folds[i].y1.to_f64()) }
+            }
+            .Stamps { from: s0, to: s1, .. } => {
+                for i in std.num.max(s0, p.lo)..std.num.min(s1, p.hi) { note(mut out, cmd, i, list.stamps[i].y0.to_f64(), list.stamps[i].y1.to_f64()) }
+            }
+        }
+    }
+    out
+}
+
+/// A band with more shapes than this is split again, into strips of `STRIP` rows. Near the horizon
+/// of a tilted view most of a map falls into one or two bands.
+const CROWD: u64 = 3000
+const STRIP: u64 = 4
+
+/// Whether shape `r` of command `cmd` touches rows `y0..y1`.
+priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32, y1: f32) -> bool {
+    let i = r.to_u64()
+    match cmd {
+        .Dots { .. } => {
+            let d = list.dots[i]
+            let reach = d.r + d.rim + 0.5
+            d.y + reach > y0 && d.y - reach < y1
+        }
+        .Faces { .. } => list.faces[i].y1 > y0 && list.faces[i].y0 < y1
+        .Stamps { .. } => list.stamps[i].y1 > y0 && list.stamps[i].y0 < y1
+        .Land { .. } => list.folds[i].y1 > y0 && list.folds[i].y0 < y1
+        _ => list.contours[i].y1 > y0 && list.contours[i].y0 < y1
+    }
+}
+
+/// Paints rows `top..` of a picture `w` wide, `rows` being the pixels, with what `bins` hold for
+/// band `i`. `sift` when they also hold shapes of other rows.
+priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool) {
+    let h = rows.len() / w
+    let y0 = top.to_f32()
+    let y1 = (top + h).to_f32()
+    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [] }
+    // A command that was cut up is put back together before it runs.
+    let split: Vec<u32> = []
+    let last: u32 = 0
+    for g in 0..bins.len() {
+        let bin = bins[g][i]
+        for it in bin.items {
+            if !split.is_empty() && it.cmd != last {
+                run(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split)
+                split.clear()
+            }
+            let cmd = list.cmds[it.cmd.to_u64()]
+            let runs = bin.runs[it.from.to_u64()..it.to.to_u64()]
+            if it.from == it.to {
+                run(mut b, mut rows, list, assets, scenes, cmd, runs)
+                continue
+            }
+            if !sift && !is_split(cmd) {
+                run(mut b, mut rows, list, assets, scenes, cmd, runs)
+                continue
+            }
+            for r in runs { if !sift || touches(list, cmd, r, y0, y1) { split.push(r) } }
+            last = it.cmd
+        }
+    }
+    if !split.is_empty() { run(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split) }
+}
+
+priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
+    let w = list.width
+    let n = (list.height + BAND - 1) / BAND
+    let scenes: Vec<Cloth> = []
+    for s in list.scenes { scenes.push(cloth_of(picture(s, assets))) }
+    let pieces = cuts(list)
+    let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, n) })
+    let px: Vec<u32> = Vec.filled(w * list.height, 0)
+    std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * BAND, { i, mut part =>
+        let shapes: u64 = 0
+        for g in 0..bins.len() { shapes += bins[g][i].runs.len() }
+        if shapes <= CROWD {
+            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false)
+        } else {
+            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true) })
+        }
+    })
+    bloodmap.gfx.Frame { width: w, height: list.height, px }
+}
+
+/// Renders on every core.
+pub layer Cpu: bloodmap.gfx.Renderer needs { std.tasks.Tasks } {
+    fn draw(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodmap.gfx.Frame { picture(list, assets) }
+}

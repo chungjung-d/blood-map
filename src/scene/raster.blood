@@ -1,0 +1,170 @@
+/// Raster layers: pictures laid on the ground, as tiles or by their corners.
+namespace bloodmap.scene
+
+/// The rectangle that part `p` of a `side` by `tall` picture covers on screen.
+pub fn covers(mat: bloodmap.gfx.Mat3, p: bloodmap.tile.Box2, side: f64, tall: f64, list: bloodmap.gfx.List) -> bloodmap.gfx.Bounds {
+    let bounds = bloodmap.gfx.Bounds { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
+    let corners: [(f64, f64); 4] = [(p.x0, p.y0), (p.x1, p.y0), (p.x1, p.y1), (p.x0, p.y1)]
+    for (u, v) in corners {
+        // Reaches behind the camera: it could be anywhere.
+        if mat.w(u * side, v * tall) < 0.05 { return bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: list.width.to_f64(), y1: list.height.to_f64() } }
+        let (x, y) = mat.apply(u * side, v * tall)
+        bounds = bloodmap.gfx.Bounds { x0: std.f64.min(bounds.x0, x), y0: std.f64.min(bounds.y0, y), x1: std.f64.max(bounds.x1, x), y1: std.f64.max(bounds.y1, y) }
+    }
+    bounds
+}
+
+/// `b` after `a`.
+priv fn then(a: bloodmap.gfx.Tone, b: bloodmap.gfx.Tone) -> bloodmap.gfx.Tone {
+    bloodmap.gfx.Tone { r: row_after(b.r, a), g: row_after(b.g, a), b: row_after(b.b, a) }
+}
+
+priv fn row_after(k: (f32, f32, f32, f32), a: bloodmap.gfx.Tone) -> (f32, f32, f32, f32) {
+    (
+        k.0 * a.r.0 + k.1 * a.g.0 + k.2 * a.b.0,
+        k.0 * a.r.1 + k.1 * a.g.1 + k.2 * a.b.1,
+        k.0 * a.r.2 + k.1 * a.g.2 + k.2 * a.b.2,
+        k.0 * a.r.3 + k.1 * a.g.3 + k.2 * a.b.3 + k.3,
+    )
+}
+
+/// Every channel times `k` plus `c`.
+priv fn even(k: f64, c: f64) -> bloodmap.gfx.Tone {
+    let a = k.to_f32()
+    let b = c.to_f32()
+    bloodmap.gfx.Tone { r: (a, 0.0, 0.0, b), g: (0.0, a, 0.0, b), b: (0.0, 0.0, a, b) }
+}
+
+/// The colour change the layer asks for, or `.None` when it leaves colours alone.
+priv fn tone_of(p: Props, nowhere: bloodmap.tile.Layer) -> Option<bloodmap.gfx.Tone> {
+    let hue = p.num("raster-hue-rotate", 0.0, 0, nowhere) * std.f64.PI / 180.0
+    let saturation = p.num("raster-saturation", 0.0, 0, nowhere)
+    let contrast = p.num("raster-contrast", 0.0, 0, nowhere)
+    let low = p.num("raster-brightness-min", 0.0, 0, nowhere)
+    let high = p.num("raster-brightness-max", 1.0, 0, nowhere)
+    if hue == 0.0 && saturation == 0.0 && contrast == 0.0 && low == 0.0 && high == 1.0 { return .None }
+    let (sin, cos) = std.f64.sin_cos(hue)
+    let x = ((2.0 * cos + 1.0) / 3.0).to_f32()
+    let y = ((-1.732_050_807_568_877_2 * sin - cos + 1.0) / 3.0).to_f32()
+    let z = ((1.732_050_807_568_877_2 * sin - cos + 1.0) / 3.0).to_f32()
+    let spin = bloodmap.gfx.Tone { r: (x, y, z, 0.0), g: (z, x, y, 0.0), b: (y, z, x, 0.0) }
+    let s = if saturation > 0.0 { 1.0 - 1.0 / (1.001 - saturation) } else { -saturation }
+    let own = (1.0 - s + s / 3.0).to_f32()
+    let share = (s / 3.0).to_f32()
+    let mixed = bloodmap.gfx.Tone { r: (own, share, share, 0.0), g: (share, own, share, 0.0), b: (share, share, own, 0.0) }
+    let k = if contrast > 0.0 { 1.0 / std.f64.max(1.0 - contrast, 0.001) } else { 1.0 + contrast }
+    .Some(then(then(then(spin, mixed), even(k, 0.5 - 0.5 * k)), even(high - low, low)))
+}
+
+/// How much of a tile that arrived at `born` shows by now.
+priv fn World.grown(w: World, key: str, span: f64) -> f64 {
+    let .Some(born): Option<f64> = w.births.get_cloned(key) else { return 1.0 }
+    if span <= 0.0 { 1.0 } else { std.f64.clamp((w.now - born) / span, 0.0, 1.0) }
+}
+
+pub fn raster_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) {
+    let opacity = props.num("raster-opacity", 1.0, 0, w.nowhere)
+    if opacity <= 0.0 { return }
+    let tone: u32 = 0
+    if tone_of(props, w.nowhere) is .Some(t) {
+        list.tones.push(t)
+        tone = list.tones.len().to_u32()
+    }
+    let sharp = props.text("resampling", props.text("raster-resampling", "linear", 0, w.nowhere), 0, w.nowhere) == "nearest"
+    if w.pictures.get_cloned(l.source) is .Some(texture) {
+        if picture_of(w, l.source, texture, shot, list) is .Some((inv, bounds, src)) {
+            list.cmds.push(.Image { texture, src, inv, bounds, opacity, tiled: false, tone, sharp })
+        }
+        return
+    }
+    let span = props.num("raster-fade-duration", 300.0, 0, w.nowhere)
+    for p in w.places(l.source, shot.stage) {
+        let grown = w.grown(p.key, span)
+        if grown < 1.0 { if w.behind(l.source, p) is .Some(under) { lay_tile(w, under, shot, opacity, tone, sharp, mut list) } }
+        lay_tile(w, p, shot, opacity * grown, tone, sharp, mut list)
+    }
+}
+
+/// The part of the nearest loaded tile above `p` that `p` covers: what shows while `p` fades in.
+priv fn World.behind(w: World, source: str, p: Place) -> Option<Place> {
+    let .Some(up) = p.id.parent() else { return .None }
+    let .Some(q) = resolve(source, up, { key => w.holds(.Raster, key) }) else { return .None }
+    // Which part of that tile lies under this one.
+    let mine = p.id.to_world(1.0)
+    let its = q.id.to_world(1.0)
+    let k = mine.a / its.a
+    let x = (mine.c - its.c) / its.a
+    let y = (mine.f - its.f) / its.a
+    .Some(Place { part: bloodmap.tile.Box2 { x0: x, y0: y, x1: x + k, y1: y + k }, ..q })
+}
+
+priv fn lay_tile(w: World, p: Place, shot: Shot, opacity: f64, tone: u32, sharp: bool, mut list: bloodmap.gfx.List) {
+    let .Some(texture): Option<u64> = w.rasters.get_cloned(p.key) else { return }
+    let t = w.assets.textures[texture]
+    if t.w == 0 || t.h == 0 { return }
+    let side = t.w.to_f64()
+    let tall = t.h.to_f64()
+    let mat = shot.ground.after(p.id.to_world(1.0)).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY })
+    // Only the drawable part, so that a stand-in does not reach under its neighbours.
+    let x = p.part.x0 * side
+    let y = p.part.y0 * tall
+    let src = bloodmap.gfx.Texels { x, y, w: (p.part.x1 - p.part.x0) * side, h: (p.part.y1 - p.part.y0) * tall }
+    if src.w < 1.0 || src.h < 1.0 { return }
+    let moved = mat.after(bloodmap.gfx.Mat3 { c: x, f: y, ..bloodmap.gfx.IDENTITY })
+    list.cmds.push(.Image { texture, src, inv: moved.inverse(), bounds: covers(mat, p.part, side, tall, list), opacity, tiled: true, tone, sharp })
+}
+
+/// The map from the unit square to a quadrilateral with corners `q`, clockwise from the top left.
+pub fn square_to(q: [bloodmap.tile.Pt; 4]) -> bloodmap.gfx.Mat3 {
+    let sx = q[0].x - q[1].x + q[2].x - q[3].x
+    let sy = q[0].y - q[1].y + q[2].y - q[3].y
+    let dx1 = q[1].x - q[2].x
+    let dy1 = q[1].y - q[2].y
+    let dx2 = q[3].x - q[2].x
+    let dy2 = q[3].y - q[2].y
+    let det = dx1 * dy2 - dx2 * dy1
+    let g = if det == 0.0 { 0.0 } else { (sx * dy2 - dx2 * sy) / det }
+    let h = if det == 0.0 { 0.0 } else { (dx1 * sy - sx * dy1) / det }
+    bloodmap.gfx.Mat3 {
+        a: q[1].x - q[0].x + g * q[1].x, b: q[3].x - q[0].x + h * q[3].x, c: q[0].x
+        d: q[1].y - q[0].y + g * q[1].y, e: q[3].y - q[0].y + h * q[3].y, f: q[0].y
+        g, h, i: 1.0
+    }
+}
+
+/// Where the picture of an image source goes: device pixels to texels, its bounds and its size.
+priv fn picture_of(w: World, source: str, texture: u64, shot: Shot, list: bloodmap.gfx.List) -> Option<(bloodmap.gfx.Mat3, bloodmap.gfx.Bounds, bloodmap.gfx.Texels)> {
+    let .Some(s) = w.source(source) else { return .None }
+    let t = w.assets.textures[texture]
+    if s.corners.len() != 4 || t.w == 0 || t.h == 0 { return .None }
+    let q: [bloodmap.tile.Pt; 4] = [at_corner(s, 0), at_corner(s, 1), at_corner(s, 2), at_corner(s, 3)]
+    let side = t.w.to_f64()
+    let tall = t.h.to_f64()
+    let mat = shot.ground.after(square_to(q)).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY })
+    let whole = bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
+    .Some((mat.inverse(), covers(mat, whole, side, tall, list), bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: side, h: tall }))
+}
+
+priv fn at_corner(s: bloodmap.style.Source, i: u64) -> bloodmap.tile.Pt { bloodmap.tile.mercator(s.corners[i].0, s.corners[i].1) }
+
+test "the unit square reaches the corners it is given" {
+    let q: [bloodmap.tile.Pt; 4] = [
+        bloodmap.tile.Pt { x: 1.0, y: 1.0 },
+        bloodmap.tile.Pt { x: 5.0, y: 0.0 },
+        bloodmap.tile.Pt { x: 6.0, y: 4.0 },
+        bloodmap.tile.Pt { x: 0.0, y: 3.0 },
+    ]
+    let m = square_to(q)
+    let ends: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for i in 0..4u64 {
+        let (x, y) = m.apply(ends[i].0, ends[i].1)
+        assert std.f64.abs(x - q[i].x) < 1.0e-9 && std.f64.abs(y - q[i].y) < 1.0e-9
+    }
+}
+
+test "tones" {
+    let same = then(even(1.0, 0.0), even(1.0, 0.0))
+    assert same.r == (1.0, 0.0, 0.0, 0.0)
+    let k = then(even(2.0, 0.1), even(0.5, 0.2))
+    assert std.f32.abs(k.g.1 - 1.0) < 0.001 && std.f32.abs(k.g.3 - 0.25) < 0.001
+}

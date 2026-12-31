@@ -1,0 +1,179 @@
+/// Lines that leave the ground: those of sources with a `heightMode`.
+namespace bloodmap.scene
+
+/// Whether layer `l` draws lines at heights of their own.
+pub fn World.is_aloft(w: World, l: bloodmap.style.Layer) -> bool {
+    if !(l.kind is .Line) { return false }
+    let .Some(s) = w.source(l.source) else { return false }
+    !(s.height_mode is .None)
+}
+
+/// A corner of such a line on screen: where it is, how near, and half its width there.
+@derive(Copy)
+priv struct Bead { x: f64, y: f64, near: f64, half: f64 }
+
+/// How one of them looks.
+priv struct Thread { half: f64, color: bloodmap.color.Rgba, ramp: Vec<bloodmap.color.Rgba>, round: bool, cut: bool }
+
+/// Draws the lines as ribbons that face the viewer. They hide each other and are hidden by hills.
+pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let by = shift_of(w, props, "line-translate", shot.cam)
+    let width = props.dial("line-width", 1.0)
+    let color = props.tint("line-color", bloodmap.color.BLACK)
+    let opacity = props.dial("line-opacity", 1.0)
+    let join = props.word("line-join", "miter")
+    let cap = props.word("line-cap", "butt")
+    let ramp: Vec<bloodmap.color.Rgba> = []
+    if props.has("line-gradient") {
+        for i in 0..64u64 {
+            let at = bloodmap.style.At { zoom: shot.cam.zoom, feature: 0, input: i.to_f64() / 63.0 }
+            let v: Option<bloodmap.Value> = if props.map.get_view("line-gradient") is .Some(e) { try e.eval(at, w.nowhere) } else { .None }
+            ramp.push(if v is .Some(c) { bloodmap.style.color_of(c) ?? bloodmap.color.CLEAR } else { bloodmap.color.CLEAR })
+        }
+    }
+    let shift = (by.0 * shot.cam.scale, by.1 * shot.cam.scale)
+    list.cmds.push(.Begin { opacity: 1.0, solid: true })
+    for s in w.sheets(l, shot) {
+        let src = w.on(s)
+        if src.heights.len() != src.pts.len() { continue }
+        for id in in_order(w.picked(s, l, shot, 1.0e4), props, "line-sort-key", src) {
+            let f = id.to_u64()
+            let k = opacity.at(shot.cam.zoom, f, src)
+            let size = width.at(shot.cam.zoom, f, src)
+            if size <= 0.0 || k <= 0.0 { continue }
+            let look = Thread {
+                half: size / 2.0 * shot.cam.scale
+                color: faded(color.at(shot.cam.zoom, f, src), k)
+                ramp: [faded(c, k) for c in ramp]
+                round: join.at(shot.cam.zoom, f, src) == "round"
+                cut: cap.at(shot.cam.zoom, f, src) != "round"
+            }
+            let dash: Vec<f64> = if props.has("line-dasharray") { [d * size / s.fit.unit for d in props.nums("line-dasharray", f, src)] } else { [] }
+            if dash.len() % 2 == 1 { dash.append_cloned(dash.clone()) }
+            let feature = src.features[f]
+            for part in feature.parts.0..feature.parts.1 { thread(w, shot, s.fit, src, src.parts[part], src.parts[part + 1], look, dash, shift, mut list) }
+        }
+    }
+    list.cmds.push(.End)
+}
+
+/// Point `p` of a tile, `up` metres high, on screen; `.None` behind the camera.
+priv fn bead(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, p: bloodmap.tile.Pt, up: f64, half: f64, shift: (f64, f64)) -> Option<Bead> {
+    let (u, v) = fit.to_world.apply(p.x, p.y)
+    let at = bloodmap.tile.Pt { x: u, y: v }
+    let (x, y, far) = shot.stage.put(at, if src.is_absolute { up } else { up + shot.stage.height(w, at) })
+    if far < 0.1 { return .None }
+    .Some(Bead { x: x / far + shift.0, y: y / far + shift.1, near: 1.0 / far, half: half / far })
+}
+
+/// One line: points `from..to` of `src`.
+priv fn thread(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, from: u64, to: u64, look: Thread, dash: Vec<f64>, shift: (f64, f64), mut list: bloodmap.gfx.List) {
+    let total = 0.0
+    for i in from + 1..to { total += std.f64.hypot(src.pts[i].x - src.pts[i - 1].x, src.pts[i].y - src.pts[i - 1].y) }
+    let period = 0.0
+    for d in dash { period += d }
+    let done = 0.0
+    let last: Option<Bead> = .None
+    for i in from + 1..to {
+        let a = src.pts[i - 1]
+        let b = src.pts[i]
+        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        // Where the dashes and the colours of a gradient change.
+        let cuts: Vec<(f64, bool)> = [(0.0, true)]
+        if period * fit.device() > 2.0 && len > 0.0 {
+            cuts.clear()
+            let at = done - std.f64.floor(done / period) * period
+            let k: u64 = 0
+            while k < dash.len() && at >= dash[k] {
+                at -= dash[k]
+                k += 1
+            }
+            let t = 0.0
+            while t < len {
+                cuts.push((t / len, k % 2 == 0))
+                t += dash[k % dash.len()] - at
+                at = 0.0
+                k = (k + 1) % dash.len()
+            }
+        } else if !look.ramp.is_empty() && total > 0.0 {
+            let n = std.f64.clamp(std.f64.ceil(len / total * 64.0), 1.0, 64.0).to_u64()
+            for k in 1..n { cuts.push((k.to_f64() / n.to_f64(), true)) }
+        }
+        for k in 0..cuts.len() {
+            let (t0, on) = cuts[k]
+            let t1 = if k + 1 < cuts.len() { cuts[k + 1].0 } else { 1.0 }
+            if !on {
+                last = .None
+                continue
+            }
+            let rise = src.heights[i] - src.heights[i - 1]
+            let p = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t0, y: a.y + (b.y - a.y) * t0 }, src.heights[i - 1] + rise * t0, look.half, shift)
+            let q = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1 }, src.heights[i - 1] + rise * t1, look.half, shift)
+            let ink = if look.ramp.is_empty() || total <= 0.0 { look.color } else { look.ramp[std.f64.clamp((done + (t0 + t1) / 2.0 * len) / total * 63.0, 0.0, 63.0).to_u64()] }
+            if p is .Some(x) && q is .Some(y) {
+                let color = shot.air.through(ink, 1.0 / x.near)
+                if (last.is_some() && look.round) || !look.cut { disc(x, color, mut list) }
+                ribbon(last, x, y, color, mut list)
+                if !look.cut { disc(y, color, mut list) }
+                last = .Some(x)
+            } else { last = .None }
+        }
+        done += len
+    }
+}
+
+/// The piece from `p` to `q`, with a corner to the piece that came from `before`.
+priv fn ribbon(before: Option<Bead>, p: Bead, q: Bead, color: bloodmap.color.Rgba, mut list: bloodmap.gfx.List) {
+    let dx = q.x - p.x
+    let dy = q.y - p.y
+    let len = std.f64.hypot(dx, dy)
+    if len < 1.0e-6 { return }
+    let nx = -dy / len
+    let ny = dx / len
+    let slope = (q.near - p.near) / len
+    let x = slope * dx / len
+    let y = slope * dy / len
+    let near = bloodmap.gfx.Plane { x: x.to_f32(), y: y.to_f32(), c: (p.near - x * p.x - y * p.y).to_f32(), lo: std.f64.min(p.near, q.near).to_f32(), hi: std.f64.max(p.near, q.near).to_f32() }
+    let from = list.mark()
+    list.point(p.x + nx * p.half, p.y + ny * p.half)
+    list.point(q.x + nx * q.half, q.y + ny * q.half)
+    list.point(q.x - nx * q.half, q.y - ny * q.half)
+    list.point(p.x - nx * p.half, p.y - ny * p.half)
+    list.close()
+    list.face(from, color, near)
+    let .Some(o) = before else { return }
+    let ox = p.x - o.x
+    let oy = p.y - o.y
+    let back = std.f64.hypot(ox, oy)
+    if back < 1.0e-6 { return }
+    // The wedge that the turn leaves open on its outside.
+    let side = if ox * dy - oy * dx > 0.0 { -1.0 } else { 1.0 }
+    let mx = -oy / back
+    let my = ox / back
+    let cos_half = std.f64.sqrt(std.f64.max((1.0 + nx * mx + ny * my) / 2.0, 0.0))
+    let corner = list.mark()
+    list.point(p.x, p.y)
+    list.point(p.x + mx * p.half * side, p.y + my * p.half * side)
+    if cos_half > 0.5 {
+        let sum = std.f64.hypot(nx + mx, ny + my)
+        list.point(p.x + (nx + mx) / sum * p.half / cos_half * side, p.y + (ny + my) / sum * p.half / cos_half * side)
+    }
+    list.point(p.x + nx * p.half * side, p.y + ny * p.half * side)
+    list.close()
+    list.face(corner, color, level(p))
+}
+
+/// A face all of which is as near as `p`.
+priv fn level(p: Bead) -> bloodmap.gfx.Plane { bloodmap.gfx.Plane { x: 0.0, y: 0.0, c: p.near.to_f32(), lo: p.near.to_f32(), hi: p.near.to_f32() } }
+
+priv fn disc(p: Bead, color: bloodmap.color.Rgba, mut list: bloodmap.gfx.List) {
+    if p.half < 0.7 { return }
+    let from = list.mark()
+    let n = std.f64.clamp(std.f64.ceil(std.f64.sqrt(p.half) * 4.0), 6.0, 40.0).to_u64()
+    for i in 0..n {
+        let (sin, cos) = std.f64.sin_cos(i.to_f64() / n.to_f64() * std.f64.TAU)
+        list.point(p.x + cos * p.half, p.y + sin * p.half)
+    }
+    list.close()
+    list.face(from, color, level(p))
+}

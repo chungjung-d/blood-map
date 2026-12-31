@@ -1,0 +1,162 @@
+/// Expression, filter and style-document behaviour against the MapLibre style spec.
+namespace bloodmap.style
+
+/// A layer with one polygon feature: class "park", rank 3, name "Seoul".
+priv fn sample() -> bloodmap.tile.Layer {
+    let l = bloodmap.tile.Layer.new("t", 4096.0)
+    l.keys = ["class", "rank", "name"]
+    l.values = [.Str("park"), .Num(3.0), .Str("서울숲")]
+    l.tags = [0, 0, 1, 1, 2, 2]
+    l.features.push(bloodmap.tile.Feature {
+        id: 7.0,
+        has_id: true,
+        kind: .Polygon,
+        tags: (0, 6),
+        parts: (0, 0),
+        bounds: bloodmap.tile.Box2.empty(),
+    })
+    l
+}
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+
+/// The result of a property, printed; failures print as `!`.
+priv fn run(key: str, src: str, zoom: f64) -> str {
+    let l = sample()
+    let compiled: Option<Expr> = try property(key, json(src))
+    let .Some(e) = compiled else { return "unsupported" }
+    let direct: Option<bloodmap.Value> = try e.eval(At { zoom, feature: 0 }, l)
+    let folded = e.during(Moment.at(zoom), l)
+    let again: Option<bloodmap.Value> = try folded.eval(At { zoom, feature: 0 }, l)
+    let a = if direct is .Some(v) { v.text() } else { "!" }
+    let b = if again is .Some(v) { v.text() } else { "!" }
+    if a == b { a } else { "$a, but $b once folded" }
+}
+
+priv fn keeps(src: str) -> bool {
+    let l = sample()
+    let compiled: Option<Expr> = try filter(json(src))
+    let .Some(e) = compiled else { return false }
+    let v: Option<bloodmap.Value> = try e.eval(At { zoom: 10.0, feature: 0 }, l)
+    v is .Some(.Bool(true))
+}
+
+test "zoom ramps interpolate and clamp" {
+    let ramp = r#"["interpolate",["linear"],["zoom"],10,1,12,5]"#
+    assert run("line-width", ramp, 9.0) == "1"
+    assert run("line-width", ramp, 11.0) == "3"
+    assert run("line-width", ramp, 20.0) == "5"
+    assert run("line-width", r#"["interpolate",["exponential",2],["zoom"],0,0,2,3]"#, 1.0) == "1"
+    assert run("line-width", r#"["step",["zoom"],1,10,2,12,3]"#, 11.9) == "2"
+}
+
+test "colours interpolate from strings" {
+    assert run("fill-color", r##"["interpolate",["linear"],["zoom"],0,"#000",10,"#fff"]"##, 10.0) == "rgba(255,255,255,1)"
+    assert run("fill-color", r##"["match",["get","class"],["park","wood"],"#0f0","red"]"##, 1.0) == "rgba(0,255,0,1)"
+}
+
+test "data expressions read the feature" {
+    assert run("text-field", r#"["concat",["get","name"]," ",["to-string",["get","rank"]]]"#, 1.0) == "서울숲 3"
+    assert run("text-field", r#""{name} ({class})""#, 1.0) == "서울숲 (park)"
+    assert run("text-field", r#"["coalesce",["get","nope"],["get","class"]]"#, 1.0) == "park"
+    assert run("text-size", r#"["case",[">",["get","rank"],2],14,10]"#, 1.0) == "14"
+    assert run("text-size", r#"["let","r",["get","rank"],["*",["var","r"],["var","r"]]]"#, 1.0) == "9"
+    assert run("text-field", r#"["slice",["get","name"],0,2]"#, 1.0) == "서울"
+    assert run("text-size", r#"["<",["get","class"],2]"#, 1.0) == "!"
+}
+
+test "the rest of the expression language" {
+    assert run("text-size", r#"["get","b",["literal",{"a":1,"b":2}]]"#, 1.0) == "2"
+    assert run("text-size", r#"["get",["concat","ra","nk"]]"#, 1.0) == "3"
+    assert run("text-size", r#"["has","rank",["properties"]]"#, 1.0) == "true"
+    assert run("text-size", r#"["join",["split","a-b-c","-"],"+"]"#, 1.0) == "a+b+c"
+    assert run("text-size", r#"["index-of","b",["literal",["b","a","b"]],1]"#, 1.0) == "2"
+    assert run("text-size", r#"["slice",["literal",[1,2,3,4]],1,-1]"#, 1.0) == "[2,3]"
+    assert run("text-size", r##"["to-rgba","#ff8000"]"##, 1.0) == "[255,128,0,1]"
+    assert run("text-size", r#"["semiliteral",[1,["+",1,1]]]"#, 1.0) == "[1,2]"
+    assert run("text-size", r#"["array","number",2,["literal",[1,2]]]"#, 1.0) == "[1,2]"
+    assert run("text-size", r#"["array","string",["literal",[1,2]]]"#, 1.0) == "!"
+    assert run("fill-color", r#"["rgb",300,0,0]"#, 1.0) == "!"
+    assert run("text-size", r#"["global-state","nope"]"#, 1.0) == ""
+    assert run("text-field", r#"["number-format",1234.5,{"locale":"de","min-fraction-digits":2}]"#, 1.0) == "1.234,50"
+    assert run("text-field", r#""{name}""#, 1.0) == "서울숲" && run("text-field", r#"["to-string","{name}"]"#, 1.0) == "{name}"
+}
+
+test "collators ignore case and marks" {
+    assert run("text-size", r#"["==","Café","cafe",["collator",{}]]"#, 1.0) == "true"
+    assert run("text-size", r#"["==","Café","cafe",["collator",{"diacritic-sensitive":true}]]"#, 1.0) == "false"
+    assert run("text-size", r#"["<","a","B",["collator",{}]]"#, 1.0) == "true"
+}
+
+test "format keeps what differs, coalesce keeps every icon" {
+    assert run("text-field", r#"["format",["get","name"],{},"!",{}]"#, 1.0) == "서울숲!"
+    let rich = property("text-field", json(r##"["format","a",{"font-scale":2,"text-color":"#f00"},["image","pin"],{"vertical-align":"top"}]"##))?
+    let v = rich.eval(At { zoom: 1.0, feature: 0 }, sample())?
+    let parts: Vec<bloodmap.Section> = if v is .Rich(all) { all.clone() } else { [] }
+    assert parts.len() == 2 && parts[0].scale == 2.0 && parts[0].color.is_some() && parts[1].image == ["pin"] && parts[1].align == 0.0
+    let icon = property("icon-image", json(r#"["coalesce",["image",["get","class"]],["image","dot"]]"#))?
+    assert icon.eval(At { zoom: 1.0, feature: 0 }, sample())? is .Image(names) && names == ["park", "dot"]
+}
+
+test "state decides, once the application has set it" {
+    let l = sample()
+    let e = property("fill-opacity", json(r#"["case",["boolean",["feature-state","hover"],false],1,0.5]"#))?
+    assert !e.is_settled()
+    assert e.eval(At { zoom: 1.0, feature: 0 }, l)?.same(.Num(0.5))
+    let state: Map<str, bloodmap.Value> = Map.new()
+    state.insert("hover", .Bool(true))
+    l.states.insert("7", state)
+    assert e.eval(At { zoom: 1.0, feature: 0 }, l)?.same(.Num(1.0))
+}
+
+test "functions of zoom and property, and their defaults" {
+    let both = r#"{"property":"rank","stops":[[{"zoom":0,"value":0},0],[{"zoom":0,"value":6},6],[{"zoom":10,"value":0},0],[{"zoom":10,"value":6},60]]}"#
+    assert run("line-width", both, 0.0) == "3"
+    assert run("line-width", both, 5.0) == "16.5"
+    assert run("line-width", r#"{"property":"class","default":4,"stops":[[0,1],[5,2]]}"#, 0.0) == "4"
+    assert run("line-width", r#"{"property":"nope","type":"identity","default":7}"#, 0.0) == "7"
+}
+
+test "legacy functions" {
+    assert run("line-width", r#"{"base":1,"stops":[[10,2],[12,6]]}"#, 11.0) == "4"
+    assert run("line-dasharray", r#"{"stops":[[10,[1,1]],[12,[2,2]]]}"#, 11.0) == "[1,1]"
+    assert run("icon-image", r#"{"stops":[[10,"a_{class}"],[12,"b"]]}"#, 11.0) == "a_park"
+}
+
+test "filters, legacy and current" {
+    assert keeps(r#"["==","class","park"]"#)
+    assert keeps(r#"["all",["==","$type","Polygon"],["in","class","wood","park"],["!has","ref"]]"#)
+    assert keeps(r#"["none",["==","rank",4],[">","class",2]]"#)
+    assert !keeps(r#"["<","rank",3]"#)
+    assert keeps(r#"["all",["==",["get","class"],"park"],["match",["geometry-type"],["Polygon","MultiPolygon"],true,false]]"#)
+}
+
+test "a style document keeps what it can and reports the rest" {
+    let s = read(std.bytes.of_str(r##"{"version":8,"sources":{"v":{"type":"vector","url":"https://x/y"}},
+        "layers":[{"id":"bg","type":"background","paint":{"background-color":"#fff"}},
+                  {"id":"off","type":"fill","source":"v","layout":{"visibility":"none"}},
+                  {"id":"h","type":"hologram","source":"v"}]}"##))?
+    assert s.layers.len() == 2 && s.layers[0].kind is .Background
+    assert s.sources[0].url == "https://x/y"
+    assert s.warnings.len() == 1
+    assert (try read(b"{}")) is .Err(_)
+}
+
+test "a change takes its time" {
+    let s = read(std.bytes.of_str(r##"{"version":8,"sources":{},"transition":{"duration":100},
+        "layers":[{"id":"bg","type":"background","paint":{"background-opacity":0,"background-opacity-transition":{"duration":200,"delay":50}}}]}"##))?
+    let l = s.layers[0].clone()
+    l.set("background-opacity", property("background-opacity", json("1"))?, s.glide, 1000.0)
+    let seen: Vec<bloodmap.Value> = []
+    for now in [1000.0f64, 1150.0, 1300.0] {
+        if l.during(Moment { now, ..Moment.at(1.0) }, sample()).get_cloned("background-opacity") is .Some(.Lit(v)) { seen.push(v.clone()) }
+    }
+    assert bloodmap.Value.List(seen).text() == "[0,0.5,1]"
+    assert l.is_fading(1200.0) && !l.is_fading(1250.0)
+}
+
+test "a bare font list is a value, not an expression" {
+    let j = std.json.Value.parse("[\"Noto Sans Regular\", \"Arial\"]")?
+    let e = property("text-font", j)?
+    assert(e is .Lit(.List(_)))
+}

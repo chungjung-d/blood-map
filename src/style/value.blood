@@ -1,0 +1,207 @@
+/// Runtime values shared by feature properties and style expressions.
+namespace bloodmap
+
+pub enum Value {
+    Null
+    Bool(bool)
+    Num(f64)
+    Str(str)
+    Color(bloodmap.color.Rgba)
+    List(Vec<Value>)
+    Object { keys: Vec<str>, values: Vec<Value> }
+    /// Icon names in order of preference; the first one the map has is used.
+    Image(Vec<str>)
+    /// Text whose parts look different, or pictures between words.
+    Rich(Vec<Section>)
+}
+
+/// One part of a `Rich` value. What is unset comes from the layer.
+pub struct Section {
+    pub text: str
+    /// Icon names in order of preference; empty for text.
+    pub image: Vec<str>
+    pub scale: f64
+    pub stack: str
+    pub color: Option<bloodmap.color.Rgba>
+    /// Where it sits on the line: 0 at the top, 0.5 in the middle, 1 at the baseline.
+    pub align: f64
+}
+
+pub fn Value.type_name(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool(_) => "boolean"
+        .Num(_) => "number"
+        .Str(_) => "string"
+        .Color(_) => "color"
+        .List(_) => "array"
+        .Object { .. } => "object"
+        .Image(_) => "resolvedImage"
+        .Rich(_) => "formatted"
+    }
+}
+
+/// Loose truthiness, the `to-boolean` rule of the spec.
+pub fn Value.truthy(v: Value) -> bool {
+    match v {
+        .Null => false
+        .Bool(b) => b
+        .Num(n) => n != 0.0 && !n.is_nan()
+        .Str(s) => !s.is_empty()
+        _ => true
+    }
+}
+
+/// Strict equality: values of different types are never equal.
+pub fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b is .Null
+        .Bool(x) => if b is .Bool(y) { x == y } else { false }
+        .Num(x) => if b is .Num(y) { x == y } else { false }
+        .Str(x) => if b is .Str(y) { x == y } else { false }
+        .Color(x) => if b is .Color(y) { x == y } else { false }
+        .List(xs) => {
+            let .List(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() {
+                if !xs[i].same(ys[i]) { return false }
+            }
+            true
+        }
+        .Object { keys, values } => {
+            let .Object { keys: others, .. } = b else { return false }
+            if keys.len() != others.len() { return false }
+            for i in 0..keys.len() {
+                if !values[i].same(b.field(keys[i])) { return false }
+            }
+            true
+        }
+        .Image(_) | .Rich(_) => a.type_name() == b.type_name() && a.text() == b.text()
+    }
+}
+
+/// Writes a number the way JavaScript would: integers carry no decimal point.
+pub fn push_number(mut out: str, n: f64) {
+    if n == std.f64.trunc(n) && std.f64.abs(n) < 1.0e15 {
+        out.push_i64(n.to_i64())
+    } else {
+        std.text.push_f64_shortest_compact(mut out, n)
+    }
+}
+
+priv fn channel(x: f64) -> i64 { std.f64.round(x * 255.0).to_i64() }
+
+/// The `to-string` rule of the spec.
+pub fn Value.text(v: Value) -> str {
+    match v {
+        .Null => ""
+        .Bool(b) => if b { "true" } else { "false" }
+        .Num(n) => {
+            let out = ""
+            push_number(mut out, n)
+            out
+        }
+        .Str(s) => s.clone()
+        .Color(c) => {
+            let a = ""
+            push_number(mut a, c.a)
+            "rgba(${channel(c.r)},${channel(c.g)},${channel(c.b)},$a)"
+        }
+        .Image(names) => if names.is_empty() { "" } else { names[0].clone() }
+        .Rich(parts) => std.text.join([p.text.clone() for p in parts], "")
+        _ => {
+            let out = ""
+            push_json(mut out, v)
+            out
+        }
+    }
+}
+
+/// Field `key` of an object, or null.
+pub fn Value.field(v: Value, key: str) -> Value {
+    let .Object { keys, values } = v else { return .Null }
+    let .Some(i) = keys.find_index({ k => k == key }) else { return .Null }
+    values[i].clone()
+}
+
+priv fn push_json(mut out: str, v: Value) {
+    match v {
+        .Null => out.push("null")
+        .Bool(_) | .Num(_) => out.push(v.text())
+        .List(xs) => {
+            out.push("[")
+            for i in 0..xs.len() {
+                if i > 0 { out.push(",") }
+                push_json(mut out, xs[i])
+            }
+            out.push("]")
+        }
+        .Object { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                push_quoted(mut out, keys[i])
+                out.push(":")
+                push_json(mut out, values[i])
+            }
+            out.push("}")
+        }
+        _ => push_quoted(mut out, v.text())
+    }
+}
+
+priv fn push_quoted(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        let cp: u32 = c
+        match cp {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            _ => std.text.push_scalar(mut out, cp)
+        }
+    }
+    out.push("\"")
+}
+
+/// JSON into a value.
+pub fn Value.from_json(j: std.json.Value) -> Value {
+    if j.as_bool() is .Some(b) { return .Bool(b) }
+    if j.as_f64() is .Some(n) { return .Num(n) }
+    if j.as_str() is .Some(s) { return .Str(s) }
+    if j.is_array() {
+        let out: Vec<Value> = []
+        for i in 0..j.len() {
+            if j.at_view(i) is .Some(item) { out.push(Value.from_json(item)) }
+        }
+        return .List(move out)
+    }
+    if j is .Object { keys, values } {
+        let names: Vec<str> = []
+        let out: Vec<Value> = []
+        for i in 0..keys.len() {
+            names.push(keys.get(i).clone())
+            out.push(Value.from_json(values.get(i)))
+        }
+        return .Object { keys: move names, values: move out }
+    }
+    .Null
+}
+
+test "numbers print like JavaScript" {
+    assert Value.Num(3.0).text() == "3"
+    assert Value.Num(0.5).text() == "0.5"
+    assert Value.Num(-12.0).text() == "-12"
+}
+
+test "equality never crosses types" {
+    assert Value.Str("1").same(.Str("1"))
+    assert !Value.Str("1").same(.Num(1.0))
+    assert Value.List([.Num(1.0), .Null]).same(.List([.Num(1.0), .Null]))
+}
+
+test "lists and objects print as JSON" {
+    let j = std.json.Value.parse("{\"a\":[1,\"x\",null],\"b\":true}")?
+    assert Value.from_json(j).text() == "{\"a\":[1,\"x\",null],\"b\":true}"
+    assert Value.from_json(j).field("b").same(.Bool(true)) && Value.from_json(j).field("c") is .Null
+}

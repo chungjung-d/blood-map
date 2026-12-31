@@ -1,0 +1,309 @@
+/// Composes a frame: every visible style layer, bottom to top, as display-list commands.
+namespace bloodmap.scene
+
+/// What every layer needs to know about the frame.
+pub struct Shot {
+    pub cam: Camera
+    /// How the ground is seen; `ground` and `seen` below are where flat layers go.
+    pub stage: Stage
+    pub ground: bloodmap.gfx.Mat3
+    pub seen: bloodmap.tile.Box2
+    pub width: f64
+    pub height: f64
+    pub air: Air
+    /// Flat layers above the haze have to fade by themselves.
+    pub above: bool
+}
+
+/// Whether things stand on ground that is not level.
+pub fn Shot.is_hilly(s: Shot) -> bool { !s.stage.is_flat() }
+
+/// `c` for a flat feature `w` times as far away as the centre of the view.
+pub fn Shot.fade(s: Shot, c: bloodmap.color.Rgba, w: f64) -> bloodmap.color.Rgba { if s.above { faded(c, s.air.clear(w)) } else { c } }
+
+/// Contours gathered for one colour. Features that share it are painted in one go.
+@derive(Copy)
+pub struct Run { pub from: u64, pub color: Option<bloodmap.color.Rgba> }
+
+pub fn Run.switch(mut r: Run, mut list: bloodmap.gfx.List, color: bloodmap.color.Rgba) {
+    if r.color is .Some(c) { if c == color { return } }
+    r.flush(mut list)
+    r.color = .Some(color)
+}
+
+pub fn Run.flush(mut r: Run, mut list: bloodmap.gfx.List) {
+    if r.color is .Some(c) { list.fill(r.from, c) }
+    r.from = list.mark()
+    r.color = .None
+}
+
+/// What shows this little through the haze is left out.
+pub const GONE: f64 = 0.02
+
+/// Polygons smaller than this many device pixels are left out.
+pub const TINY: f64 = 0.6
+
+pub fn moved(m: bloodmap.gfx.Mat3, by: (f64, f64), scale: f64) -> bloodmap.gfx.Mat3 {
+    if by.0 == 0.0 && by.1 == 0.0 { return m }
+    bloodmap.gfx.Mat3 { c: by.0 * scale, f: by.1 * scale, ..bloodmap.gfx.IDENTITY }.after(m)
+}
+
+priv fn screen_ring(shot: Shot, mut list: bloodmap.gfx.List) {
+    let w = list.width.to_f64()
+    let h = list.height.to_f64()
+    list.point(0.0, 0.0)
+    list.point(w, 0.0)
+    list.point(w, h)
+    list.point(0.0, h)
+    list.close()
+}
+
+/// How far `key` (a `*-translate`) moves things on screen, in CSS pixels. By default it turns with
+/// the map.
+pub fn shift_of(w: World, props: Props, key: str, cam: Camera) -> (f64, f64) {
+    let (x, y) = props.pair(key, 0, w.nowhere)
+    if (x == 0.0 && y == 0.0) || props.text("$key-anchor", "map", 0, w.nowhere) == "viewport" { return (x, y) }
+    let (sin, cos) = std.f64.sin_cos(-cam.bearing * std.f64.PI / 180.0)
+    (x * cos - y * sin, x * sin + y * cos)
+}
+
+/// Device pixels to texels of a pattern that is fixed to the ground and `ratio` texels per CSS pixel.
+pub fn pattern_map(shot: Shot, ratio: f64) -> bloodmap.gfx.Mat3 {
+    // Sized for the whole zoom level, so it grows smoothly between levels instead of sliding.
+    let k = 512.0 * std.f64.exp2(std.f64.floor(shot.cam.zoom)) * ratio
+    bloodmap.gfx.Mat3 { a: k, e: k, ..bloodmap.gfx.IDENTITY }.after(shot.ground.inverse())
+}
+
+priv fn background(w: World, props: Props, shot: Shot, mut list: bloodmap.gfx.List) {
+    let color = faded(props.color("background-color", bloodmap.color.BLACK, 0, w.nowhere), props.num("background-opacity", 1.0, 0, w.nowhere))
+    let from = list.mark()
+    if w.sprite is .Some(sheet) {
+        if w.icon(props.names("background-pattern", 0, w.nowhere)) is .Some(i) {
+            screen_ring(shot, mut list)
+            let ink = if i.sdf { bloodmap.gfx.packed(props.color("background-color", bloodmap.color.BLACK, 0, w.nowhere)) } else { 0 }
+            list.cmds.push(.Pattern { from, to: list.mark(), texture: sheet, src: i.src, inv: pattern_map(shot, i.ratio), opacity: props.num("background-opacity", 1.0, 0, w.nowhere), ink })
+            return
+        }
+    }
+    if list.cmds.is_empty() {
+        list.cmds.push(.Clear(color))
+        return
+    }
+    screen_ring(shot, mut list)
+    list.fill(from, color)
+}
+
+pub fn keep_of(w: World, l: bloodmap.style.Layer, shot: Shot) -> Option<bloodmap.style.Expr> {
+    if l.filter is .Some(e) { .Some(e.during(w.moment(shot.cam), w.nowhere)) } else { .None }
+}
+
+/// One share of a frame's work.
+@derive(Copy)
+priv enum Job { Paint { layer: u64, above: bool }, Shade { layer: u64, above: bool }, Labels }
+
+priv enum Done { Painted(bloodmap.gfx.List), Labelled(Map<u64, Inked>) }
+
+priv fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let l = w.style.layers[i]
+    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    // Some layers are blended as a whole.
+    let prefix = match l.kind {
+        .Fill => "fill"
+        .Line => "line"
+        .Raster => "raster"
+        _ => ""
+    }
+    let opacity = if prefix.is_empty() { 1.0 } else { props.num("$prefix-layer-opacity", 1.0, 0, w.nowhere) }
+    if opacity <= 0.0 { return }
+    let blend: bloodmap.gfx.Blend = if prefix.is_empty() { .Normal } else { bloodmap.gfx.Blend.named(props.text("$prefix-layer-blend", "normal", 0, w.nowhere)) }
+    let whole = opacity < 1.0 || !(blend is .Normal)
+    if whole { list.cmds.push(.Begin { opacity, solid: false, blend }) }
+    match l.kind {
+        .Background => background(w, props, shot, mut list)
+        .Fill => fill_layer(w, l, props, shot, mut list)
+        .Line => if w.is_aloft(l) { aloft_layer(w, l, props, shot, mut list) } else { line_layer(w, l, props, shot, mut list) }
+        .Circle => circle_layer(w, l, props, shot, mut list)
+        .Raster => raster_layer(w, l, props, shot, mut list)
+        .Heatmap => heatmap_layer(w, l, props, shot, mut list)
+        .Hillshade => hillshade_layer(w, l, props, shot, mut list)
+        .ColorRelief => color_relief_layer(w, l, props, shot, mut list)
+        .Extrusion => {
+            // On hills the ground is painted apart from what stands on it.
+            if !shot.is_hilly() && darkens(w, props, shot) { shade_layer(w, l, props, shot, mut list) }
+            extrusion_layer(w, l, props, shot, mut list)
+        }
+        .Symbol => ()
+    }
+    if whole { list.cmds.push(.End) }
+}
+
+/// Whether layer `l` lies flat on the ground.
+priv fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
+    match l.kind {
+        .Background | .Fill | .Raster | .Heatmap | .Hillshade | .ColorRelief => true
+        .Line => !w.is_aloft(l)
+        _ => false
+    }
+}
+
+/// Builds the display list for what `cam` sees, from whatever data `w` holds.
+pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.tasks.Tasks } {
+    let stage = w.stage(cam0)
+    let cam = stage.cam
+    let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
+    let height = std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0)
+    let air = w.air(cam)
+    let shown = w.shown(cam)
+    w.lay_out(mut stage, shown)
+    let hilly = !stage.is_flat()
+    let drape: Option<Drape> = if hilly { w.drape(stage, width, height) } else { .None }
+    if drape is .Some(d) { stage.seen = d.seen }
+    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
+    // What lies flat on hills or a globe is drawn as a picture first.
+    let cloth: Option<Shot> = if drape is .Some(d) { .Some(Shot { cam: d.cam, ground: d.ground, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale, air: still(air), ..shot.clone() }) } else { .None }
+    // Haze goes over the ground but under what stands on it: before the first solid layer, or
+    // after the last flat one.
+    let rim: u64 = 0
+    for k in 0..shown.len() {
+        let kind = w.style.layers[shown[k]].kind
+        if kind is .Extrusion {
+            rim = k
+            break
+        }
+        if !(kind is .Symbol) { rim = k + 1 }
+    }
+    let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    // What takes longest starts first.
+    let jobs: Vec<Job> = [.Labels]
+    let place: Vec<u64> = Vec.filled(shown.len(), 0)
+    for turn in 0..3u64 {
+        for k in 0..shown.len() {
+            let weight: u64 = match w.style.layers[shown[k]].kind {
+                .Extrusion | .Circle => 0
+                .Line => 1
+                _ => 2
+            }
+            if weight != turn { continue }
+            place[k] = jobs.len() - 1
+            jobs.push(.Paint { layer: shown[k], above: k >= rim })
+            if hilly && turn == 0 { jobs.push(.Shade { layer: shown[k], above: k >= rim }) }
+        }
+    }
+    let done = std.tasks.par_map_dynamic(jobs.view_of(), 1, { job =>
+        let out: Done = match job {
+            .Labels => .Labelled(w.place_labels(shot, symbols))
+            .Shade { layer, above } => {
+                let part = bloodmap.gfx.List.new(1, 1)
+                if cloth is .Some(c) {
+                    let l = w.style.layers[layer]
+                    let props = Props.new(l, w.moment(cam), w.nowhere)
+                    let on = Shot { above, air: if above { air } else { c.air }, ..c.clone() }
+                    part = bloodmap.gfx.List.new(c.width.to_u64(), c.height.to_u64())
+                    if l.kind is .Extrusion && darkens(w, props, on) { shade_layer(w, l, props, on, mut part) }
+                }
+                .Painted(move part)
+            }
+            .Paint { layer, above } => {
+                let on: Option<Shot> = if hilly && w.lies_flat(w.style.layers[layer]) { cloth.clone() } else { .Some(shot.clone()) }
+                if on is .Some(s) {
+                    let part = bloodmap.gfx.List.new(s.width.to_u64(), s.height.to_u64())
+                    paint(w, layer, Shot { above, air: if above { air } else { s.air }, ..s.clone() }, mut part)
+                    .Painted(move part)
+                } else { .Painted(bloodmap.gfx.List.new(1, 1)) }
+            }
+        }
+        out
+    })
+    let list = bloodmap.gfx.List.new(width.to_u64(), height.to_u64())
+    let labels: Map<u64, Inked> = Map.new()
+    let parts: Vec<bloodmap.gfx.List> = []
+    for d in move done {
+        match move d {
+            .Labelled(all) => { labels = move all }
+            .Painted(part) => parts.push(move part)
+        }
+    }
+    if hilly {
+        let over = Pile { cloth: .None, width: 1, height: 1 }
+        list.cmds.push(.Clear(SPACE))
+        if drape is .Some(d) {
+            list.knots.append_copy(d.knots)
+            list.folds.append_copy(d.folds)
+            list.cmds.push(.Land { from: 0, to: list.folds.len() })
+        }
+        if cloth is .Some(c) { over = Pile { width: c.width.to_u64(), height: c.height.to_u64(), ..over } }
+        for k in 0..shown.len() {
+            if k == rim {
+                over.flush(mut list)
+                w.surround(shot, mut list)
+            }
+            if w.lies_flat(w.style.layers[shown[k]]) {
+                over.add(parts[place[k]])
+                continue
+            }
+            let kind = w.style.layers[shown[k]].kind
+            if kind is .Extrusion { if !parts[place[k] + 1].cmds.is_empty() { over.add(parts[place[k] + 1]) } }
+            let mine = labels.get_view(shown[k])
+            if mine is .Some(ink) { if ink.is_empty() { continue } }
+            over.flush(mut list)
+            list.append(parts[place[k]])
+            if mine is .Some(ink) { w.draw_labels(ink, mut list) }
+        }
+        over.flush(mut list)
+        if rim == shown.len() { w.surround(shot, mut list) }
+        return list
+    }
+    list.reserve(parts)
+    for k in 0..shown.len() {
+        if k == rim { air.paint(cam, 1.0, false, mut list) }
+        list.append(parts[place[k]])
+        if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) }
+    }
+    if rim == shown.len() { air.paint(cam, 1.0, false, mut list) }
+    list
+}
+
+/// Flat layers gathered into one picture to lay over the ground.
+priv struct Pile { cloth: Option<bloodmap.gfx.List>, width: u64, height: u64 }
+
+priv fn Pile.add(mut h: Pile, part: bloodmap.gfx.List) {
+    let all = std.mem.take(mut h.cloth) ?? bloodmap.gfx.List.new(h.width, h.height)
+    all.append(part)
+    h.cloth = .Some(move all)
+}
+
+priv fn Pile.flush(mut h: Pile, mut list: bloodmap.gfx.List) {
+    match move std.mem.take(mut h.cloth) {
+        .Some(all) => {
+            if all.cmds.is_empty() { return }
+            let scene = list.scene(move all)
+            list.cmds.push(.Cloth(scene))
+        }
+        .None => ()
+    }
+}
+
+/// What there is where there is neither ground nor sky.
+const SPACE: bloodmap.color.Rgba = bloodmap.color.Rgba { r: 0.012, g: 0.02, b: 0.04, a: 1.0 }
+
+/// Haze over the ground, and the sky or the space around it.
+priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
+    let from = list.tints.len()
+    for i in 0..256u64 {
+        let depth = i.to_f64() / 255.0
+        list.tints.push(bloodmap.color.Rgba { a: shot.air.cover(depth), ..shot.air.tint(depth) })
+    }
+    list.cmds.push(.Haze(from))
+    let sky = 1.0
+    if shot.stage.ball is .Some(b) {
+        if b.round >= 1.0 {
+            let p = Props.of(w.style.sky, w.moment(shot.cam), w.nowhere)
+            let glow = std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0)
+            list.glows.push(b.glow(bloodmap.color.Rgba { a: glow, ..bloodmap.color.from_hex(0x8cc4ff) }, SPACE, shot.width, shot.height))
+            list.cmds.push(.Air(list.glows.len() - 1))
+            // From close by the sky is blue.
+            sky = std.f64.clamp((shot.cam.zoom - 6.0) / 4.0, 0.0, 1.0)
+        }
+    }
+    if sky > 0.0 { shot.air.paint(shot.cam, sky, true, mut list) }
+}

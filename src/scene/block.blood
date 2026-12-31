@@ -1,0 +1,340 @@
+/// One building: its roof and the walls that face the camera.
+namespace bloodmap.scene
+
+/// The part of segment `a`-`b` inside `box`, by Liang-Barsky.
+priv fn trimmed(box: bloodmap.tile.Box2, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> Option<(bloodmap.tile.Pt, bloodmap.tile.Pt)> {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t0 = 0.0
+    let t1 = 1.0
+    let sides: Vec<(f64, f64)> = [(-dx, a.x - box.x0), (dx, box.x1 - a.x), (-dy, a.y - box.y0), (dy, box.y1 - a.y)]
+    for (p, q) in sides {
+        if p == 0.0 {
+            if q < 0.0 { return .None }
+        } else if p < 0.0 {
+            t0 = std.f64.max(t0, q / p)
+        } else {
+            t1 = std.f64.min(t1, q / p)
+        }
+    }
+    if t0 >= t1 { return .None }
+    .Some((bloodmap.tile.Pt { x: a.x + dx * t0, y: a.y + dy * t0 }, bloodmap.tile.Pt { x: a.x + dx * t1, y: a.y + dy * t1 }))
+}
+
+/// How bright the spec's vertical gradient leaves a wall at its foot and at its top. `top` and
+/// `base` are in metres.
+priv fn gradient(intensity: f64, top: f64, base: f64) -> (f64, f64) {
+    let least = 0.7 + 0.28 * (1.0 - intensity)
+    let k = std.f64.sqrt(std.f64.max(top, 0.0) / 150.0)
+    (std.f64.clamp(base * k, least, 1.0), std.f64.clamp((1.0 + base) * k, least, 1.0))
+}
+
+/// The plane through three points given as device position and nearness, unless they are seen edge on.
+priv fn plane(p: (f64, f64, f64), q: (f64, f64, f64), r: (f64, f64, f64), s: (f64, f64, f64)) -> Option<bloodmap.gfx.Plane> {
+    let ux = q.0 - p.0
+    let uy = q.1 - p.1
+    let vx = r.0 - p.0
+    let vy = r.1 - p.1
+    let det = ux * vy - uy * vx
+    if std.f64.abs(det) < 1.0e-3 { return .None }
+    let x = ((q.2 - p.2) * vy - (r.2 - p.2) * uy) / det
+    let y = ((r.2 - p.2) * ux - (q.2 - p.2) * vx) / det
+    let lo = std.f64.min(std.f64.min(p.2, q.2), std.f64.min(r.2, s.2))
+    let hi = std.f64.max(std.f64.max(p.2, q.2), std.f64.max(r.2, s.2))
+    .Some(bloodmap.gfx.Plane { x: x.to_f32(), y: y.to_f32(), c: (p.2 - x * p.0 - y * p.1).to_f32(), lo: lo.to_f32(), hi: hi.to_f32() })
+}
+
+/// Blocks no taller than this many device pixels are drawn as a strip of wall under a strip of roof.
+const SPECK: f64 = 4.0
+
+/// A flat strip as wide as `s`, from `y0` down to `y1`.
+priv fn slab(s: Seen, y0: f64, y1: f64, color: bloodmap.color.Rgba, mut list: bloodmap.gfx.List) {
+    if y1 - y0 < 0.05 { return }
+    let from = list.mark()
+    list.point(s.x0, y0)
+    list.point(s.x1, y0)
+    list.point(s.x1, y1)
+    list.point(s.x0, y1)
+    list.close()
+    let z = (1.0 / s.w).to_f32()
+    list.face(from, color, bloodmap.gfx.Plane { x: 0.0, y: 0.0, c: z, lo: z, hi: z })
+}
+
+/// A stretch of wall of one colour, `from..to` metres up.
+@derive(Copy)
+priv struct Belt { from: f64, to: f64, color: bloodmap.color.Rgba, shade: f64 }
+
+/// What the walls of one building have in common.
+priv struct Shell {
+    rig: Rig
+    clip: bloodmap.tile.Box2
+    belts: Vec<Belt>
+    /// Metres from the ground up to the eaves.
+    eaves: f64
+    roof: Option<Roof>
+    /// The picture on it, and how many texels go into a tile unit and into a metre of height.
+    icon: Option<Icon>
+    texture: u64
+    dense: f64
+    dense_up: f64
+    /// Colour of a pattern that is a distance field.
+    ink: bloodmap.color.Rgba
+    lamp: Lamp
+    air: Air
+    far: f64
+    /// Device pixels per tile unit here.
+    px: f64
+}
+
+/// The stretches of a wall that goes from `foot` to `eaves` metres up, `tall` device pixels.
+priv fn belts_of(s: Seen, how: Build, foot: f64, eaves: f64, tall: f64, zoom: f64, src: bloodmap.tile.Layer) -> Vec<Belt> {
+    let (low, high) = if how.upright { gradient(how.lamp.intensity, s.top_m, s.base_m) } else { (1.0f64, 1.0f64) }
+    let span = std.f64.max(s.top_m - s.base_m, 1.0e-9)
+    let gloom = if how.gloom > 0.0 && how.gloom_reach > 0.0 { how.gloom } else { 0.0 }
+    let cuts: Vec<f64> = [foot, eaves]
+    let height = eaves - foot
+    if tall > 24.0 && high - low > 0.02 {
+        let n = std.f64.clamp(std.f64.min((high - low) * 85.0, tall / 8.0), 1.0, 40.0).to_u64()
+        for i in 1..n { cuts.push(foot + height * i.to_f64() / n.to_f64()) }
+    }
+    if gloom > 0.0 && foot < how.gloom_reach {
+        let n = std.f64.clamp(tall * how.gloom_reach / std.f64.max(height, 1.0e-9) / 2.0, 1.0, 12.0).to_u64()
+        for i in 1..n + 1 { cuts.push(how.gloom_reach * i.to_f64() / n.to_f64()) }
+    }
+    if how.layered {
+        let n = std.f64.clamp(tall / 3.0, 1.0, 64.0).to_u64()
+        for i in 1..n { cuts.push(foot + height * i.to_f64() / n.to_f64()) }
+    }
+    cuts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<Belt> = []
+    let from = foot
+    for c in cuts {
+        let to = std.f64.min(c, eaves)
+        if to - from <= height * 1.0e-6 { continue }
+        let mid = (from + to) / 2.0
+        let shade = low + (high - low) * std.f64.clamp((mid - s.base_m) / span, 0.0, 1.0)
+        if gloom > 0.0 {
+            let near = std.f64.clamp(1.0 - std.f64.max(mid, 0.0) / how.gloom_reach, 0.0, 1.0)
+            shade *= 1.0 - gloom * 0.7 * near * near
+        }
+        out.push(Belt { from, to, color: if how.layered { bloodmap.color.Rgba { a: s.color.a, ..how.color.along(zoom, s.feature.to_u64(), src, mid) } } else { s.color }, shade })
+        from = to
+    }
+    out
+}
+
+/// A skin with the picture of `h`, lit for a face with this normal, or 0 for a plain face.
+/// `inv` maps device pixels to texels.
+priv fn Shell.skin(h: Shell, inv: bloodmap.gfx.Mat3, nx: f64, ny: f64, nz: f64, shade: f64, mut list: bloodmap.gfx.List) -> u32 {
+    let .Some(i) = h.icon else { return 0 }
+    let ink = if i.sdf { bloodmap.gfx.packed(bloodmap.color.Rgba { a: 1.0, ..h.air.through(h.lamp.lit(h.ink, nx, ny, nz, shade), h.far) }) } else { 0 }
+    let (r, g, b) = h.lamp.on_picture(nx, ny, nz, shade)
+    list.skins.push(bloodmap.gfx.Skin { texture: h.texture, src: i.src, inv, light: (r, g, b), ink })
+    list.skins.len().to_u32()
+}
+
+/// Adds one building that stands as `rig` says.
+pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot, fit: Fit, rig: Rig, mut list: bloodmap.gfx.List) {
+    let cam = shot.cam
+    let f = s.feature.to_u64()
+    let far = s.w
+    let device = shot.stage.metre * cam.scale / far
+    let tall = (s.top_m - s.base_m) * device
+    let lamp = how.lamp
+    let topping = s.color
+    if how.roof_color is .Some(t) { topping = bloodmap.color.Rgba { a: s.color.a, ..t.at(cam.zoom, f, src) } }
+
+    if how.quick && !how.patterned && s.y1 - s.y0 <= SPECK {
+        // Wall below, roof above.
+        let (sb, cb) = std.f64.sin_cos(cam.bearing * std.f64.PI / 180.0)
+        let (v0, v1) = if how.upright { gradient(lamp.intensity, s.top_m, s.base_m) } else { (1.0f64, 1.0f64) }
+        slab(s, s.y0, s.eaves, shot.air.through(lamp.lit(topping, 0.0, 0.0, 1.0, 1.0), far), mut list)
+        slab(s, s.eaves, s.y1, shot.air.through(lamp.lit(s.color, -sb, cb, 0.0, (v0 + v1) / 2.0), far), mut list)
+        return
+    }
+
+    let icon: Option<Icon> = .None
+    if how.patterned {
+        icon = w.pattern_of(how, cam.zoom, f, src)
+        if icon.is_none() { return }
+    }
+    let units = if how.shaped || how.bend > 0.0 || how.patterned { fit.per_metre(s.bounds) } else { 1.0 }
+    let outer = src.part(s.from)
+    let roof: Option<Roof> = .None
+    if how.shaped {
+        let falls: Option<f64> = if how.roof_falls is .Some(d) { d.maybe(cam.zoom, f, src) } else { .None }
+        let rise: Option<f64> = if how.roof_rise is .Some(d) { d.maybe(cam.zoom, f, src) } else { .None }
+        roof = roof_over(how.shape.at(cam.zoom, f, src), outer, units, falls, rise, s.top_m - s.base_m)
+        // Seen from this far it might as well be flat.
+        if roof is .Some(r) { if r.rise * device < 1.0 { roof = .None } }
+    }
+    let eaves = if roof is .Some(r) { s.top_m - r.rise } else { s.top_m }
+    // Footprints with their corners rounded.
+    let bent: Vec<Vec<bloodmap.tile.Pt>> = []
+    if how.bend > 0.0 && roof.is_none() { for part in s.from..s.to { bent.push(rounded(src.part(part), how.bend * units, src.extent, fit.device() / far)) } }
+
+    let dense = if icon is .Some(i) { 512.0 * std.f64.exp2(std.f64.floor(cam.zoom)) * i.ratio } else { 0.0 }
+    // On a slope the wall goes on into the ground.
+    let foot = if shot.stage.land.is_some() && s.base_m <= 0.0 { s.base_m - 10.0 } else { s.base_m }
+    let shell = Shell {
+        rig
+        clip: fit.clip
+        belts: if tall < 0.3 { [] } else { belts_of(s, how, foot, eaves, tall, cam.zoom, src) }
+        eaves
+        roof: move roof
+        icon
+        texture: w.sprite ?? 0
+        dense: dense * fit.to_world.a
+        dense_up: dense * fit.to_world.a * units
+        ink: s.color
+        lamp
+        air: shot.air
+        far
+        px: fit.device() / far
+    }
+
+    let clip = fit.view.grow(200.0 / fit.unit).within(fit.clip)
+    let texels = bloodmap.gfx.Mat3 { a: dense, e: dense, ..bloodmap.gfx.IDENTITY }.after(fit.to_world)
+    if shell.roof is .Some(r) {
+        for i in 0..r.slopes.len() {
+            let slope = Slope { c: r.slopes[i].c + eaves, ..r.slopes[i] }
+            if rig.eye <= slope.at(rig.foot) { continue }
+            let nx = -slope.x * units
+            let ny = -slope.y * units
+            let len = std.f64.sqrt(nx * nx + ny * ny + 1.0)
+            let from = list.mark()
+            let mat = rig.plane(slope)
+            let pen = bloodmap.gfx.Pen.new(mat, fit.clip, clip, fit.device())
+            for part in s.from..s.to {
+                let piece = r.part(i, src.part(part))
+                if piece.len() > 3 { pen.shape(mut list, piece.view_of()) }
+            }
+            if list.mark() == from { continue }
+            let flat = mat.inverse()
+            let skin = shell.skin(texels.after(flat), nx / len, ny / len, 1.0 / len, 1.0, mut list)
+            list.skinned(from, shot.air.through(lamp.lit(topping, nx / len, ny / len, 1.0 / len, 1.0), far), nearness_of(flat), skin)
+        }
+    } else if rig.eye > eaves { shell.lid(src, s, bent, eaves, topping, 1.0, texels, clip, fit.device(), mut list) }
+    // From below, a floor in the air shows too.
+    if rig.eye < s.base_m { shell.lid(src, s, bent, s.base_m, s.color, -1.0, texels, clip, fit.device(), mut list) }
+    if shell.belts.is_empty() { return }
+    for part in s.from..s.to { if bent.is_empty() { shell.walls(src.part(part), mut list) } else { shell.walls(bent[part - s.from].view_of(), mut list) } }
+}
+
+/// How near a face is whose device pixels `flat` maps back.
+priv fn nearness_of(flat: bloodmap.gfx.Mat3) -> bloodmap.gfx.Plane { bloodmap.gfx.Plane { x: flat.g.to_f32(), y: flat.h.to_f32(), c: flat.i.to_f32(), lo: 0.0, hi: 1.0e3 } }
+
+/// Adds the whole footprint, `up` metres above the ground, looking up (`nz` of 1) or down.
+priv fn Shell.lid(h: Shell, src: bloodmap.tile.Layer, s: Seen, bent: Vec<Vec<bloodmap.tile.Pt>>, up: f64, color: bloodmap.color.Rgba, nz: f64, texels: bloodmap.gfx.Mat3, view: bloodmap.tile.Box2, device: f64, mut list: bloodmap.gfx.List) {
+    let mat = h.rig.at(up)
+    let pen = bloodmap.gfx.Pen.new(mat, h.clip, view, device)
+    let from = list.mark()
+    for part in s.from..s.to { if bent.is_empty() { pen.shape(mut list, src.part(part)) } else { pen.shape(mut list, bent[part - s.from].view_of()) } }
+    if list.mark() == from { return }
+    let flat = mat.inverse()
+    let skin = h.skin(texels.after(flat), 0.0, 0.0, nz, 1.0, mut list)
+    list.skinned(from, h.air.through(h.lamp.lit(color, 0.0, 0.0, nz, 1.0), h.far), nearness_of(flat), skin)
+}
+
+/// Device position and nearness of a point `up` metres above `(x, y, w)`.
+priv fn Shell.lifted(h: Shell, p: (f64, f64, f64), up: f64) -> (f64, f64, f64) {
+    let z = 1.0 / (p.2 + h.rig.rise.2 * up)
+    ((p.0 + h.rig.rise.0 * up) * z, (p.1 + h.rig.rise.1 * up) * z, z)
+}
+
+/// A point of the ground as the camera sees it, not yet divided by its distance.
+priv fn Shell.ground(h: Shell, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
+    let m = h.rig.mat
+    (m.a * p.x + m.b * p.y + m.c, m.d * p.x + m.e * p.y + m.f, m.g * p.x + m.h * p.y + m.i)
+}
+
+/// The closest to the camera that anything is drawn.
+const CLOSE: f64 = 0.1
+
+/// Adds the walls along one ring.
+priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], mut list: bloodmap.gfx.List) {
+    let foot = h.rig.foot
+    let bottom = h.belts[0].from
+    let gone = 0.0
+    for i in 1..ring.len() {
+        let start = gone
+        gone += std.f64.hypot(ring[i].x - ring[i - 1].x, ring[i].y - ring[i - 1].y)
+        let .Some((a, b)) = trimmed(h.clip, ring[i - 1], ring[i]) else { continue }
+        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        if len * h.px < 0.1 { continue }
+        // Rings run with the inside on the right of a y-down plane, so this points out.
+        let nx = (b.y - a.y) / len
+        let ny = (a.x - b.x) / len
+        if nx * (foot.x - a.x) + ny * (foot.y - a.y) <= 0.0 { continue }
+        let pa = h.ground(a)
+        let pb = h.ground(b)
+        // Nothing behind the camera.
+        let lift = std.f64.min(h.rig.rise.2 * h.eaves, h.rig.rise.2 * bottom)
+        let wa = pa.2 + lift
+        let wb = pb.2 + lift
+        if wa < CLOSE && wb < CLOSE { continue }
+        if wa < CLOSE || wb < CLOSE {
+            let t = (CLOSE - wa) / (wb - wa)
+            let cut = bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+            if wa < CLOSE {
+                a = cut
+                pa = h.ground(a)
+            } else {
+                b = cut
+                pb = h.ground(b)
+            }
+        }
+        let p = h.lifted(pb, bottom)
+        let q = h.lifted(pa, bottom)
+        let r = h.lifted(pa, h.eaves)
+        let s = h.lifted(pb, h.eaves)
+        let .Some(near) = plane(p, q, s, r) else { continue }
+        // Device pixels to texels: along the wall, and down from the ground up.
+        let inv = bloodmap.gfx.IDENTITY
+        if h.icon.is_some() {
+            let dx = (b.x - a.x) / len
+            let dy = (b.y - a.y) / len
+            let m = h.rig.mat
+            let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
+            let at = start + std.f64.hypot(a.x - ring[i - 1].x, a.y - ring[i - 1].y)
+            inv = bloodmap.gfx.Mat3 { a: h.dense, c: at * h.dense, e: -h.dense_up, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
+        }
+        let left = q
+        let right = p
+        for belt in h.belts {
+            let up_left = h.lifted(pa, belt.to)
+            let up_right = h.lifted(pb, belt.to)
+            let from = list.mark()
+            for (x, y, _) in [right, left, up_left, up_right] { list.point(x, y) }
+            list.close()
+            h.face(from, belt, nx, ny, near, inv, mut list)
+            left = up_left
+            right = up_right
+        }
+        // Between the eaves and a roof that ends higher up.
+        let .Some(roof) = h.roof else { continue }
+        let line = roof.edge(a, b)
+        if !line.any({ t => t.1 > 0.001 }) { continue }
+        let from = list.mark()
+        list.point(right.0, right.1)
+        list.point(left.0, left.1)
+        let least = near.lo
+        let most = near.hi
+        for (t, up) in line {
+            if up <= 0.0 { continue }
+            let (x, y, z) = h.lifted((pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t, pa.2 + (pb.2 - pa.2) * t), h.eaves + up)
+            list.point(x, y)
+            least = std.f32.min(least, z.to_f32())
+            most = std.f32.max(most, z.to_f32())
+        }
+        list.close()
+        h.face(from, h.belts[h.belts.len() - 1], nx, ny, bloodmap.gfx.Plane { lo: least, hi: most, ..near }, inv, mut list)
+    }
+}
+
+/// Makes a face of the outline just added to a wall.
+priv fn Shell.face(h: Shell, from: u64, belt: Belt, nx: f64, ny: f64, near: bloodmap.gfx.Plane, inv: bloodmap.gfx.Mat3, mut list: bloodmap.gfx.List) {
+    if list.mark() == from { return }
+    let skin = h.skin(inv, nx, ny, 0.0, belt.shade, mut list)
+    list.skinned(from, h.air.through(h.lamp.lit(belt.color, nx, ny, 0.0, belt.shade), h.far), near, skin)
+}

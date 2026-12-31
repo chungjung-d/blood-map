@@ -1,0 +1,377 @@
+/// Geometry tools: clip shapes to a tile, stroke lines into polygons and project the result.
+namespace bloodmap.gfx
+
+@derive(Copy, Eq)
+pub enum Cap { Butt, Round, Square }
+
+@derive(Copy, Eq)
+pub enum Join { Miter, Bevel, Round }
+
+/// Lengths are in the units of the line being stroked.
+@derive(Copy)
+pub struct Stroke { pub half: f64, pub cap: Cap, pub join: Join, pub miter_limit: f64 = 2.0, pub round_limit: f64 = 1.05 }
+
+/// Projects tile-unit shapes to device pixels, cutting them at `clip`.
+///
+/// Shapes from neighbouring tiles meet exactly at the shared edge: each side is cut there, and
+/// the partial coverages add up to a whole pixel.
+pub struct Pen {
+    pub mat: Mat3
+    pub clip: bloodmap.tile.Box2
+    /// The part of the tile that can reach the screen; segments outside are skipped.
+    pub view: bloodmap.tile.Box2
+    /// Device pixels per unit, for choosing how finely to round corners.
+    pub scale: f64
+    /// The same in the middle of the view, whatever `scale` is set to.
+    pub device: f64
+    priv safe: bool
+    priv a: Vec<bloodmap.tile.Pt>
+    priv b: Vec<bloodmap.tile.Pt>
+    /// Both sides of the stretch of line being stroked, up to a corner drawn by itself, and the
+    /// round end it began with.
+    priv left: Vec<bloodmap.tile.Pt>
+    priv right: Vec<bloodmap.tile.Pt>
+    priv head: Vec<bloodmap.tile.Pt>
+}
+
+/// Points nearer to the camera plane than this are cut away.
+const NEAR: f64 = 0.05
+
+pub fn Pen.new(mat: Mat3, clip: bloodmap.tile.Box2, view: bloodmap.tile.Box2, scale: f64) -> Pen {
+    let lowest = std.f64.min(
+        std.f64.min(mat.w(clip.x0, clip.y0), mat.w(clip.x1, clip.y0)),
+        std.f64.min(mat.w(clip.x0, clip.y1), mat.w(clip.x1, clip.y1)),
+    )
+    Pen { mat, clip, view, scale, device: scale, safe: lowest > NEAR, a: [], b: [], left: [], right: [], head: [] }
+}
+
+/// Signed distance to clip plane `side`, positive inside.
+priv fn inside(p: Pen, side: u64, q: bloodmap.tile.Pt) -> f64 {
+    match side {
+        0 => q.x - p.clip.x0
+        1 => p.clip.x1 - q.x
+        2 => q.y - p.clip.y0
+        3 => p.clip.y1 - q.y
+        _ => p.mat.w(q.x, q.y) - NEAR
+    }
+}
+
+/// Sutherland-Hodgman over `p.a`, one plane at a time.
+priv fn cut(mut p: Pen) {
+    for side in 0..5 {
+        let n = p.a.len()
+        if n < 3 { return }
+        p.b.clear()
+        let prev = p.a[n - 1]
+        let dp = inside(p, side, prev)
+        for i in 0..n {
+            let q = p.a[i]
+            let dq = inside(p, side, q)
+            if (dp >= 0.0) != (dq >= 0.0) {
+                let t = dp / (dp - dq)
+                p.b.push(bloodmap.tile.Pt { x: prev.x + (q.x - prev.x) * t, y: prev.y + (q.y - prev.y) * t })
+            }
+            if dq >= 0.0 { p.b.push(q) }
+            prev = q
+            dp = dq
+        }
+        std.mem.swap(mut p.a, mut p.b)
+    }
+}
+
+priv fn contains(b: bloodmap.tile.Box2, q: bloodmap.tile.Pt) -> bool {
+    q.x >= b.x0 && q.x <= b.x1 && q.y >= b.y0 && q.y <= b.y1
+}
+
+/// Appends one closed ring to `out`, clipped and projected.
+pub fn Pen.ring(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
+    let whole = p.safe
+    if whole {
+        for q in ring { if !contains(p.clip, q) { whole = false } }
+    }
+    if whole {
+        for q in ring {
+            let (x, y) = p.mat.apply(q.x, q.y)
+            out.point(x, y)
+        }
+        out.close()
+        return
+    }
+    p.a.clear()
+    for q in ring { p.a.push(q) }
+    cut(mut p)
+    if p.a.len() < 3 { return }
+    for i in 0..p.a.len() {
+        let q = p.a[i]
+        let (x, y) = p.mat.apply(q.x, q.y)
+        out.point(x, y)
+    }
+    out.close()
+}
+
+/// Outline points closer than this many device pixels to the last one add cost and no shape.
+const FINE: f64 = 0.4
+
+/// Appends one polygon ring like `ring`, leaving out detail too small to see.
+pub fn Pen.shape(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
+    let whole = p.safe
+    if whole {
+        for q in ring { if !contains(p.clip, q) { whole = false } }
+    }
+    if !whole {
+        // Cut edges must match the neighbouring tile's exactly, so nothing is left out here.
+        p.ring(mut out, ring)
+        return
+    }
+    let have = false
+    let last: (f64, f64) = (0.0, 0.0)
+    for q in ring {
+        let (x, y) = p.mat.apply(q.x, q.y)
+        if have && std.f64.abs(x - last.0) + std.f64.abs(y - last.1) < FINE { continue }
+        out.point(x, y)
+        last = (x, y)
+        have = true
+    }
+    out.close()
+}
+
+priv fn pt(x: f64, y: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x, y } }
+
+/// A triangle, always wound like the segment quads so their coverages add instead of cancel.
+priv fn triangle(mut p: Pen, mut out: List, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, c: bloodmap.tile.Pt) {
+    let turn = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    if turn > 0.0 { p.ring(mut out, [a, c, b]) } else { p.ring(mut out, [a, b, c]) }
+}
+
+/// A slice of a disc around `c` from direction `from` through `sweep` radians, wound like `triangle`.
+priv fn fan(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, r: f64, from: f64, sweep: f64) {
+    let px = r * p.scale
+    let step = if px < 1.5 { 1.05 } else { std.f64.acos(1.0 - 0.1 / px) * 2.0 }
+    let n = std.f64.max(std.f64.ceil(std.f64.abs(sweep) / step), 1.0)
+    let ring: Vec<bloodmap.tile.Pt> = [c]
+    let i = 0.0
+    while i <= n {
+        let a = if sweep > 0.0 { from + sweep * (n - i) / n } else { from + sweep * i / n }
+        ring.push(pt(c.x + std.f64.cos(a) * r, c.y + std.f64.sin(a) * r))
+        i += 1.0
+    }
+    p.ring(mut out, ring.view_of())
+}
+
+/// Fills the outer wedge where direction `(ax, ay)` turns into `(bx, by)` at `c`.
+priv fn corner(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, ax: f64, ay: f64, bx: f64, by: f64, s: Stroke) {
+    let cross = ax * by - ay * bx
+    let dot = ax * bx + ay * by
+    if std.f64.abs(cross) < 1.0e-6 && dot > 0.0 { return }
+    // The outside of the turn is on the right for a left turn, and the other way round.
+    let side = if cross > 0.0 { -1.0 } else { 1.0 }
+    let h = s.half * side
+    let p0 = pt(c.x - ay * h, c.y + ax * h)
+    let p1 = pt(c.x - by * h, c.y + bx * h)
+    // 1 / cos(half the turn) is how far the miter tip reaches, in half widths.
+    let cos_half = std.f64.sqrt(std.f64.max((1.0 + dot) / 2.0, 0.0))
+    // A round corner this shallow looks the same as a mitred one.
+    let shallow = s.join is .Round && cos_half * s.round_limit >= 1.0
+    if s.join is .Round && !shallow && s.half * p.scale > 1.0 {
+        let from = std.f64.atan2(p0.y - c.y, p0.x - c.x)
+        let to = std.f64.atan2(p1.y - c.y, p1.x - c.x)
+        let sweep = to - from
+        if sweep > std.f64.PI { sweep -= std.f64.TAU }
+        if sweep < -std.f64.PI { sweep += std.f64.TAU }
+        fan(mut p, mut out, c, s.half, from, sweep)
+        return
+    }
+    triangle(mut p, mut out, c, p0, p1)
+    if s.join is .Miter || shallow {
+        if !shallow && cos_half * s.miter_limit < 1.0 { return }
+        let mx = p0.x + p1.x - 2.0 * c.x
+        let my = p0.y + p1.y - 2.0 * c.y
+        let len = std.f64.hypot(mx, my)
+        if len <= 0.0 { return }
+        let reach = s.half / cos_half / len
+        triangle(mut p, mut out, p0, pt(c.x + mx * reach, c.y + my * reach), p1)
+    }
+}
+
+/// Lines thinner than this many device pixels are drawn without corners: nobody can tell.
+const THIN: f64 = 1.6
+
+priv fn Pen.edge(mut p: Pen, at: bloodmap.tile.Pt, nx: f64, ny: f64) {
+    p.left.push(pt(at.x + nx, at.y + ny))
+    p.right.push(pt(at.x - nx, at.y - ny))
+}
+
+/// The points of a half circle around `c`, from its left to its right as seen going along `(ux, uy)`.
+priv fn half_circle(mut out: Vec<bloodmap.tile.Pt>, c: bloodmap.tile.Pt, ux: f64, uy: f64, r: f64, px: f64) {
+    let n: u64 = if px < 1.0 { 2 } else if px < 3.0 { 4 } else { std.f64.ceil(std.f64.PI / (std.f64.acos(1.0 - 0.1 / px) * 2.0)).to_u64() }
+    for i in 1..n {
+        let (s, k) = std.f64.sin_cos(std.f64.PI * i.to_f64() / n.to_f64())
+        out.push(pt(c.x + (ux * s - uy * k) * r, c.y + (uy * s + ux * k) * r))
+    }
+}
+
+/// Paints the stretch gathered so far and starts over.
+priv fn Pen.finish(mut p: Pen, mut out: List) {
+    if p.right.len() > 1 {
+        let i = p.right.len()
+        while i > 0 {
+            i -= 1
+            p.left.push(p.right[i])
+        }
+        for q in p.head { p.left.push(q) }
+        let ring = std.mem.take(mut p.left)
+        p.ring(mut out, ring.view_of())
+        p.left = move ring
+    }
+    p.left.clear()
+    p.right.clear()
+    p.head.clear()
+}
+
+/// Strokes `line` as polygons that together cover it once. A line that ends where it starts is closed.
+pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke) {
+    let n = line.len()
+    if n < 2 || s.half <= 0.0 { return }
+    let half_px = s.half * p.scale
+    let thin = half_px * 2.0 < THIN
+    // The caps of a hairline are smaller than a pixel.
+    let round = s.cap is .Round && half_px > 0.6
+    let closed = n > 3 && line[0].x == line[n - 1].x && line[0].y == line[n - 1].y
+    let ends = if closed || !(s.cap is .Square) { 0.0 } else { s.half }
+    let fine = if thin { FINE * 1.5 } else { FINE }
+    let near = fine / p.scale
+    let reach = p.view.grow(s.half * 2.0)
+    p.left.clear()
+    p.right.clear()
+    p.head.clear()
+    let have = false
+    let first: (f64, f64) = (0.0, 0.0)
+    let dir: (f64, f64) = (0.0, 0.0)
+    let before = 0.0
+    let a = line[0]
+    // Where `a` is on screen, when it surely is somewhere.
+    let spot = if p.safe { p.mat.apply(a.x, a.y) } else { (0.0f64, 0.0f64) }
+    for i in 1..n {
+        let b = line[i]
+        let last = i + 1 == n
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len = std.f64.hypot(dx, dy)
+        if len == 0.0 || (len <= near && (!last || have)) { continue }
+        let next = spot
+        if p.safe {
+            next = p.mat.apply(b.x, b.y)
+            // Seen from the side, long pieces can look short too.
+            if std.f64.abs(next.0 - spot.0) + std.f64.abs(next.1 - spot.1) < fine && (!last || have) { continue }
+        }
+        let ux = dx / len
+        let uy = dy / len
+        let seen = (a.x >= reach.x0 || b.x >= reach.x0) && (a.x <= reach.x1 || b.x <= reach.x1) && (a.y >= reach.y0 || b.y >= reach.y0) && (a.y <= reach.y1 || b.y <= reach.y1)
+        if have {
+            // How much longer a mitre is than the line is wide, for this turn.
+            let half_cos = std.f64.sqrt(std.f64.max((1.0 + dir.0 * ux + dir.1 * uy) / 2.0, 0.0))
+            let sine = std.f64.sqrt(std.f64.max(1.0 - half_cos * half_cos, 0.0))
+            let soft = thin || (half_px * (1.0 - half_cos) < 0.15 * half_cos && s.half * sine < std.f64.min(before, len) * half_cos)
+            if p.left.is_empty() {
+                if seen { corner(mut p, mut out, a, dir.0, dir.1, ux, uy, s) }
+            } else if seen && soft {
+                let k = s.half / std.f64.max(half_cos, 0.6) / std.f64.max(half_cos * 2.0, 0.2)
+                p.edge(a, -(dir.1 + uy) * k, (dir.0 + ux) * k)
+            } else {
+                p.edge(a, -dir.1 * s.half, dir.0 * s.half)
+                p.finish(mut out)
+                if seen { corner(mut p, mut out, a, dir.0, dir.1, ux, uy, s) }
+            }
+        } else {
+            first = (ux, uy)
+            // This end is walked last, coming back.
+            if seen && !closed && round { half_circle(mut p.head, a, -ux, -uy, s.half, half_px) }
+        }
+        if seen {
+            if p.left.is_empty() {
+                let back = if have { 0.0 } else { ends }
+                p.edge(pt(a.x - ux * back, a.y - uy * back), -uy * s.half, ux * s.half)
+            }
+        }
+        have = true
+        dir = (ux, uy)
+        before = len
+        a = b
+        spot = next
+    }
+    if !have { return }
+    if !p.left.is_empty() {
+        p.edge(pt(a.x + dir.0 * ends, a.y + dir.1 * ends), -dir.1 * s.half, dir.0 * s.half)
+        if round && !closed { half_circle(mut p.left, a, dir.0, dir.1, s.half, half_px) }
+        p.finish(mut out)
+    }
+    if closed { corner(mut p, mut out, line[0], dir.0, dir.1, first.0, first.1, s) }
+}
+
+/// The line `by` units to the right of `line`, corners mitred.
+pub fn offset(line: [bloodmap.tile.Pt], by: f64) -> Vec<bloodmap.tile.Pt> {
+    let n = line.len()
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 0..n {
+        let before = line[if i > 0 { i - 1 } else { 0 }]
+        let after = line[if i + 1 < n { i + 1 } else { n - 1 }]
+        let at = line[i]
+        let (ax, ay) = unit(at.x - before.x, at.y - before.y)
+        let (bx, by_) = unit(after.x - at.x, after.y - at.y)
+        let (tx, ty) = unit(ax + bx, ay + by_)
+        let along = if ax == 0.0 && ay == 0.0 { 1.0 } else if bx == 0.0 && by_ == 0.0 { 1.0 } else { tx * ax + ty * ay }
+        let reach = by / std.f64.max(along, 0.3)
+        out.push(pt(at.x - ty * reach, at.y + tx * reach))
+    }
+    out
+}
+
+priv fn unit(x: f64, y: f64) -> (f64, f64) {
+    let len = std.f64.hypot(x, y)
+    if len == 0.0 { (0.0, 0.0) } else { (x / len, y / len) }
+}
+
+/// Strokes the dashes of `pattern` (alternating on and off lengths) along `line`.
+pub fn Pen.dashes(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke, pattern: Vec<f64>) {
+    let total = 0.0
+    for d in pattern { total += d }
+    if total * p.scale < 0.5 {
+        p.stroke(mut out, line, s)
+        return
+    }
+    let k: u64 = 0
+    let left = pattern[0]
+    let on = true
+    let piece: Vec<bloodmap.tile.Pt> = []
+    if line.len() > 0 { piece.push(line[0]) }
+    let reach = p.view.grow(total + s.half * 2.0)
+    for i in 1..line.len() {
+        let a = line[i - 1]
+        let b = line[i]
+        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        if len == 0.0 { continue }
+        if !bloodmap.tile.Box2.empty().with(a).with(b).meets(reach) {
+            // Off screen: keep the phase without walking every dash.
+            piece.clear()
+            piece.push(b)
+            continue
+        }
+        let at = 0.0
+        while len - at > left {
+            at += left
+            let q = pt(a.x + (b.x - a.x) * at / len, a.y + (b.y - a.y) * at / len)
+            if on {
+                piece.push(q)
+                p.stroke(mut out, piece.view_of(), s)
+            }
+            piece.clear()
+            piece.push(q)
+            on = !on
+            k = (k + 1) % pattern.len()
+            left = pattern[k]
+        }
+        left -= len - at
+        if on { piece.push(b) }
+    }
+    if on && piece.len() > 1 { p.stroke(mut out, piece.view_of(), s) }
+}

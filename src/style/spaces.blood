@@ -1,0 +1,180 @@
+/// Colour spaces beyond sRGB: mixing in them, and the CSS notations that name them.
+namespace bloodmap.color
+
+/// Where two colours are mixed.
+@derive(Copy, Eq, Show)
+pub enum Space { Rgb, Lab, Hcl, Oklab, Oklch }
+
+priv fn linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+
+priv fn encoded(x: f64) -> f64 {
+    std.f64.clamp(if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }, 0.0, 1.0)
+}
+
+priv fn lab_curve(t: f64) -> f64 { if t > 216.0 / 24389.0 { std.f64.cbrt(t) } else { t * 841.0 / 108.0 + 4.0 / 29.0 } }
+
+priv fn lab_curve_back(t: f64) -> f64 { if t > 6.0 / 29.0 { t * t * t } else { (t - 4.0 / 29.0) * 108.0 / 841.0 } }
+
+/// CIELAB under the D50 white of CSS: lightness 0..100, then the two colour axes.
+pub fn Rgba.lab(c: Rgba) -> (f64, f64, f64) {
+    let r = linear(c.r)
+    let g = linear(c.g)
+    let b = linear(c.b)
+    let y = lab_curve(0.2225045 * r + 0.7168786 * g + 0.0606169 * b)
+    if c.r == c.g && c.g == c.b { return (std.f64.max(116.0 * y - 16.0, 0.0), 0.0, 0.0) }
+    let x = lab_curve((0.4360747 * r + 0.3850649 * g + 0.1430804 * b) / 0.96422)
+    let z = lab_curve((0.0139322 * r + 0.0971045 * g + 0.7141733 * b) / 0.82521)
+    (std.f64.max(116.0 * y - 16.0, 0.0), 500.0 * (x - y), 200.0 * (y - z))
+}
+
+pub fn from_lab(l: f64, a: f64, b: f64, alpha: f64) -> Rgba {
+    let fy = (l + 16.0) / 116.0
+    let x = 0.96422 * lab_curve_back(fy + a / 500.0)
+    let y = lab_curve_back(fy)
+    let z = 0.82521 * lab_curve_back(fy - b / 200.0)
+    Rgba {
+        r: encoded(3.1338561 * x - 1.6168667 * y - 0.4906146 * z),
+        g: encoded(-0.9787684 * x + 1.9161415 * y + 0.0334540 * z),
+        b: encoded(0.0719453 * x - 0.2289914 * y + 1.4052427 * z),
+        a: alpha,
+    }
+}
+
+/// Oklab: lightness 0..1, then the two colour axes.
+pub fn Rgba.oklab(c: Rgba) -> (f64, f64, f64) {
+    let r = linear(c.r)
+    let g = linear(c.g)
+    let b = linear(c.b)
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    (
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    )
+}
+
+pub fn from_oklab(lightness: f64, a: f64, b: f64, alpha: f64) -> Rgba {
+    let l0 = lightness + 0.3963377774 * a + 0.2158037573 * b
+    let m0 = lightness - 0.1055613458 * a - 0.0638541728 * b
+    let s0 = lightness - 0.0894841775 * a - 1.2914855480 * b
+    let l = l0 * l0 * l0
+    let m = m0 * m0 * m0
+    let s = s0 * s0 * s0
+    Rgba {
+        r: encoded(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+        g: encoded(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+        b: encoded(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+        a: alpha,
+    }
+}
+
+/// Chroma and hue (radians) of a pair of colour axes. Greys have no hue.
+priv fn polar(a: f64, b: f64, least: f64) -> (f64, Option<f64>) {
+    let chroma = std.f64.hypot(a, b)
+    if chroma < least { (0.0, .None) } else { (chroma, .Some(std.f64.atan2(b, a))) }
+}
+
+/// The shorter way around from `a` to `b`; a missing hue follows the other.
+priv fn hue_between(a: Option<f64>, b: Option<f64>, t: f64) -> f64 {
+    let .Some(from) = a else { return b ?? 0.0 }
+    let .Some(to) = b else { return from }
+    from + (std.f64.rem_euclid(to - from + std.f64.PI, std.f64.TAU) - std.f64.PI) * t
+}
+
+priv fn between(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// Mixes `a` and `b` in `space`, `t` of the way.
+pub fn Rgba.blend(a: Rgba, b: Rgba, t: f64, space: Space) -> Rgba {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    let alpha = between(a.a, b.a, t)
+    match space {
+        .Rgb => a.mix(b, t)
+        .Lab => {
+            let (l0, a0, b0) = a.lab()
+            let (l1, a1, b1) = b.lab()
+            from_lab(between(l0, l1, t), between(a0, a1, t), between(b0, b1, t), alpha)
+        }
+        .Hcl => {
+            let (l0, a0, b0) = a.lab()
+            let (l1, a1, b1) = b.lab()
+            let (c0, h0) = polar(a0, b0, 1.0e-4)
+            let (c1, h1) = polar(a1, b1, 1.0e-4)
+            let h = hue_between(h0, h1, t)
+            // Black and white have no chroma of their own to fade to.
+            let from = if h0.is_none() && (l0 <= 0.0 || l0 >= 100.0) { c1 } else { c0 }
+            let to = if h1.is_none() && (l1 <= 0.0 || l1 >= 100.0) { c0 } else { c1 }
+            let c = between(from, to, t)
+            from_lab(between(l0, l1, t), c * std.f64.cos(h), c * std.f64.sin(h), alpha)
+        }
+        .Oklab | .Oklch => {
+            if alpha <= 0.0 { return CLEAR }
+            let (l0, a0, b0) = a.oklab()
+            let (l1, a1, b1) = b.oklab()
+            let l = between(l0 * a.a, l1 * b.a, t) / alpha
+            if space is .Oklab { return from_oklab(l, between(a0 * a.a, a1 * b.a, t) / alpha, between(b0 * a.a, b1 * b.a, t) / alpha, alpha) }
+            let (c0, h0) = polar(a0, b0, 1.0e-5)
+            let (c1, h1) = polar(a1, b1, 1.0e-5)
+            let c = between(c0 * a.a, c1 * b.a, t) / alpha
+            let h = hue_between(h0, h1, t)
+            from_oklab(l, c * std.f64.cos(h), c * std.f64.sin(h), alpha)
+        }
+    }
+}
+
+/// Turns three components in the notation `name` into a colour. `.None` when there is no such notation.
+pub fn from_notation(name: str, x: f64, y: f64, z: f64, a: f64) -> Option<Rgba> {
+    let turn = z * std.f64.PI / 180.0
+    match name {
+        "lab" => .Some(from_lab(x, y, z, a))
+        "lch" => .Some(from_lab(x, y * std.f64.cos(turn), y * std.f64.sin(turn), a))
+        "oklab" => .Some(from_oklab(x, y, z, a))
+        "oklch" => .Some(from_oklab(x, y * std.f64.cos(turn), y * std.f64.sin(turn), a))
+        "srgb" => .Some(Rgba { r: std.f64.clamp(x, 0.0, 1.0), g: std.f64.clamp(y, 0.0, 1.0), b: std.f64.clamp(z, 0.0, 1.0), a })
+        "srgb-linear" => .Some(Rgba { r: encoded(x), g: encoded(y), b: encoded(z), a })
+        "display-p3" => {
+            let r = linear(x)
+            let g = linear(y)
+            let b = linear(z)
+            .Some(Rgba {
+                r: encoded(1.2249401763 * r - 0.2249401763 * g),
+                g: encoded(-0.0420569547 * r + 1.0420569547 * g),
+                b: encoded(-0.0196375546 * r - 0.0786360456 * g + 1.0982736002 * b),
+                a,
+            })
+        }
+        _ => .None
+    }
+}
+
+test "every space keeps the ends and stays between them" {
+    let red = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+    let blue = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
+    for space in [Space.Rgb, .Lab, .Hcl, .Oklab, .Oklch] {
+        assert red.blend(blue, 0.0, space) == red && red.blend(blue, 1.0, space) == blue
+        let near = red.blend(blue, 0.001, space)
+        assert near.r > 0.97 && near.g < 0.06 && near.b < 0.06
+    }
+}
+
+test "conversions undo each other" {
+    let c = Rgba { r: 0.2, g: 0.6, b: 0.4, a: 0.5 }
+    let (l, a, b) = c.lab()
+    let (ol, oa, ob) = c.oklab()
+    for back in [from_lab(l, a, b, 0.5), from_oklab(ol, oa, ob, 0.5)] {
+        assert std.f64.abs(back.r - 0.2) < 0.001 && std.f64.abs(back.g - 0.6) < 0.001 && std.f64.abs(back.b - 0.4) < 0.001
+    }
+}
+
+test "CSS colour 4 notations" {
+    let .Some(red) = parse("oklch(62.8% 0.2577 29.23)") else { fail std.Malformed { at: 0 } }
+    assert red.r > 0.99 && red.g < 0.03 && red.b < 0.03
+    let .Some(green) = parse("color(display-p3 0 1 0 / 50%)") else { fail std.Malformed { at: 0 } }
+    assert green.g == 1.0 && green.r == 0.0 && green.a == 0.5
+    let .Some(grey) = parse("lab(50 0 0)") else { fail std.Malformed { at: 0 } }
+    assert std.f64.abs(grey.r - 0.4663) < 0.002
+    let .Some(teal) = parse("hwb(180 0% 50%)") else { fail std.Malformed { at: 0 } }
+    assert teal.r < 0.01 && std.f64.abs(teal.g - 0.5) < 0.01
+}

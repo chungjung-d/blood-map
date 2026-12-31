@@ -1,0 +1,442 @@
+/// Fill-extrusion layers: which buildings to draw. `block.blood` draws them.
+namespace bloodmap.scene
+
+/// The properties of an extrusion layer.
+pub struct Build {
+    pub top: Dial
+    pub base: Dial
+    pub color: Tint
+    /// Whether the colour depends on how high up it is.
+    pub layered: bool
+    pub roof_color: Option<Tint>
+    pub opacity: Dial
+    pub shape: Word
+    pub shaped: bool
+    pub roof_falls: Option<Dial>
+    pub roof_rise: Option<Dial>
+    pub upright: bool
+    /// Metres of every side that rounded corners take.
+    pub bend: f64
+    pub patterned: bool
+    pub pattern: Option<bloodmap.style.Expr>
+    /// How dark walls get towards the ground, and how high up that reaches, in metres.
+    pub gloom: f64
+    pub gloom_reach: f64
+    pub lamp: Lamp
+    /// Whether what is a few pixels high may be drawn as if it were upright on screen.
+    pub quick: bool
+}
+
+/// One polygon to extrude and what it takes up on screen.
+@derive(Copy)
+pub struct Seen {
+    pub sheet: u32
+    pub feature: u32
+    /// Its rings among the parts of the feature, the outer one first.
+    pub from: u64
+    pub to: u64
+    /// Its alpha is the opacity of this one feature.
+    pub color: bloodmap.color.Rgba
+    pub top_m: f64
+    pub base_m: f64
+    pub bounds: bloodmap.tile.Box2
+    /// How far away it is at its nearest, 1 being the centre of the view.
+    pub w: f64
+    /// Device pixels that surely hold all of it.
+    pub x0: f64
+    pub y0: f64
+    pub x1: f64
+    pub y1: f64
+    /// The lowest its roof line gets.
+    pub eaves: f64
+    /// Device pixels it surely fills, top to bottom right down to the ground; empty when unsure.
+    fills: bloodmap.gfx.Bounds
+}
+
+const NONE: bloodmap.gfx.Bounds = bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+
+/// How a building stands on screen: tile positions on the ground there to device pixels, and what
+/// every metre above that adds to the last column.
+@derive(Copy)
+pub struct Rig {
+    pub mat: bloodmap.gfx.Mat3
+    pub rise: (f64, f64, f64)
+    /// The tile position under the camera, and how many metres above it the camera is.
+    pub foot: bloodmap.tile.Pt
+    pub eye: f64
+}
+
+pub fn Rig.new(mat: bloodmap.gfx.Mat3, rise: (f64, f64, f64)) -> Rig {
+    // The camera is where all three coordinates vanish.
+    let m = bloodmap.gfx.Mat3 { c: rise.0, f: rise.1, i: rise.2, ..mat }.inverse()
+    Rig {
+        mat, rise
+        foot: bloodmap.tile.Pt { x: -(m.a * mat.c + m.b * mat.f + m.c * mat.i), y: -(m.d * mat.c + m.e * mat.f + m.f * mat.i) }
+        eye: -(m.g * mat.c + m.h * mat.f + m.i * mat.i)
+    }
+}
+
+/// Tile positions to device pixels on the plane that is `s.at(p)` metres high at `p`.
+pub fn Rig.plane(r: Rig, s: Slope) -> bloodmap.gfx.Mat3 {
+    let m = r.mat
+    bloodmap.gfx.Mat3 {
+        a: m.a + r.rise.0 * s.x, b: m.b + r.rise.0 * s.y, c: m.c + r.rise.0 * s.c
+        d: m.d + r.rise.1 * s.x, e: m.e + r.rise.1 * s.y, f: m.f + r.rise.1 * s.c
+        g: m.g + r.rise.2 * s.x, h: m.h + r.rise.2 * s.y, i: m.i + r.rise.2 * s.c
+    }
+}
+
+/// The same `up` metres above the ground.
+pub fn Rig.at(r: Rig, up: f64) -> bloodmap.gfx.Mat3 {
+    bloodmap.gfx.Mat3 { c: r.mat.c + r.rise.0 * up, f: r.mat.f + r.rise.1 * up, i: r.mat.i + r.rise.2 * up, ..r.mat }
+}
+
+/// How what lies within `b` of a sheet stands.
+priv fn rig_over(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
+    let (x, y) = fit.to_world.apply((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    let (mat, rise) = shot.stage.rig(w, bloodmap.tile.Pt { x, y })
+    Rig.new(mat.after(fit.to_world), rise)
+}
+
+/// Blocks worked on together by one thread.
+const BLOCKS: u64 = 256
+
+/// With the camera lower than this many metres, buildings hide enough of each other for it to pay
+/// to find out which.
+const SKYLINE: f64 = 100.0
+
+/// The sheet with everything on it moved by `by` CSS pixels on the ground, as `*-translate` says.
+priv fn Sheet.shifted(s: Sheet, by: (f64, f64), shot: Shot) -> Sheet {
+    if by.0 == 0.0 && by.1 == 0.0 { return Sheet { key: s.key.clone(), layer: s.layer, fit: s.fit } }
+    let fit = s.fit
+    let ws = shot.cam.world()
+    let to_world = bloodmap.gfx.Mat3 { c: fit.to_world.c + by.0 / ws, f: fit.to_world.f + by.1 / ws, ..fit.to_world }
+    let dx = by.0 / fit.unit
+    let dy = by.1 / fit.unit
+    let v = fit.view
+    let view = bloodmap.tile.Box2 { x0: v.x0 - dx, y0: v.y0 - dy, x1: v.x1 - dx, y1: v.y1 - dy }.within(fit.clip)
+    Sheet { key: s.key.clone(), layer: s.layer, fit: Fit { mat: shot.ground.after(to_world), to_world, view, ..fit } }
+}
+
+/// The sheets of an extrusion layer, where the layer puts them.
+priv fn plots(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Vec<Sheet> {
+    let (x, y) = props.pair("fill-extrusion-translate", 0, w.nowhere)
+    let by = (x, y)
+    if props.text("fill-extrusion-translate-anchor", "map", 0, w.nowhere) == "viewport" {
+        let (sin, cos) = std.f64.sin_cos(shot.cam.bearing * std.f64.PI / 180.0)
+        by = (x * cos - y * sin, x * sin + y * cos)
+    }
+    [s.shifted(by, shot) for s in w.sheets(l, shot)]
+}
+
+priv fn build_of(w: World, props: Props, shot: Shot) -> Build {
+    Build {
+        top: props.dial("fill-extrusion-height", 0.0)
+        base: props.dial("fill-extrusion-base", 0.0)
+        color: props.tint("fill-extrusion-color", bloodmap.color.BLACK)
+        layered: if props.map.get_view("fill-extrusion-color") is .Some(e) { e.reads_input() } else { false }
+        roof_color: if props.has("fill-extrusion-roof-color") { .Some(props.tint("fill-extrusion-roof-color", bloodmap.color.BLACK)) } else { .None }
+        opacity: props.dial("fill-extrusion-opacity", 1.0)
+        shape: props.word("fill-extrusion-roof-shape", "flat")
+        shaped: props.has("fill-extrusion-roof-shape")
+        roof_falls: props.dial_if("fill-extrusion-roof-direction")
+        roof_rise: props.dial_if("fill-extrusion-roof-height")
+        upright: props.flag("fill-extrusion-vertical-gradient", true, 0, w.nowhere)
+        bend: props.num("fill-extrusion-rounded-corner-distance", 0.0, 0, w.nowhere)
+        patterned: props.has("fill-extrusion-pattern")
+        pattern: if props.map.get_view("fill-extrusion-pattern") is .Some(e) { .Some(e.to_owned()) } else { .None }
+        gloom: std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-wall-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
+        gloom_reach: std.f64.max(props.num("fill-extrusion-ambient-occlusion-wall-radius", 3.0, 0, w.nowhere), 0.0)
+        lamp: w.lamp(shot.cam)
+        quick: shot.cam.roll == 0.0
+    }
+}
+
+/// The picture on feature `f`.
+pub fn World.pattern_of(w: World, how: Build, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> Option<Icon> {
+    let .Some(e) = how.pattern else { return .None }
+    let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
+    let .Some(got) = v else { return .None }
+    if got is .Null { return .None }
+    w.icon(if got is .Image(all) { [n.clone() for n in all if !n.is_empty()] } else { [got.text()] })
+}
+
+pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let how = build_of(w, props, shot)
+    // Opacity that differs between buildings goes with their colours.
+    let opacity = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
+    if opacity <= 0.0 { return }
+    let sheets = plots(w, l, props, shot)
+    // Tall buildings just off screen can still lean into it.
+    let ids = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => w.picked(s, l, shot, 200.0) })
+    let shares: Vec<(u64, u64)> = []
+    for p in 0..ids.len() { for i in 0..(ids[p].len() + BLOCKS - 1) / BLOCKS { shares.push((p, i * BLOCKS)) } }
+    if shares.is_empty() { return }
+    let rigs = [rig_over(w, shot, s.fit, s.fit.clip) for s in sheets]
+    list.cmds.push(.Begin { opacity, solid: true })
+    if shot.is_hilly() || shot.cam.roll != 0.0 || rigs[0].eye > SKYLINE {
+        let parts = std.tasks.par_map_dynamic(shares.view_of(), 1, { share =>
+            let (p, from) = share
+            let part = bloodmap.gfx.List.new(list.width, list.height)
+            let src = w.on(sheets[p])
+            let fit = sheets[p].fit
+            let seen: Vec<Seen> = []
+            for i in from..std.num.min(from + BLOCKS, ids[p].len()) {
+                seen.clear()
+                look_at(w, src, p, ids[p][i], how, shot, fit, rigs[p], mut seen)
+                for s in seen { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
+            }
+            part
+        })
+        list.reserve(parts)
+        for part in parts { list.join(part) }
+        list.cmds.push(.End)
+        return
+    }
+    let found = std.tasks.par_map_dynamic(shares.view_of(), 1, { share =>
+        let (p, from) = share
+        let out: Vec<Seen> = []
+        for i in from..std.num.min(from + BLOCKS, ids[p].len()) { look_at(w, w.on(sheets[p]), p, ids[p][i], how, shot, sheets[p].fit, rigs[p], mut out) }
+        out
+    })
+    let blocks: Vec<Seen> = []
+    for part in found { blocks.append_copy(part) }
+    blocks.sort_by { a, b => if a.w < b.w { .Less } else if a.w > b.w { .Greater } else { .Equal } }
+    let shown = unhidden(blocks, shot.width)
+    let starts: Vec<u64> = [i * BLOCKS for i in 0..(shown.len() + BLOCKS - 1) / BLOCKS]
+    let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
+        let part = bloodmap.gfx.List.new(list.width, list.height)
+        for i in from..std.num.min(from + BLOCKS, shown.len()) {
+            let p = shown[i].sheet.to_u64()
+            block(w, w.on(sheets[p]), shown[i], how, shot, sheets[p].fit, rigs[p], mut part)
+        }
+        part
+    })
+    list.reserve(parts)
+    for part in parts { list.join(part) }
+    list.cmds.push(.End)
+}
+
+/// Adds the polygons of feature `id` that can be seen to `out`.
+priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Build, shot: Shot, fit: Fit, level: Rig, mut out: Vec<Seen>) {
+    let cam = shot.cam
+    let f = id.to_u64()
+    let feature = src.features[f]
+    if !feature.bounds.meets(fit.clip) { return }
+    let metre = shot.stage.metre
+    let top_m = how.top.at(cam.zoom, f, src)
+    let base_m = how.base.at(cam.zoom, f, src)
+    if top_m < base_m { return }
+    let hilly = shot.is_hilly()
+    let color: Option<bloodmap.color.Rgba> = .None
+    let from = feature.parts.0
+    while from < feature.parts.1 {
+        // An outer ring and the holes that follow it. Tiles merge many buildings into one feature.
+        let to = from + 1
+        while to < feature.parts.1 && bloodmap.tile.signed_area(src.part(to)) < 0.0 { to += 1 }
+        let bounds = feature.bounds
+        if from > feature.parts.0 || to < feature.parts.1 {
+            bounds = bloodmap.tile.Box2.empty()
+            for q in src.part(from) { bounds = bounds.with(q) }
+        }
+        let first = from
+        from = to
+        if !bounds.meets(fit.clip) { continue }
+        let rig = level
+        if hilly {
+            if shot.stage.ball is .Some(b) {
+                let (x, y) = fit.to_world.apply((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0)
+                if !b.faces(bloodmap.tile.Pt { x, y }) { continue }
+            }
+            rig = rig_over(w, shot, fit, bounds)
+        }
+        let low = rig.at(base_m)
+        let high = rig.at(top_m)
+        // A tall building can show its top while its foot is off screen.
+        let foot_far = fit.nearness(low, bounds, 0.0, shot.width, shot.height)
+        let far = foot_far ?? fit.nearness(high, bounds, 0.0, shot.width, shot.height) ?? 0.0
+        if far <= 0.0 || shot.air.clear(far) < GONE { continue }
+        let size = std.f64.max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0)
+        let tall = (top_m - base_m) * metre * cam.scale / far
+        if std.f64.max(size * fit.unit * cam.scale / far, tall) < TINY { continue }
+        let tone = color ?? bloodmap.color.Rgba { a: if how.opacity.is_fixed() { 1.0 } else { std.f64.clamp(how.opacity.at(cam.zoom, f, src), 0.0, 1.0) }, ..how.color.along(cam.zoom, f, src, top_m) }
+        color = .Some(tone)
+        if tone.a <= 0.0 { return }
+        let seen = Seen {
+            sheet: sheet.to_u32()
+            feature: id
+            from: first
+            to
+            color: tone
+            top_m
+            base_m
+            bounds
+            w: far
+            x0: 0.0
+            y0: 0.0
+            x1: shot.width
+            y1: shot.height
+            eaves: 0.0
+            fills: NONE
+        }
+        if far > 0.1 { measure(src.part(first), low, high, fit, how.shaped, mut seen) }
+        out.push(seen)
+    }
+}
+
+/// Finds the device pixels an extruded ring takes up, and those its near side fills for certain:
+/// between the lowest point of its roof line and the highest of its foot.
+priv fn measure(ring: [bloodmap.tile.Pt], low: bloodmap.gfx.Mat3, high: bloodmap.gfx.Mat3, fit: Fit, shaped: bool, mut s: Seen) {
+    let x0 = 1.0e9
+    let y0 = 1.0e9
+    let x1 = -1.0e9
+    let y1 = -1.0e9
+    let eaves = -1.0e9
+    let ground = 1.0e9
+    let whole = s.base_m <= 0.0 && !shaped
+    for q in ring {
+        if low.w(q.x, q.y) < 0.05 || high.w(q.x, q.y) < 0.05 { return }
+        let (ax, ay) = low.apply(q.x, q.y)
+        let (bx, by) = high.apply(q.x, q.y)
+        x0 = std.f64.min(x0, std.f64.min(ax, bx))
+        x1 = std.f64.max(x1, std.f64.max(ax, bx))
+        y0 = std.f64.min(y0, std.f64.min(ay, by))
+        y1 = std.f64.max(y1, std.f64.max(ay, by))
+        eaves = std.f64.max(eaves, by)
+        ground = std.f64.min(ground, ay)
+        if q.x < fit.clip.x0 || q.x > fit.clip.x1 || q.y < fit.clip.y0 || q.y > fit.clip.y1 { whole = false }
+    }
+    if whole && ground - eaves > 1.0 { s.fills = bloodmap.gfx.Bounds { x0, y0: eaves, x1, y1: ground } }
+    s.x0 = x0
+    s.y0 = y0
+    s.x1 = x1
+    s.y1 = y1
+    s.eaves = std.f64.min(eaves, y1)
+}
+
+/// Leaves out blocks that nearer ones hide completely. `all` goes from near to far.
+///
+/// For every column of pixels this keeps the stretch that one nearer block fills down to the
+/// ground. A block whose foot is higher up on screen stands behind it, and is hidden if its top
+/// does not stick out.
+priv fn unhidden(all: Vec<Seen>, width: f64) -> Vec<Seen> {
+    let cols = width.to_u64() + 1
+    let tops: Vec<f32> = Vec.filled(cols, 1.0e9)
+    let feet: Vec<f32> = Vec.filled(cols, -1.0e9)
+    let out: Vec<Seen> = []
+    for s in all {
+        let from = std.f64.clamp(std.f64.floor(s.x0), 0.0, width).to_u64()
+        let to = std.num.min(std.f64.clamp(std.f64.ceil(s.x1), 0.0, width).to_u64(), cols)
+        let top = s.y0.to_f32()
+        let foot = s.y1.to_f32()
+        let hidden = to > from
+        let x = from
+        while hidden && x < to {
+            hidden = tops[x] <= top && foot <= feet[x]
+            x += 1
+        }
+        if hidden { continue }
+        out.push(s)
+        let f = s.fills
+        if f.y1 <= f.y0 { continue }
+        let first = std.f64.clamp(std.f64.ceil(f.x0), 0.0, width).to_u64()
+        let last = std.f64.clamp(std.f64.floor(f.x1), 0.0, width).to_u64()
+        for c in first..std.num.max(last, first) {
+            if f.y0.to_f32() < tops[c] {
+                tops[c] = f.y0.to_f32()
+                feet[c] = f.y1.to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// Whether buildings of this layer darken the ground around them.
+pub fn darkens(w: World, props: Props, shot: Shot) -> bool {
+    w.lamp(shot.cam).shadow > 0.0 || (props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere) > 0.0 && props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere) > 0.0)
+}
+
+/// Paints what buildings do to the ground: the shadows they cast, and the gloom at their feet.
+pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let how = build_of(w, props, shot)
+    let strength = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
+    let gloom = std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere), 0.0, 1.0) * strength
+    let reach = props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere)
+    let sheets = plots(w, l, props, shot)
+    if how.lamp.shadow * strength > 0.0 {
+        let ink = bloodmap.color.Rgba { a: how.lamp.shadow * strength * 0.7, ..bloodmap.color.BLACK }
+        let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
+            let part = bloodmap.gfx.List.new(list.width, list.height)
+            let run = Run { from: 0, color: .None }
+            let src = w.on(s)
+            let pen = bloodmap.gfx.Pen.new(s.fit.mat, s.fit.clip.grow(src.extent), s.fit.view.grow(src.extent), s.fit.device())
+            for id in w.picked(s, l, shot, 400.0) { shadow(src, id.to_u64(), how, shot, s.fit, ink, mut pen, mut run, mut part) }
+            run.flush(mut part)
+            part
+        })
+        list.reserve(parts)
+        for part in parts { list.join(part) }
+    }
+    if gloom <= 0.0 || reach <= 0.0 { return }
+    let ink = bloodmap.color.Rgba { a: gloom * 0.6, ..bloodmap.color.BLACK }
+    let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
+        let part = bloodmap.gfx.List.new(list.width, list.height)
+        let src = w.on(s)
+        let pen = bloodmap.gfx.Pen.new(s.fit.mat, s.fit.clip, s.fit.view, s.fit.device())
+        for id in w.picked(s, l, shot, 64.0) {
+            let feature = src.features[id.to_u64()]
+            let .Some(far) = s.fit.nearness(pen.mat, feature.bounds, 64.0, shot.width, shot.height) else { continue }
+            let by = reach * s.fit.per_metre(feature.bounds)
+            pen.scale = s.fit.device() / far
+            if by * pen.scale < 0.7 || how.base.at(shot.cam.zoom, id.to_u64(), src) > reach { continue }
+            let finish = Finish { strip: .Ink(shot.fade(ink, far)), blur: by, opacity: 1.0, plain: false }
+            for k in feature.parts.0..feature.parts.1 { lay_line(mut pen, mut part, src.part(k), bloodmap.gfx.Stroke { half: by, cap: .Butt, join: .Round }, [], finish) }
+        }
+        part
+    })
+    for part in parts { list.join(part) }
+}
+
+/// The shadow of feature `f`: its footprint, and what every side of it sweeps over.
+priv fn shadow(src: bloodmap.tile.Layer, f: u64, how: Build, shot: Shot, fit: Fit, ink: bloodmap.color.Rgba, mut pen: bloodmap.gfx.Pen, mut run: Run, mut list: bloodmap.gfx.List) {
+    let feature = src.features[f]
+    let top = std.f64.max(how.top.at(shot.cam.zoom, f, src), 0.0)
+    let base = std.f64.max(how.base.at(shot.cam.zoom, f, src), 0.0)
+    if top <= base { return }
+    let (east, south) = how.lamp.cast()
+    let k = fit.per_metre(feature.bounds)
+    let from = bloodmap.tile.Pt { x: east * base * k, y: south * base * k }
+    let by = bloodmap.tile.Pt { x: east * (top - base) * k, y: south * (top - base) * k }
+    let b = feature.bounds
+    let all = b.with(bloodmap.tile.Pt { x: b.x0 + from.x + by.x, y: b.y0 + from.y + by.y }).with(bloodmap.tile.Pt { x: b.x1 + from.x + by.x, y: b.y1 + from.y + by.y })
+    let .Some(far) = fit.nearness(fit.mat, all, 0.0, shot.width, shot.height) else { return }
+    if std.f64.hypot(by.x, by.y) * fit.device() / far < TINY || shot.air.clear(far) < GONE { return }
+    run.switch(mut list, shot.fade(ink, far))
+    for part in feature.parts.0..feature.parts.1 {
+        let ring = src.part(part)
+        let foot = [bloodmap.tile.Pt { x: q.x + from.x, y: q.y + from.y } for q in ring]
+        pen.shape(mut list, foot.view_of())
+        for i in 1..foot.len() {
+            let p = foot[i - 1]
+            let q = foot[i]
+            // Only sides that look where the shadow falls; the others sweep over the rest again.
+            if (q.y - p.y) * by.x - (q.x - p.x) * by.y <= 0.0 { continue }
+            let side: [bloodmap.tile.Pt; 4] = [p, bloodmap.tile.Pt { x: p.x + by.x, y: p.y + by.y }, bloodmap.tile.Pt { x: q.x + by.x, y: q.y + by.y }, q]
+            pen.ring(mut list, side)
+        }
+    }
+}
+
+test "a rig knows where the camera is" {
+    let cam = Camera { lng: 126.978, lat: 37.5665, zoom: 15.0, bearing: 30.0, pitch: 50.0, width: 800, height: 600 }
+    let s = Stage.flat(cam)
+    let style = bloodmap.style.read(std.bytes.of_str("{\"version\":8,\"sources\":{},\"layers\":[]}").view_of())?
+    let w = World.new(move style)
+    let (mat, rise) = s.rig(w, bloodmap.tile.mercator(cam.lng, cam.lat))
+    let r = Rig.new(mat, rise)
+    let up = DISTANCE * 600.0 * std.f64.cos(50.0 * std.f64.PI / 180.0) / cam.per_metre()
+    assert std.f64.abs(r.eye - up) < 0.01
+    // It is south-west of what it looks at when looking north-east.
+    let at = bloodmap.tile.mercator(cam.lng, cam.lat)
+    assert r.foot.x < at.x && r.foot.y > at.y
+}

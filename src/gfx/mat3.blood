@@ -1,0 +1,57 @@
+/// Projective 2D transforms.
+namespace bloodmap.gfx
+
+/// Row-major. A point `(u, v)` maps to `((a u + b v + c) / w, (d u + e v + f) / w)` with `w = g u + h v + i`.
+@derive(Copy)
+pub struct Mat3 {
+    pub a: f64, pub b: f64, pub c: f64
+    pub d: f64, pub e: f64, pub f: f64
+    pub g: f64, pub h: f64, pub i: f64
+}
+
+pub const IDENTITY: Mat3 = Mat3 { a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 1.0, f: 0.0, g: 0.0, h: 0.0, i: 1.0 }
+
+pub fn Mat3.w(m: Mat3, u: f64, v: f64) -> f64 { m.g * u + m.h * v + m.i }
+
+pub fn Mat3.apply(m: Mat3, u: f64, v: f64) -> (f64, f64) {
+    let w = m.w(u, v)
+    ((m.a * u + m.b * v + m.c) / w, (m.d * u + m.e * v + m.f) / w)
+}
+
+/// `m` after `n`.
+pub fn Mat3.after(m: Mat3, n: Mat3) -> Mat3 {
+    Mat3 {
+        a: m.a * n.a + m.b * n.d + m.c * n.g, b: m.a * n.b + m.b * n.e + m.c * n.h, c: m.a * n.c + m.b * n.f + m.c * n.i
+        d: m.d * n.a + m.e * n.d + m.f * n.g, e: m.d * n.b + m.e * n.e + m.f * n.h, f: m.d * n.c + m.e * n.f + m.f * n.i
+        g: m.g * n.a + m.h * n.d + m.i * n.g, h: m.g * n.b + m.h * n.e + m.i * n.h, i: m.g * n.c + m.h * n.f + m.i * n.i
+    }
+}
+
+/// The inverse up to scale, which is all a projective map needs. A singular map stays singular.
+pub fn Mat3.inverse(m: Mat3) -> Mat3 {
+    let out = Mat3 {
+        a: m.e * m.i - m.f * m.h, b: m.c * m.h - m.b * m.i, c: m.b * m.f - m.c * m.e
+        d: m.f * m.g - m.d * m.i, e: m.a * m.i - m.c * m.g, f: m.c * m.d - m.a * m.f
+        g: m.d * m.h - m.e * m.g, h: m.b * m.g - m.a * m.h, i: m.a * m.e - m.b * m.d
+    }
+    let det = m.a * out.a + m.b * out.d + m.c * out.g
+    if det == 0.0 { return out }
+    out.scaled(1.0 / det)
+}
+
+priv fn Mat3.scaled(m: Mat3, s: f64) -> Mat3 {
+    Mat3 { a: m.a * s, b: m.b * s, c: m.c * s, d: m.d * s, e: m.e * s, f: m.f * s, g: m.g * s, h: m.h * s, i: m.i * s }
+}
+
+/// Moves by `(x, y)`, turned by `angle` radians and scaled by `s`.
+pub fn place(x: f64, y: f64, angle: f64, s: f64) -> Mat3 {
+    let (sin, cos) = std.f64.sin_cos(angle)
+    Mat3 { a: cos * s, b: -sin * s, c: x, d: sin * s, e: cos * s, f: y, g: 0.0, h: 0.0, i: 1.0 }
+}
+
+test "inverse undoes a projective map" {
+    let m = Mat3 { a: 2.0, b: 0.3, c: 5.0, d: -0.2, e: 1.5, f: 7.0, g: 0.001, h: 0.002, i: 1.0 }
+    let (x, y) = m.apply(30.0, 40.0)
+    let (u, v) = m.inverse().apply(x, y)
+    assert std.f64.abs(u - 30.0) < 1.0e-9 && std.f64.abs(v - 40.0) < 1.0e-9
+}

@@ -1,0 +1,298 @@
+/// Groups of points that would overlap, worked out once for every zoom level.
+///
+/// The way Supercluster does it: from the deepest level up, each point not yet taken swallows
+/// what is within reach, and the groups go on to the next level as points of their own. Groups are
+/// ordinary features, so styles need nothing special to draw them.
+namespace bloodmap.tile
+
+/// The groups made of a layer's points.
+pub struct Clusters {
+    /// The first feature that is a group; all after it are too.
+    pub first: u64
+    /// The deepest zoom each group shows at.
+    pub made: Vec<u8>
+    /// The members of group `i` are `kids[from[i]..from[i + 1]]`.
+    kids: Vec<u32>
+    from: Vec<u64>
+}
+
+/// Points sorted into square cells, for finding what is near one of them.
+priv struct Grid { cell: f64, mask: u64, starts: Vec<u32>, items: Vec<u32>, cells: Vec<(i64, i64)> }
+
+@overflow(wrap)
+priv fn bucket(cx: i64, cy: i64, mask: u64) -> u64 {
+    let h = (cx * 73_856_093) ^ (cy * 19_349_663)
+    (h ^ (h >> 17)).to_u64() & mask
+}
+
+priv fn Grid.new(xs: Vec<f64>, ys: Vec<f64>, cur: Vec<u32>, cell: f64) -> Grid {
+    let size: u64 = 16
+    while size < cur.len() { size *= 2 }
+    let mask = size - 1
+    let cells: Vec<(i64, i64)> = Vec.with_capacity(cur.len())
+    let starts: Vec<u32> = Vec.filled(size + 1, 0)
+    for i in cur {
+        let c = (std.f64.floor(xs[i.to_u64()] / cell).to_i64(), std.f64.floor(ys[i.to_u64()] / cell).to_i64())
+        cells.push(c)
+        starts[bucket(c.0, c.1, mask) + 1] += 1
+    }
+    for b in 0..size { starts[b + 1] += starts[b] }
+    let fill = starts.clone()
+    let items: Vec<u32> = Vec.filled(cur.len(), 0)
+    for k in 0..cur.len() {
+        let b = bucket(cells[k].0, cells[k].1, mask)
+        items[fill[b].to_u64()] = k.to_u32()
+        fill[b] += 1
+    }
+    Grid { cell, mask, starts, items, cells }
+}
+
+/// What a point is worth for each of the cluster properties.
+priv fn worth(l: Layer, f: u64, sums: Vec<bloodmap.style.ClusterSum>) -> Vec<bloodmap.Value> {
+    let out: Vec<bloodmap.Value> = []
+    for s in sums {
+        let v: Option<bloodmap.Value> = try s.map.eval(bloodmap.style.At { zoom: 0.0, feature: f }, l)
+        out.push(v ?? .Null)
+    }
+    out
+}
+
+/// `a` with `b` added, property by property.
+priv fn added(a: Vec<bloodmap.Value>, b: Vec<bloodmap.Value>, sums: Vec<bloodmap.style.ClusterSum>) -> Vec<bloodmap.Value> {
+    let out: Vec<bloodmap.Value> = []
+    let other: Option<Layer> = .None
+    for i in 0..sums.len() {
+        if sums[i].op is .Some(op) {
+            out.push(bloodmap.style.combine(op, a[i], b[i]) ?? .Null)
+            continue
+        }
+        // A free-form expression reads the values of `b` as if they were properties.
+        if other.is_none() {
+            let l = Layer.new("", 1.0)
+            l.keys = [s.key.clone() for s in sums]
+            l.values = b.clone()
+            for k in 0..sums.len() { l.tags.append_copy([k.to_u32(), k.to_u32()]) }
+            l.features.push(Feature { id: 0.0, has_id: false, kind: .Point, tags: (0, l.tags.len()), parts: (0, 0), bounds: Box2.empty() })
+            other = .Some(move l)
+        }
+        if other is .Some(l) {
+            let v: Option<bloodmap.Value> = try sums[i].reduce.after(a[i]).eval(bloodmap.style.At { zoom: 0.0, feature: 0 }, l)
+            out.push(v ?? .Null)
+        }
+    }
+    out
+}
+
+priv fn abbreviated(n: u32) -> bloodmap.Value {
+    if n >= 10000 { return .Str("${(n + 500) / 1000}k") }
+    if n >= 1000 { return .Str("${bloodmap.Value.Num(((n + 50) / 100).to_f64() / 10.0).text()}k") }
+    .Num(n.to_f64())
+}
+
+/// Groups the points of `l`, adding each group as a feature, and indexes every level.
+pub fn Layer.cluster(mut l: Layer, how: bloodmap.style.Clustering) {
+    let n = l.features.len()
+    let xs: Vec<f64> = Vec.with_capacity(n)
+    let ys: Vec<f64> = Vec.with_capacity(n)
+    let counts: Vec<u32> = Vec.filled(n, 1)
+    let cur: Vec<u32> = []
+    // The zooms each feature shows at.
+    let spans: Vec<(u8, u8)> = Vec.filled(n, (0, 255))
+    for i in 0..n {
+        let f = l.features[i]
+        xs.push(f.bounds.x0 / l.extent)
+        ys.push(f.bounds.y0 / l.extent)
+        if f.kind is .Point && f.parts.1 == f.parts.0 + 1 && l.parts[f.parts.1] == l.parts[f.parts.0] + 1 { cur.push(i.to_u32()) }
+    }
+    let values: Vec<Vec<bloodmap.Value>> = if how.sums.is_empty() { [] } else { [worth(l, i, how.sums) for i in 0..n] }
+    let made: Vec<u8> = []
+    let kids: Vec<u32> = []
+    let from: Vec<u64> = [0]
+    let near: Vec<u64> = []
+    for up in 0..how.max_zoom + 1 {
+        let z = how.max_zoom - up
+        let reach = how.radius / 512.0 / std.f64.exp2(z.to_f64())
+        if reach <= 0.0 { break }
+        let grid = Grid.new(xs, ys, cur, reach)
+        let taken: Vec<bool> = Vec.filled(cur.len(), false)
+        let next: Vec<u32> = Vec.with_capacity(cur.len())
+        for k in 0..cur.len() {
+            if taken[k] { continue }
+            taken[k] = true
+            let i = cur[k].to_u64()
+            let x = xs[i]
+            let y = ys[i]
+            let (cx, cy) = grid.cells[k]
+            near.clear()
+            let total = counts[i]
+            for row in cy - 1..cy + 2 {
+                for col in cx - 1..cx + 2 {
+                    let b = bucket(col, row, grid.mask)
+                    for at in grid.starts[b].to_u64()..grid.starts[b + 1].to_u64() {
+                        let m = grid.items[at].to_u64()
+                        if taken[m] || grid.cells[m].0 != col || grid.cells[m].1 != row { continue }
+                        let o = cur[m].to_u64()
+                        let dx = xs[o] - x
+                        let dy = ys[o] - y
+                        if dx * dx + dy * dy > reach * reach { continue }
+                        near.push(m)
+                        total += counts[o]
+                    }
+                }
+            }
+            if near.is_empty() || total.to_u64() < how.min_points {
+                next.push(cur[k])
+                for m in near {
+                    taken[m] = true
+                    next.push(cur[m])
+                }
+                continue
+            }
+            let wx = x * counts[i].to_f64()
+            let wy = y * counts[i].to_f64()
+            spans[i].0 = z.to_u8() + 1
+            kids.push(cur[k])
+            let sum: Vec<bloodmap.Value> = if values.is_empty() { [] } else { values[i].clone() }
+            for m in near {
+                taken[m] = true
+                let o = cur[m].to_u64()
+                wx += xs[o] * counts[o].to_f64()
+                wy += ys[o] * counts[o].to_f64()
+                spans[o].0 = z.to_u8() + 1
+                kids.push(cur[m])
+                if !values.is_empty() { sum = added(sum, values[o], how.sums) }
+            }
+            from.push(kids.len())
+            made.push(z.to_u8())
+            next.push(xs.len().to_u32())
+            xs.push(wx / total.to_f64())
+            ys.push(wy / total.to_f64())
+            counts.push(total)
+            spans.push((0, z.to_u8()))
+            if !values.is_empty() { values.push(move sum) }
+        }
+        cur = next
+    }
+    l.add_groups(n, xs, ys, counts, values, how.sums)
+    l.spans = spans
+    l.clusters = .Some(Clusters { first: n, made, kids, from })
+    l.index_levels(how.max_zoom)
+}
+
+/// Appends the groups `n..` as features.
+priv fn Layer.add_groups(mut l: Layer, n: u64, xs: Vec<f64>, ys: Vec<f64>, counts: Vec<u32>, values: Vec<Vec<bloodmap.Value>>, sums: Vec<bloodmap.style.ClusterSum>) {
+    let key = l.keys.len().to_u32()
+    for name in ["cluster", "cluster_id", "point_count", "point_count_abbreviated"] { l.keys.push(name.clone()) }
+    for s in sums { l.keys.push(s.key.clone()) }
+    let yes = l.values.len().to_u32()
+    l.values.push(.Bool(true))
+    for i in n..xs.len() {
+        let tag_from = l.tags.len()
+        l.tags.push(key)
+        l.tags.push(yes)
+        let all: Vec<bloodmap.Value> = [.Num(i.to_f64()), .Num(counts[i].to_f64()), abbreviated(counts[i])]
+        if !values.is_empty() { all.append_cloned(values[i]) }
+        for k in 0..all.len() {
+            l.tags.push(key + 1 + k.to_u32())
+            l.tags.push(l.values.len().to_u32())
+            l.values.push(all[k].clone())
+        }
+        let p = Pt { x: xs[i] * l.extent, y: ys[i] * l.extent }
+        let part = l.parts.len() - 1
+        l.pts.push(p)
+        l.end_part()
+        l.features.push(Feature { id: i.to_f64(), has_id: true, kind: .Point, tags: (tag_from, l.tags.len()), parts: (part, part + 1), bounds: Box2.empty().with(p) })
+    }
+}
+
+/// Indexes what shows at each zoom. Neighbouring zooms that show nearly the same share an index.
+priv fn Layer.index_levels(mut l: Layer, deepest: u64) {
+    let shown: Vec<u64> = Vec.filled(deepest + 2, 0)
+    for s in l.spans { for z in s.0.to_u64()..std.num.min(s.1.to_u64(), deepest + 1) + 1 { shown[z] += 1 } }
+    let a: u64 = 0
+    while a <= deepest + 1 {
+        let b = a
+        while b <= deepest && shown[b + 1] <= shown[a] + shown[a] / 2 + 64 { b += 1 }
+        let ids: Vec<u32> = [i.to_u32() for i in 0..l.spans.len() if l.spans[i].0.to_u64() <= b && l.spans[i].1.to_u64() >= a]
+        l.levels.push(Index.new(l.features, ids, b + 1))
+        a = b + 1
+    }
+}
+
+/// The zoom at which the group with this `cluster_id` falls apart.
+pub fn Layer.expansion_zoom(l: Layer, id: u64) -> Option<u64> {
+    let .Some(c) = l.clusters else { return .None }
+    if id < c.first || id - c.first >= c.made.len() { return .None }
+    .Some(c.made[id - c.first].to_u64() + 1)
+}
+
+/// The features the group splits into, themselves groups or points.
+pub fn Layer.cluster_children(l: Layer, id: u64) -> Vec<u32> {
+    let .Some(c) = l.clusters else { return [] }
+    if id < c.first || id - c.first >= c.made.len() { return [] }
+    c.kids[c.from[id - c.first]..c.from[id - c.first + 1]].to_vec()
+}
+
+/// The points in the group, however deep, skipping `offset` and stopping after `limit`.
+pub fn Layer.cluster_leaves(l: Layer, id: u64, limit: u64, offset: u64) -> Vec<u32> {
+    let .Some(c) = l.clusters else { return [] }
+    let out: Vec<u32> = []
+    let skipped: u64 = 0
+    let open: Vec<u32> = [id.to_u32()]
+    while open.try_pop() is .Some(at) {
+        if out.len() >= limit { break }
+        if at.to_u64() >= c.first {
+            let inner = l.cluster_children(at.to_u64())
+            inner.reverse()
+            open.append_copy(inner)
+        } else if skipped < offset {
+            skipped += 1
+        } else {
+            out.push(at)
+        }
+    }
+    out
+}
+
+priv fn dots(places: Vec<(f64, f64)>) -> Layer {
+    let l = Layer.new("", 1024.0)
+    l.keys = ["size"]
+    for i in 0..places.len() {
+        let p = Pt { x: places[i].0, y: places[i].1 }
+        l.pts.push(p)
+        l.end_part()
+        l.tags.append_copy([0, i.to_u32()])
+        l.values.push(.Num((i + 1).to_f64()))
+        l.features.push(Feature { id: 0.0, has_id: false, kind: .Point, tags: (i * 2, i * 2 + 2), parts: (i, i + 1), bounds: Box2.empty().with(p) })
+    }
+    l
+}
+
+test "near points become one, and part again on the way in" {
+    let l = dots([(100.0, 100.0), (104.0, 100.0), (900.0, 900.0), (180.0, 100.0)])
+    let sum = bloodmap.style.ClusterSum { key: "sum", map: .Get("size"), op: .Some(.Add), reduce: .Invalid }
+    let how = bloodmap.style.Clustering { radius: 50.0, max_zoom: 5, min_points: 2, sums: [sum] }
+    l.cluster(how)
+    let all = Box2 { x0: -1.0, y0: -1.0, x1: 1025.0, y1: 1025.0 }
+    // The whole world is 512 wide at zoom 0, so 1024 units are two to a pixel.
+    let top = l.near(all, 0.0)
+    assert top.len() == 2
+    let group = top[1].to_u64()
+    assert l.prop(group, "point_count").same(.Num(3.0)) && l.prop(group, "cluster").same(.Bool(true)) && l.prop(group, "sum").same(.Num(7.0))
+    assert l.near(all, 6.0) == [0, 1, 2, 3]
+    assert l.expansion_zoom(group) == .Some(1)
+    let leaves = l.cluster_leaves(group, 10, 0)
+    leaves.sort()
+    assert leaves == [0, 1, 3]
+    assert l.near(all, 1.0).len() == 3
+}
+
+test "too few points stay apart" {
+    let l = dots([(100.0, 100.0), (101.0, 100.0)])
+    l.cluster(bloodmap.style.Clustering { radius: 50.0, max_zoom: 5, min_points: 3, sums: [] })
+    assert l.near(Box2 { x0: 0.0, y0: 0.0, x1: 1024.0, y1: 1024.0 }, 0.0) == [0, 1]
+}
+
+test "counts are shortened like Supercluster does" {
+    assert abbreviated(950).text() == "950" && abbreviated(1250).text() == "1.3k" && abbreviated(12400).text() == "12k"
+}

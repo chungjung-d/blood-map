@@ -1,0 +1,108 @@
+/// Mixing one picture with another: the blend modes of the compositing spec.
+namespace bloodmap.soft
+
+priv struct C3 { r: f32, g: f32, b: f32 }
+
+priv fn luminosity(c: C3) -> f32 { 0.3 * c.r + 0.59 * c.g + 0.11 * c.b }
+
+priv fn clipped(c: C3) -> C3 {
+    let l = luminosity(c)
+    let n = std.f32.min(c.r, std.f32.min(c.g, c.b))
+    let x = std.f32.max(c.r, std.f32.max(c.g, c.b))
+    let out = C3 { r: c.r, g: c.g, b: c.b }
+    if n < 0.0 && l > n {
+        let k = l / (l - n)
+        out = C3 { r: l + (out.r - l) * k, g: l + (out.g - l) * k, b: l + (out.b - l) * k }
+    }
+    if x > 1.0 && x > l {
+        let k = (1.0 - l) / (x - l)
+        out = C3 { r: l + (out.r - l) * k, g: l + (out.g - l) * k, b: l + (out.b - l) * k }
+    }
+    out
+}
+
+priv fn with_luminosity(c: C3, l: f32) -> C3 {
+    let d = l - luminosity(c)
+    clipped(C3 { r: c.r + d, g: c.g + d, b: c.b + d })
+}
+
+priv fn saturation(c: C3) -> f32 { std.f32.max(c.r, std.f32.max(c.g, c.b)) - std.f32.min(c.r, std.f32.min(c.g, c.b)) }
+
+priv fn with_saturation(c: C3, s: f32) -> C3 {
+    let lo = std.f32.min(c.r, std.f32.min(c.g, c.b))
+    let span = saturation(c)
+    if span <= 0.0 { return C3 { r: 0.0, g: 0.0, b: 0.0 } }
+    C3 { r: (c.r - lo) * s / span, g: (c.g - lo) * s / span, b: (c.b - lo) * s / span }
+}
+
+/// One channel of a separable mode, `b` being what is under `s`.
+priv fn channel(how: bloodmap.gfx.Blend, b: f32, s: f32) -> f32 {
+    match how {
+        .Multiply => b * s
+        .Screen => b + s - b * s
+        .Overlay => channel(.HardLight, s, b)
+        .Darken => std.f32.min(b, s)
+        .Lighten => std.f32.max(b, s)
+        .ColorDodge => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f32.min(b / (1.0 - s), 1.0) }
+        .ColorBurn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f32.min((1.0 - b) / s, 1.0) }
+        .HardLight => if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) }
+        .SoftLight => {
+            if s <= 0.5 { return b - (1.0 - 2.0 * s) * b * (1.0 - b) }
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f32.sqrt(b) }
+            b + (2.0 * s - 1.0) * (d - b)
+        }
+        .Difference => std.f32.abs(b - s)
+        .Exclusion => b + s - 2.0 * b * s
+        _ => s
+    }
+}
+
+priv fn parted(p: u32) -> (C3, f32) {
+    let a = (p >> 24).to_f32() / 255.0
+    if a <= 0.0 { return (C3 { r: 0.0, g: 0.0, b: 0.0 }, 0.0) }
+    let k = 1.0 / 255.0 / a
+    (C3 { r: std.f32.min((p & 255).to_f32() * k, 1.0), g: std.f32.min(((p >> 8) & 255).to_f32() * k, 1.0), b: std.f32.min(((p >> 16) & 255).to_f32() * k, 1.0) }, a)
+}
+
+priv fn byte(x: f32) -> u32 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// Premultiplied `src` at `opacity` mixed into premultiplied `dst`.
+pub fn mixed(dst: u32, src: u32, opacity: f32, how: bloodmap.gfx.Blend) -> u32 {
+    if src >> 24 == 0 { return dst }
+    let (s, sa0) = parted(src)
+    let (b, ba) = parted(dst)
+    let sa = sa0 * opacity
+    if how is .PlusLighter {
+        let r = byte(s.r * sa + b.r * ba)
+        return r | (byte(s.g * sa + b.g * ba) << 8) | (byte(s.b * sa + b.b * ba) << 16) | (byte(sa + ba) << 24)
+    }
+    let c = match how {
+        .Hue => with_luminosity(with_saturation(s, saturation(b)), luminosity(b))
+        .Saturation => with_luminosity(with_saturation(b, saturation(s)), luminosity(b))
+        .Color => with_luminosity(s, luminosity(b))
+        .Luminosity => with_luminosity(b, luminosity(s))
+        _ => C3 { r: channel(how, b.r, s.r), g: channel(how, b.g, s.g), b: channel(how, b.b, s.b) }
+    }
+    let under = ba * (1.0 - sa)
+    let alone = sa * (1.0 - ba)
+    let both = sa * ba
+    let r = byte(b.r * under + s.r * alone + c.r * both)
+    let g = byte(b.g * under + s.g * alone + c.g * both)
+    let bl = byte(b.b * under + s.b * alone + c.b * both)
+    r | (g << 8) | (bl << 16) | (byte(sa + ba - sa * ba) << 24)
+}
+
+test "blend modes against worked examples" {
+    let grey: u32 = 0xff808080
+    let red: u32 = 0xff0000ff
+    assert mixed(grey, red, 1.0, .Normal) == red
+    assert mixed(grey, red, 1.0, .Multiply) == 0xff000080
+    assert mixed(grey, red, 1.0, .Screen) == 0xff8080ff
+    assert mixed(red, red, 1.0, .Difference) == 0xff000000
+    assert mixed(grey, 0xff0000ff, 1.0, .PlusLighter) == 0xff8080ff
+    // Nothing under it: the layer shows as it is.
+    assert mixed(0, red, 1.0, .Multiply) == red && mixed(grey, 0, 1.0, .Multiply) == grey
+    // `color` keeps how bright the picture was.
+    let (c, _) = parted(mixed(grey, red, 1.0, .Color))
+    assert std.f32.abs(luminosity(c) - 0.502) < 0.01
+}

@@ -1,0 +1,104 @@
+/// Fill layers: filled polygons and their outlines.
+namespace bloodmap.scene
+
+pub fn fill_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let sheets = w.sheets(l, shot)
+    let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => areas(w, l, s, props, shot, list) })
+    list.reserve(parts)
+    for part in parts { list.join(part) }
+    if !props.has("fill-outline-color") || !props.flag("fill-antialias", true, 0, w.nowhere) { return }
+    // Outlines go over every fill of the layer.
+    let lines = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => outlines(w, l, s, props, shot, list) })
+    for part in lines { list.join(part) }
+}
+
+/// The polygons of one sheet. `like` gives the size of the picture.
+priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: Shot, like: bloodmap.gfx.List) -> bloodmap.gfx.List {
+    let list = bloodmap.gfx.List.new(like.width, like.height)
+    let run = Run { from: 0, color: .None }
+    let src = w.on(s)
+    let fit = s.fit
+    let mat = moved(fit.mat, shift_of(w, props, "fill-translate", shot.cam), shot.cam.scale)
+    let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, fit.unit * shot.cam.scale)
+    let bend = props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere)
+    let crisp = !props.flag("fill-antialias", true, 0, w.nowhere)
+    for id in in_order(w.picked(s, l, shot, 0.0), props, "fill-sort-key", src) {
+        let f = id.to_u64()
+        let feature = src.features[f]
+        let .Some(far) = fit.nearness(mat, feature.bounds, 0.0, shot.width, shot.height) else { continue }
+        let size = std.f64.max(feature.bounds.x1 - feature.bounds.x0, feature.bounds.y1 - feature.bounds.y0)
+        if size * fit.unit * shot.cam.scale / far < TINY || shot.air.clear(far) < GONE { continue }
+        let opacity = props.num("fill-opacity", 1.0, f, src)
+        let pattern = props.names("fill-pattern", f, src)
+        if !pattern.is_empty() {
+            run.flush(mut list)
+            let from = list.mark()
+            lay_shape(mut pen, mut list, src, f, fit, bend)
+            let to = list.mark()
+            if w.sprite is .Some(sheet) {
+                if w.icon(pattern) is .Some(i) {
+                    if to > from {
+                        let ink = if i.sdf { bloodmap.gfx.packed(shot.fade(props.color("fill-color", bloodmap.color.BLACK, f, src), far)) } else { 0 }
+                        list.cmds.push(.Pattern { from, to, texture: sheet, src: i.src, inv: pattern_map(shot, i.ratio), opacity, ink })
+                    }
+                }
+            }
+            run.from = to
+            continue
+        }
+        let color = shot.fade(faded(props.color("fill-color", bloodmap.color.BLACK, f, src), opacity), far)
+        if color.a <= 0.0 { continue }
+        run.switch(mut list, color)
+        lay_shape(mut pen, mut list, src, f, fit, bend)
+    }
+    run.flush(mut list)
+    if crisp { for i in 0..list.cmds.len() { if list.cmds[i] is .Fill { from, to, color } { list.cmds[i] = .Fill { from, to, color, crisp } } } }
+    list
+}
+
+/// The rings of feature `f`, their corners `bend` metres round.
+priv fn lay_shape(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, src: bloodmap.tile.Layer, f: u64, fit: Fit, bend: f64) {
+    let feature = src.features[f]
+    let by = if bend > 0.0 { bend * fit.per_metre(feature.bounds) } else { 0.0 }
+    for part in feature.parts.0..feature.parts.1 {
+        if by <= 0.0 {
+            pen.shape(mut list, src.part(part))
+            continue
+        }
+        let ring = rounded(src.part(part), by, src.extent, fit.device())
+        pen.shape(mut list, ring.view_of())
+    }
+}
+
+/// Their outlines, one device pixel wide.
+priv fn outlines(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: Shot, like: bloodmap.gfx.List) -> bloodmap.gfx.List {
+    let list = bloodmap.gfx.List.new(like.width, like.height)
+    let run = Run { from: 0, color: .None }
+    let src = w.on(s)
+    let fit = s.fit
+    let mat = moved(fit.mat, shift_of(w, props, "fill-translate", shot.cam), shot.cam.scale)
+    let px = fit.unit * shot.cam.scale
+    let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, px)
+    let line = bloodmap.gfx.Stroke { half: 0.5 / px, cap: .Butt, join: .Bevel }
+    let bend = props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere)
+    for id in in_order(w.picked(s, l, shot, 0.0), props, "fill-sort-key", src) {
+        let f = id.to_u64()
+        let feature = src.features[f]
+        let .Some(far) = fit.nearness(mat, feature.bounds, 2.0, shot.width, shot.height) else { continue }
+        pen.scale = px / far
+        let color = faded(props.color("fill-outline-color", props.color("fill-color", bloodmap.color.BLACK, f, src), f, src), props.num("fill-opacity", 1.0, f, src))
+        // A line gets thinner with distance like everything else.
+        if color.a / std.f64.max(far, 1.0) * shot.air.clear(far) < GONE { continue }
+        run.switch(mut list, shot.fade(color, far))
+        for part in feature.parts.0..feature.parts.1 {
+            if bend <= 0.0 {
+                pen.stroke(mut list, src.part(part), line)
+                continue
+            }
+            let ring = rounded(src.part(part), bend * fit.per_metre(feature.bounds), src.extent, px)
+            pen.stroke(mut list, ring.view_of(), line)
+        }
+    }
+    run.flush(mut list)
+    list
+}

@@ -1,0 +1,261 @@
+/// Ground that is not flat: its shape, pictures laid over it, and the air around a globe.
+///
+/// `Cmd.Land` finds out once which part of the ground every pixel shows. Whatever is laid over it
+/// afterwards only looks that up, so a pixel is never painted twice.
+namespace bloodmap.soft
+
+/// What a pixel shows of the ground: how near it is, or 0 for none, which texel of the picture
+/// laid over it, and which grain it has.
+@derive(Copy)
+pub struct Floor { pub z: f32, pub u: f32, pub v: f32, pub grain: u32 }
+
+const NOWHERE: Floor = Floor { z: 0.0, u: 0.0, v: 0.0, grain: 0 }
+
+/// How a picture is read where a piece of ground shows it: from the copy halved `level` times, and
+/// as the average of `count` places along `(u, v)`, the longer side of what a pixel covers.
+@derive(Copy)
+pub struct Grain { level: u32, count: u32, u: f32, v: f32 }
+
+/// Reads at most this many places for a pixel.
+const MOST: f32 = 6.0
+
+/// The grain where one pixel to the right is `(ax, ay)` texels on, and one pixel down `(bx, by)`.
+priv fn grain_of(ax: f32, ay: f32, bx: f32, by: f32) -> Grain {
+    let a = std.f32.sqrt(ax * ax + ay * ay)
+    let b = std.f32.sqrt(bx * bx + by * by)
+    let long = std.f32.max(std.f32.max(a, b), 1.0e-6)
+    let short = std.f32.abs(ax * by - ay * bx) / long
+    let level = std.f32.log2(std.f32.max(std.f32.max(short, long / MOST), 1.0))
+    let whole = std.f32.clamp(std.f32.floor(level + 0.35), 0.0, LEVELS.to_f32())
+    let count = std.f32.clamp(long / (1u32 << whole.to_u32()).to_f32() + 0.3, 1.0, MOST).to_u32()
+    if a > b { Grain { level: whole.to_u32(), count, u: ax, v: ay } } else { Grain { level: whole.to_u32(), count, u: bx, v: by } }
+}
+
+/// A picture to lay over the ground, and ever smaller copies of it.
+pub struct Cloth { sizes: Vec<bloodmap.gfx.Texture> }
+
+/// How many smaller copies there are.
+const LEVELS: u64 = 4
+
+/// The average of four premultiplied pixels.
+@overflow(wrap)
+priv fn blended(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let rb = (a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x20002
+    let ga = ((a >> 8) & 0xff00ff) + ((b >> 8) & 0xff00ff) + ((c >> 8) & 0xff00ff) + ((d >> 8) & 0xff00ff) + 0x20002
+    ((rb >> 2) & 0xff00ff) | (((ga >> 2) & 0xff00ff) << 8)
+}
+
+pub fn cloth_of(move f: bloodmap.gfx.Frame) -> Cloth needs { std.tasks.Tasks } {
+    let out: Vec<bloodmap.gfx.Texture> = [bloodmap.gfx.Texture { w: f.width, h: f.height, px: f.px }]
+    for k in 0..LEVELS {
+        let up = out[k]
+        let w = up.w / 2
+        let h = up.h / 2
+        if w < 8 || h < 8 { break }
+        let px: Vec<u32> = Vec.filled(w * h, 0)
+        std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * 32, { i, mut part =>
+            for y in 0..part.len() / w {
+                let at = (i * 32 + y) * 2 * up.w
+                for x in 0..w { part[y * w + x] = blended(up.px[at + x * 2], up.px[at + x * 2 + 1], up.px[at + up.w + x * 2], up.px[at + up.w + x * 2 + 1]) }
+            }
+        })
+        out.push(bloodmap.gfx.Texture { w, h, px })
+    }
+    Cloth { sizes: out }
+}
+
+/// The colour at `(u, v)` between the texels around it; beyond the border it goes on as it is there.
+@overflow(wrap)
+priv fn texel_at(t: bloodmap.gfx.Texture, u: f32, v: f32) -> u32 {
+    let x = std.f32.clamp(u - 0.5, 0.0, t.w.to_f32() - 1.001)
+    let y = std.f32.clamp(v - 0.5, 0.0, t.h.to_f32() - 1.001)
+    let i = x.to_u64()
+    let k = y.to_u64()
+    let fx = ((x - i.to_f32()) * 256.0).to_u32()
+    let fy = ((y - k.to_f32()) * 256.0).to_u32()
+    let at = k * t.w + i
+    let top = over(t.px[at], t.px[at + 1], fx)
+    let low = over(t.px[at + t.w], t.px[at + t.w + 1], fx)
+    over(top, low, fy)
+}
+
+/// Finds the ground in the rows of `b`.
+pub fn land(mut b: Band, list: bloodmap.gfx.List, runs: [u32]) {
+    if b.floor.is_empty() { b.floor = Vec.filled(b.w * b.h, NOWHERE) }
+    let floor = std.mem.take(mut b.floor)
+    let grains = std.mem.take(mut b.grains)
+    let lo = b.top.to_f32()
+    let hi = (b.top + b.h).to_f32()
+    let knots = list.knots.view_of()
+    for r in runs {
+        let f = list.folds[r.to_u64()]
+        for c in 0..f.cells.to_u64() {
+            let nw = knots[f.upper.to_u64() + c]
+            let ne = knots[f.upper.to_u64() + c + 1]
+            let sw = knots[f.lower.to_u64() + c]
+            let se = knots[f.lower.to_u64() + c + 1]
+            let top = std.f32.min(std.f32.min(nw.y, ne.y), std.f32.min(sw.y, se.y))
+            let bottom = std.f32.max(std.f32.max(nw.y, ne.y), std.f32.max(sw.y, se.y))
+            if bottom <= lo || top >= hi { continue }
+            corner(mut floor, mut grains, b.w, lo, hi, nw, ne, se, f.loose)
+            corner(mut floor, mut grains, b.w, lo, hi, nw, se, sw, f.loose)
+        }
+    }
+    b.floor = move floor
+    b.grains = move grains
+}
+
+/// How one number changes over a triangle.
+@derive(Copy)
+priv struct Slant { x: f32, y: f32 }
+
+priv fn slant(p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, r: bloodmap.gfx.Knot, a: f32, b: f32, c: f32, k: f32) -> Slant {
+    Slant { x: ((b - a) * (r.y - p.y) - (c - a) * (q.y - p.y)) * k, y: ((c - a) * (q.x - p.x) - (b - a) * (r.x - p.x)) * k }
+}
+
+/// Where the edge from `p` down to `q` crosses the line `y`.
+priv fn crossing(p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, y: f32) -> f32 { p.x + (y - p.y) * (q.x - p.x) / (q.y - p.y) }
+
+/// One triangle of the ground, in rows `lo..hi`.
+priv fn corner(mut floor: Vec<Floor>, mut grains: Vec<Grain>, w: u64, lo: f32, hi: f32, p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, r: bloodmap.gfx.Knot, loose: bool) {
+    if p.z <= 0.0 || q.z <= 0.0 || r.z <= 0.0 { return }
+    let area = (q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)
+    if (area <= 0.0 && !loose) || std.f32.abs(area) < 1.0e-5 { return }
+    // From top to bottom.
+    let a = p
+    let b = q
+    let c = r
+    if b.y < a.y { std.mem.swap(mut a, mut b) }
+    if c.y < b.y { std.mem.swap(mut b, mut c) }
+    if b.y < a.y { std.mem.swap(mut a, mut b) }
+    let y0 = std.f32.ceil(std.f32.max(a.y, lo) - 0.5)
+    let y1 = std.f32.ceil(std.f32.min(c.y, hi) - 0.5)
+    if y1 <= y0 { return }
+    let k = 1.0 / area
+    let dz = slant(p, q, r, p.z, q.z, r.z, k)
+    let du = slant(p, q, r, p.u, q.u, r.u, k)
+    let dv = slant(p, q, r, p.v, q.v, r.v, k)
+    let dq = slant(p, q, r, p.q, q.q, r.q, k)
+    // How far apart the texels of neighbouring pixels are, in the middle.
+    let third = 1.0f32 / 3.0
+    let iq = 3.0 / (p.q + q.q + r.q)
+    let mu = (p.u + q.u + r.u) * third * iq
+    let mv = (p.v + q.v + r.v) * third * iq
+    let grain = grains.len().to_u32()
+    grains.push(grain_of((du.x - mu * dq.x) * iq, (dv.x - mv * dq.x) * iq, (du.y - mu * dq.y) * iq, (dv.y - mv * dq.y) * iq))
+    let width = w.to_f32()
+    let y = y0
+    while y < y1 {
+        let mid = y + 0.5
+        let s = crossing(a, c, mid)
+        let t = if mid < b.y { crossing(a, b, mid) } else { crossing(b, c, mid) }
+        let x0 = std.f32.max(std.f32.ceil(std.f32.min(s, t) - 0.5), 0.0)
+        let x1 = std.f32.min(std.f32.ceil(std.f32.max(s, t) - 0.5), width)
+        if x1 > x0 {
+            let row = (y - lo).to_u64() * w
+            let dx = x0 + 0.5 - p.x
+            let dy = mid - p.y
+            let z = p.z + dz.x * dx + dz.y * dy
+            let u = p.u + du.x * dx + du.y * dy
+            let v = p.v + dv.x * dx + dv.y * dy
+            let g = p.q + dq.x * dx + dq.y * dy
+            for x in x0.to_u64()..x1.to_u64() {
+                if z > floor[row + x].z {
+                    let one = 1.0 / g
+                    floor[row + x] = Floor { z, u: u * one, v: v * one, grain }
+                }
+                z += dz.x
+                u += du.x
+                v += dv.x
+                g += dq.x
+            }
+        }
+        y += 1.0
+    }
+}
+
+/// The average of `n` colours evenly along `(du, dv)` around `(u, v)`.
+@overflow(wrap)
+priv fn averaged(t: bloodmap.gfx.Texture, u: f32, v: f32, du: f32, dv: f32, n: u32) -> u32 {
+    let rb: u32 = 0
+    let ga: u32 = 0
+    let step = 1.0 / n.to_f32()
+    let at = step * 0.5 - 0.5
+    for _ in 0..n {
+        let c = texel_at(t, u + du * at, v + dv * at)
+        rb += c & 0xff00ff
+        ga += (c >> 8) & 0xff00ff
+        at += step
+    }
+    // Sums of up to 6 bytes stay clear of each other.
+    let half = n / 2
+    let r = ((rb & 0xffff) + half) / n
+    let b = ((rb >> 16) + half) / n
+    let g = ((ga & 0xffff) + half) / n
+    let a = ((ga >> 16) + half) / n
+    r | (g << 8) | (b << 16) | (a << 24)
+}
+
+/// Lays a picture over the ground.
+pub fn lay_cloth(b: Band, mut px: [u32], c: Cloth) {
+    if b.floor.is_empty() || c.sizes.is_empty() { return }
+    for i in 0..px.len() {
+        let f = b.floor[i]
+        if f.z <= 0.0 { continue }
+        let g = b.grains[f.grain.to_u64()]
+        let k = std.num.min(g.level.to_u64(), c.sizes.len() - 1)
+        let s = 1.0 / (1u32 << k.to_u32()).to_f32()
+        let texel = if g.count == 1 { texel_at(c.sizes[k], f.u * s, f.v * s) } else { averaged(c.sizes[k], f.u * s, f.v * s, g.u * s, g.v * s, g.count) }
+        px[i] = if texel >> 24 == 255 { texel } else { lay(px[i], texel, 256) }
+    }
+}
+
+/// Lays haze over the ground: a colour for each 256th of the way to the horizon.
+pub fn haze(b: Band, mut px: [u32], tints: [bloodmap.color.Rgba]) {
+    if b.floor.is_empty() { return }
+    let inks: Vec<(u32, u32)> = [(pack(c), weight(c.a.to_f32())) for c in tints]
+    for i in 0..px.len() {
+        let z = b.floor[i].z
+        if z <= 0.0 || z >= 1.0 { continue }
+        let (ink, a) = inks[((1.0 - z) * 255.0 + 0.5).to_u64()]
+        if a > 0 { px[i] = over(px[i], ink, a) }
+    }
+}
+
+priv fn product(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 { a.0 * b.0 + a.1 * b.1 + a.2 * b.2 }
+
+/// How thick the air around a globe is, in its radii.
+const AIR: f64 = 0.06
+
+/// Paints what is around a globe, and smooths its edge.
+pub fn glow(b: Band, mut px: [u32], g: bloodmap.gfx.Glow) {
+    let space = pack(g.space)
+    let color = pack(g.color)
+    let far = product(g.eye, g.eye)
+    let step = std.f64.sqrt(product(g.right, g.right))
+    for y in 0..b.h {
+        let fy = (b.top + y).to_f64() + 0.5
+        for x in 0..b.w {
+            let fx = x.to_f64() + 0.5
+            let at = y * b.w + x
+            let v = (g.from.0 + g.right.0 * fx + g.down.0 * fy, g.from.1 + g.right.1 * fx + g.down.1 * fy, g.from.2 + g.right.2 * fx + g.down.2 * fy)
+            let t = -product(g.eye, v) / product(v, v)
+            // How close to the middle of the ball the ray comes.
+            let near2 = far + t * product(g.eye, v)
+            let ground = !b.floor.is_empty() && b.floor[at].z > 0.0
+            if ground && near2 < 0.7 && t > 0.0 { continue }
+            let near = if t > 0.0 { std.f64.sqrt(std.f64.max(near2, 0.0)) } else { std.f64.sqrt(far) }
+            let out = over(space, color, weight((g.color.a * std.f64.exp(-std.f64.max(near - 1.0, 0.0) / AIR)).to_f32()))
+            if !ground {
+                px[at] = out
+                continue
+            }
+            // Towards its edge one looks through more and more air.
+            let rim = std.f64.min(near, 1.0)
+            let k = rim * rim * rim * rim
+            let through = over(px[at], color, weight((g.color.a * 0.75 * k * k * k).to_f32()))
+            let inside = std.f64.clamp((1.0 - near) / std.f64.max(t * step, 1.0e-9) + 0.5, 0.0, 1.0)
+            px[at] = if inside >= 1.0 { through } else { over(out, through, weight(inside.to_f32())) }
+        }
+    }
+}

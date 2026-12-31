@@ -1,0 +1,55 @@
+/// Command-line pieces shared by the programs.
+namespace bloodmap.host
+
+pub struct BadArgument { pub what: str }
+
+pub fn number(text: str, what: str) -> f64 fails { BadArgument } {
+    let v: Option<f64> = try std.num.parse_f64(text.trim())
+    let .Some(n) = v else { fail BadArgument { what: "$what `$text` is not a number" } }
+    n
+}
+
+/// Two numbers around `sep`.
+pub fn two(text: str, sep: str, what: str) -> (f64, f64) fails { BadArgument } {
+    let parts = text.split(sep)
+    if parts.len() != 2 { fail BadArgument { what: "$what `$text` needs two numbers separated by `$sep`" } }
+    (number(parts[0], what)?, number(parts[1], what)?)
+}
+
+/// Where downloads are kept: `BLOODMAP_CACHE`, else `~/.cache/bloodmap`.
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODMAP_CACHE") is .Some(d) { return d }
+    if std.sys.Env.var("HOME") is .Some(h) { return "$h/.cache/bloodmap" }
+    ""
+}
+
+/// Where to look, as typed; what is left empty is up to the style.
+pub struct Look { pub center: str, pub zoom: str, pub bearing: str, pub pitch: str, pub roll: str }
+
+/// Where a style that does not say it starts.
+const HOME: (f64, f64) = (126.978, 37.5665)
+
+/// The camera a map starts with, for a picture of `width` by `height` CSS pixels.
+pub fn Look.camera(l: Look, style: bloodmap.style.Style, width: u64, height: u64, scale: f64) -> bloodmap.scene.Camera fails { BadArgument } {
+    let (lng, lat) = if l.center.is_empty() { style.center ?? HOME } else { two(l.center, ",", "--center")? }
+    let zoom = if style.center.is_some() { style.zoom ?? 0.0 } else { style.zoom ?? 13.0 }
+    bloodmap.scene.Camera {
+        lng, lat
+        zoom: if l.zoom.is_empty() { zoom } else { number(l.zoom, "--zoom")? }
+        bearing: if l.bearing.is_empty() { style.bearing } else { number(l.bearing, "--bearing")? }
+        pitch: if l.pitch.is_empty() { style.pitch } else { number(l.pitch, "--pitch")? }
+        roll: if l.roll.is_empty() { style.roll } else { number(l.roll, "--roll")? }
+        // The height belongs to the style's own centre.
+        altitude: if l.center.is_empty() { style.altitude } else { 0.0 }
+        width, height, scale
+    }.sane()
+}
+
+test "the style decides where nothing is typed" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"center":[10,50],"zoom":7,"pitch":30,"roll":5,"centerAltitude":120,"sources":{},"layers":[]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let none = Look { center: "", zoom: "", bearing: "", pitch: "", roll: "" }
+    let a = none.camera(style, 400, 300, 1.0) catch { _ => fail std.Malformed { at: 1 } }
+    assert a.lng == 10.0 && a.zoom == 7.0 && a.pitch == 30.0 && a.roll == 5.0 && a.altitude == 120.0
+    let b = Look { center: "-5,20", zoom: "3", ..none }.camera(style, 400, 300, 1.0) catch { _ => fail std.Malformed { at: 2 } }
+    assert b.lng == -5.0 && b.zoom == 3.0 && b.altitude == 0.0 && b.pitch == 30.0
+}

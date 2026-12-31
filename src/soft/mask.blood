@@ -1,0 +1,201 @@
+/// Exact-area antialiasing: edges deposit signed coverage, and a running sum along each row
+/// turns the deposits into how much of every pixel is covered.
+namespace bloodmap.soft
+
+/// Coverage for `w` by `h` pixels, plus which cells of every row hold a deposit.
+pub struct Mask {
+    pub w: u64
+    pub h: u64
+    pub acc: Vec<f32>
+    /// One bit per cell of `acc`, `words` to a row, so that painting can jump from edge to edge.
+    pub marks: Vec<u64>
+    pub words: u64
+    pub lo: Vec<u64>
+    pub hi: Vec<u64>
+    pub top: u64
+    pub bottom: u64
+}
+
+pub fn Mask.new(w: u64, h: u64) -> Mask {
+    let words = (w + 2 + 63) / 64
+    Mask {
+        w,
+        h,
+        acc: Vec.filled((w + 2) * h, 0.0),
+        marks: Vec.filled(words * h, 0),
+        words,
+        lo: Vec.filled(h, w + 2),
+        hi: Vec.filled(h, 0),
+        top: h,
+        bottom: 0,
+    }
+}
+
+/// Marks columns `from..to` of row `y` as touched.
+@overflow(wrap)
+priv fn touch(mut m: Mask, y: u64, from: u64, to: u64) {
+    if from < m.lo[y] { m.lo[y] = from }
+    if to > m.hi[y] { m.hi[y] = to }
+    if y < m.top { m.top = y }
+    if y >= m.bottom { m.bottom = y + 1 }
+    let row = y * m.words
+    let x = from
+    while x < to {
+        let word = x / 64
+        let end = std.num.min(to, word * 64 + 64)
+        let n = end - x
+        let bits: u64 = if n >= 64 { 0xffff_ffff_ffff_ffff } else { ((1 << n) - 1) << (x - word * 64) }
+        m.marks[row + word] = m.marks[row + word] | bits
+        x = end
+    }
+}
+
+/// Adds the edge from `(ax, ay)` to `(bx, by)`. Parts beyond the sides still count towards the rows.
+pub fn Mask.edge(mut m: Mask, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let down = ay < by
+    let dir: f32 = if down { 1.0 } else { -1.0 }
+    let x0 = if down { ax } else { bx }
+    let y0 = if down { ay } else { by }
+    let x1 = if down { bx } else { ax }
+    let y1 = if down { by } else { ay }
+    let height = m.h.to_f32()
+    if y1 <= 0.0 || y0 >= height { return }
+    let slope = (x1 - x0) / (y1 - y0)
+    if y0 < 0.0 {
+        x0 -= y0 * slope
+        y0 = 0.0
+    }
+    if y1 > height {
+        x1 = x0 + (height - y0) * slope
+        y1 = height
+    }
+    let width = m.w.to_f32()
+    if x0 >= 0.0 && x0 <= width && x1 >= 0.0 && x1 <= width {
+        span(mut m, x0, y0, x1, y1, slope, dir)
+        return
+    }
+    // Split where the edge crosses the left and right sides.
+    let ys: [f32; 4] = [y0, y0, y1, y1]
+    if slope != 0.0 {
+        let left = y0 - x0 / slope
+        let right = y0 + (width - x0) / slope
+        let first = if left < right { left } else { right }
+        let second = if left < right { right } else { left }
+        ys[1] = std.f32.clamp(first, y0, y1)
+        ys[2] = std.f32.clamp(second, y0, y1)
+    }
+    for i in 0..3 {
+        let from = ys[i]
+        let to = ys[i + 1]
+        if to <= from { continue }
+        let mid = x0 + ((from + to) * 0.5 - y0) * slope
+        if mid <= 0.0 {
+            span(mut m, 0.0, from, 0.0, to, 0.0, dir)
+        } else if mid >= width {
+            // Nothing to the right of it is visible, but rows it bounds must fill to the side.
+            let row = from.to_u64()
+            while row < m.h && row.to_f32() < to {
+                touch(mut m, row, m.w, m.w)
+                row += 1
+            }
+        } else {
+            let xa = std.f32.clamp(x0 + (from - y0) * slope, 0.0, width)
+            let xb = std.f32.clamp(x0 + (to - y0) * slope, 0.0, width)
+            span(mut m, xa, from, xb, to, slope, dir)
+        }
+    }
+}
+
+/// An edge wholly inside the mask, heading down.
+@overflow(wrap)
+priv fn span(mut m: Mask, x0: f32, y0: f32, x1: f32, y1: f32, slope: f32, dir: f32) {
+    let x = x0
+    let y = y0.to_u64()
+    let stride = m.w + 2
+    let width = m.w.to_f32()
+    while y < m.h {
+        let row_top = y.to_f32()
+        if row_top >= y1 { break }
+        let from = if y0 > row_top { y0 } else { row_top }
+        let to = if y1 < row_top + 1.0 { y1 } else { row_top + 1.0 }
+        let dy = to - from
+        let next = if to == y1 { x1 } else { std.f32.clamp(x + slope * dy, 0.0, width) }
+        let d = dy * dir
+        let l = if x < next { x } else { next }
+        let r = if x < next { next } else { x }
+        let li = l.to_u64()
+        let lf = li.to_f32()
+        let ri = std.f32.ceil(r).to_u64()
+        let at = y * stride + li
+        if ri <= li + 1 {
+            let part = d * (0.5 * (l + r) - lf)
+            m.acc[at] += d - part
+            m.acc[at + 1] += part
+            touch(mut m, y, li, li + 2)
+        } else {
+            let s = 1.0 / (r - l)
+            let x0f = l - lf
+            let a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f)
+            let x1f = r - ri.to_f32() + 1.0
+            let am = 0.5 * s * x1f * x1f
+            m.acc[at] += d * a0
+            if ri == li + 2 {
+                m.acc[at + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - x0f)
+                m.acc[at + 1] += d * (a1 - a0)
+                let k: u64 = 2
+                while li + k < ri - 1 {
+                    m.acc[at + k] += d * s
+                    k += 1
+                }
+                let a2 = a1 + (ri - li - 3).to_f32() * s
+                m.acc[at + k] += d * (1.0 - a2 - am)
+            }
+            m.acc[at + (ri - li)] += d * am
+            touch(mut m, y, li, ri + 1)
+        }
+        x = next
+        y += 1
+    }
+}
+
+priv fn cover(sum: f32) -> f32 {
+    let c = std.f32.abs(sum)
+    if c > 1.0 { 1.0 } else { c }
+}
+
+/// Coverage below this paints nothing.
+const FAINT: f32 = 0.002
+
+/// Hands every run of evenly covered pixels to `paint(y, from, to, coverage)` and clears the mask.
+pub fn Mask.drain(mut m: Mask, paint: (u64, u64, u64, f32) -> ()) {
+    let stride = m.w + 2
+    for y in m.top..std.num.max(m.bottom, m.top) {
+        let row = y * stride
+        let sum: f32 = 0.0
+        // Coverage only changes at marked cells, so everything between two of them is one run.
+        let x: u64 = 0
+        for k in m.lo[y] / 64..(m.hi[y] + 63) / 64 {
+            let bits = m.marks[y * m.words + k]
+            m.marks[y * m.words + k] = 0
+            while bits != 0 {
+                let at = k * 64 + bits.trailing_zeros()
+                bits = bits & (bits - 1)
+                let c = cover(sum)
+                if c > FAINT && at > x { paint(y, x, std.num.min(at, m.w), c) }
+                sum += m.acc[row + at]
+                m.acc[row + at] = 0.0
+                x = at
+            }
+        }
+        // A shape that runs off the right side is still open here.
+        let c = cover(sum)
+        if c > FAINT && x < m.w { paint(y, x, m.w, c) }
+        m.lo[y] = stride
+        m.hi[y] = 0
+    }
+    m.top = m.h
+    m.bottom = 0
+}

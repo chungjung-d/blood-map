@@ -1,0 +1,231 @@
+/// The `sources` of a style: where data comes from and what to do with it on arrival.
+namespace bloodmap.style
+
+@derive(Copy, Eq, Show)
+pub enum SourceKind { Vector, Raster, Dem, GeoJson, Image, Video }
+
+/// How the colours of a `raster-dem` tile spell heights: metres are the weighted channels (0 to
+/// 255) less `base`.
+@derive(Copy)
+pub struct Heights { pub red: f64, pub green: f64, pub blue: f64, pub base: f64 }
+
+const MAPBOX: Heights = Heights { red: 6553.6, green: 25.6, blue: 0.1, base: 10000.0 }
+const TERRARIUM: Heights = Heights { red: 256.0, green: 1.0, blue: 0.00390625, base: 32768.0 }
+
+/// One `clusterProperties` entry.
+pub struct ClusterSum {
+    pub key: str
+    /// The value of a single point.
+    pub map: Expr
+    /// How two values become one: a plain operator, or an expression over `accumulated`.
+    pub op: Option<Op>
+    pub reduce: Expr
+}
+
+pub struct Clustering {
+    /// In 512ths of a tile's side.
+    pub radius: f64
+    /// The deepest zoom at which points are grouped.
+    pub max_zoom: u64
+    pub min_points: u64
+    pub sums: Vec<ClusterSum>
+}
+
+/// What the third coordinate of GeoJSON positions means.
+@derive(Copy, Eq, Show)
+pub enum HeightMode { None, Ground, Absolute }
+
+pub struct Source {
+    pub name: str
+    pub kind: SourceKind
+    /// Address of a TileJSON or GeoJSON document, or of a picture.
+    pub url: str
+    pub tiles: Vec<str>
+    pub min_zoom: u64
+    pub max_zoom: u64
+    pub tile_size: f64
+    pub tms: bool
+    pub attribution: str
+    /// West, south, east and north ends of the data, in degrees.
+    pub bounds: Option<(f64, f64, f64, f64)>
+    /// Tiles the server does not have are cut out of coarser ones.
+    pub sparse: bool
+    /// Not to be kept on disk.
+    pub volatile: bool
+    /// Tiles are in MapLibre's own format.
+    pub mlt: bool
+    /// The property that identifies features in every source layer, or empty.
+    pub promote: str
+    /// The same by source layer.
+    pub promotes: Map<str, str>
+    pub heights: Heights
+    /// The four corners of a picture, clockwise from the top left, in degrees.
+    pub corners: Vec<(f64, f64)>
+    /// Inline GeoJSON.
+    pub data: Option<std.json.Value>
+    pub keep: Option<Expr>
+    pub generate_id: bool
+    pub height_mode: HeightMode
+    pub clustering: Option<Clustering>
+    /// Fields the style itself sets, which a TileJSON document does not change.
+    priv own: Vec<str>
+}
+
+/// A source that holds nothing yet.
+pub fn Source.new(name: str, kind: SourceKind) -> Source {
+    Source {
+        name: name.clone(),
+        kind,
+        url: "",
+        tiles: [],
+        min_zoom: 0,
+        max_zoom: 22,
+        tile_size: 512.0,
+        tms: false,
+        attribution: "",
+        bounds: .None,
+        sparse: false,
+        volatile: false,
+        mlt: false,
+        promote: "",
+        promotes: Map.new(),
+        heights: MAPBOX,
+        corners: [],
+        data: .None,
+        keep: .None,
+        generate_id: false,
+        height_mode: .None,
+        clustering: .None,
+        own: [],
+    }
+}
+
+pub fn flag_of(j: std.json.Value, key: str) -> bool {
+    let .Some(v) = j.get_view(key) else { return false }
+    v.as_bool() ?? false
+}
+
+priv fn pair_of(j: std.json.Value) -> Option<(f64, f64)> {
+    let .Some(x) = j.at_view(0) else { return .None }
+    let .Some(y) = j.at_view(1) else { return .None }
+    .Some((x.as_f64() ?? 0.0, y.as_f64() ?? 0.0))
+}
+
+/// Reads the source `name` of a style. `.None` when its type is unknown.
+pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsupported } {
+    let type_name = text_of(j, "type")
+    let kind: SourceKind = match type_name {
+        "vector" => .Vector
+        "raster" => .Raster
+        "raster-dem" => .Dem
+        "geojson" => .GeoJson
+        "image" => .Image
+        "video" => .Video
+        _ => fail Unsupported { what: "source type `$type_name`" }
+    }
+    let s = Source.new(name, kind)
+    s.url = text_of(j, "url")
+    s.read_tilejson(j)
+    if j is .Object { keys, .. } { for i in 0..keys.len() { s.own.push(keys.get(i).clone()) } }
+    s.volatile = flag_of(j, "volatile")
+    s.sparse = flag_of(j, "sparse")
+    if j.get_view("promoteId") is .Some(p) {
+        s.promote = p.as_str() ?? ""
+        if p is .Object { keys, values } { for i in 0..keys.len() { s.promotes.insert(keys.get(i).clone(), values.get(i).as_str() ?? "") } }
+    }
+    if j.get_view("coordinates") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(c) { if pair_of(c) is .Some(p) { s.corners.push(p) } } }
+    }
+    if kind is .GeoJson { s.read_geojson(j)? }
+    s
+}
+
+priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupported } {
+    s.max_zoom = 0
+    s.url = text_of(j, "data")
+    if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = .Some(d.to_owned()) } }
+    s.generate_id = flag_of(j, "generateId")
+    s.height_mode = match text_of(j, "heightMode") {
+        "ground" => .Ground
+        "absolute" => .Absolute
+        _ => .None
+    }
+    if j.get_view("filter") is .Some(f) { s.keep = .Some(filter(f)?) }
+    if !flag_of(j, "cluster") { return }
+    let deepest = number_of(j, "clusterMaxZoom", number_of(j, "maxzoom", 18.0) - 1.0)
+    let sums: Vec<ClusterSum> = []
+    if j.get_view("clusterProperties") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let how = values.get(i)
+            let .Some(first) = how.at_view(0) else { continue }
+            let .Some(map) = how.at_view(1) else { continue }
+            let key = keys.get(i).clone()
+            let op: Option<Op> = if first.as_str() is .Some(name) { operator_named(name) } else { .None }
+            let reduce = if op is .Some(o) { sum_of(o, key) } else { property("", first)? }
+            sums.push(ClusterSum { key, map: property("", map)?, op, reduce })
+        }
+    }
+    s.clustering = .Some(Clustering {
+        radius: number_of(j, "clusterRadius", 50.0),
+        max_zoom: std.f64.clamp(deepest, 0.0, 24.0).to_u64(),
+        min_points: std.f64.max(number_of(j, "clusterMinPoints", 2.0), 2.0).to_u64(),
+        sums,
+    })
+}
+
+/// Takes the fields a source shares with a TileJSON document, except those the style sets itself.
+pub fn Source.read_tilejson(mut s: Source, j: std.json.Value) {
+    if s.takes(j, "tiles") {
+        if j.get_view("tiles") is .Some(list) {
+            s.tiles = []
+            for i in 0..list.len() { if list.at_view(i) is .Some(t) { if t.as_str() is .Some(url) { s.tiles.push(url) } } }
+        }
+    }
+    if s.takes(j, "minzoom") { s.min_zoom = std.f64.max(number_of(j, "minzoom", 0.0), 0.0).to_u64() }
+    if s.takes(j, "maxzoom") { s.max_zoom = std.f64.clamp(number_of(j, "maxzoom", 22.0), 0.0, 30.0).to_u64() }
+    if s.takes(j, "tileSize") { s.tile_size = std.f64.max(number_of(j, "tileSize", 512.0), 1.0) }
+    if s.takes(j, "scheme") { s.tms = text_of(j, "scheme") == "tms" }
+    if s.takes(j, "attribution") { s.attribution = text_of(j, "attribution") }
+    if s.takes(j, "bounds") {
+        if j.get_view("bounds") is .Some(b) {
+            if b.len() == 4 {
+                let v = [if b.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } for i in 0..4u64]
+                s.bounds = .Some((v[0], v[1], v[2], v[3]))
+            }
+        }
+    }
+    if s.takes(j, "encoding") {
+        match text_of(j, "encoding") {
+            "mlt" => { s.mlt = true }
+            "terrarium" => { s.heights = TERRARIUM }
+            "custom" => {
+                s.heights = Heights {
+                    red: number_of(j, "redFactor", 1.0),
+                    green: number_of(j, "greenFactor", 1.0),
+                    blue: number_of(j, "blueFactor", 1.0),
+                    base: number_of(j, "baseShift", 0.0),
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn Source.takes(s: Source, j: std.json.Value, key: str) -> bool { j.get_view(key).is_some() && !s.own.contains(key) }
+
+/// The property that identifies features of source layer `layer`, or empty.
+pub fn Source.promoted(s: Source, layer: str) -> str { s.promotes.get_cloned(layer) ?? s.promote.clone() }
+
+test "what the style says about a source outranks its TileJSON" {
+    let s = Source.from_json("v", std.json.Value.parse(r#"{"type":"vector","url":"u","maxzoom":9,"promoteId":{"roads":"osm"}}"#)?)?
+    s.read_tilejson(std.json.Value.parse(r#"{"tiles":["a/{z}"],"minzoom":2,"maxzoom":14,"bounds":[1,2,3,4],"scheme":"tms"}"#)?)
+    assert s.max_zoom == 9 && s.min_zoom == 2 && s.tiles == ["a/{z}"] && s.tms
+    assert s.bounds is .Some((_, _, _, n)) && n == 4.0
+    assert s.promoted("roads") == "osm" && s.promoted("water") == ""
+}
+
+test "elevation encodings" {
+    let s = Source.from_json("d", std.json.Value.parse(r#"{"type":"raster-dem","encoding":"custom","redFactor":2,"baseShift":5}"#)?)?
+    assert s.heights.red == 2.0 && s.heights.blue == 1.0 && s.heights.base == 5.0
+    assert (try Source.from_json("x", std.json.Value.parse(r#"{"type":"canvas"}"#)?)).is_err()
+}

@@ -1,0 +1,224 @@
+/// Dots and icons by the thousand: what later ones will cover is found out first and skipped.
+namespace bloodmap.soft
+
+/// Side of a veil cell in pixels.
+const CELL: u64 = 4
+
+/// Fewer marks than this are painted without looking for hidden ones.
+const FEW: u64 = 48
+
+/// Which cells of a band are certain to be painted over completely.
+priv struct Veil { words: u64, rows: u64, bits: Vec<u64> }
+
+priv fn Veil.new(w: u64, h: u64) -> Veil {
+    let words = w / CELL / 64 + 1
+    let rows = (h + CELL - 1) / CELL
+    Veil { words, rows, bits: Vec.filled(words * rows, 0) }
+}
+
+/// The bits of word `k` that columns `c0..=c1` take up.
+priv fn bits_of(k: u64, c0: u64, c1: u64) -> u64 {
+    let lo = if c0 > k * 64 { c0 - k * 64 } else { 0 }
+    let hi = if c1 >= k * 64 + 63 { 63 } else { c1 - k * 64 }
+    let head = if hi == 63 { std.u64.MAX } else { (1u64 << (hi + 1)) - 1 }
+    head & ~((1u64 << lo) - 1)
+}
+
+/// Whether every cell that pixels `x0..x1`, `y0..y1` touch is covered.
+priv fn Veil.hides(v: Veil, x0: u64, y0: u64, x1: u64, y1: u64) -> bool {
+    if x1 <= x0 || y1 <= y0 { return true }
+    let c0 = x0 / CELL
+    let c1 = (x1 - 1) / CELL
+    for r in y0 / CELL..(y1 - 1) / CELL + 1 {
+        for k in c0 / 64..c1 / 64 + 1 {
+            let need = bits_of(k, c0, c1)
+            if v.bits[r * v.words + k] & need != need { return false }
+        }
+    }
+    true
+}
+
+/// Covers the cells that lie completely inside pixels `x0..x1`, `y0..y1`. Rows past the band's end count as inside.
+priv fn Veil.cover(mut v: Veil, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let cell = CELL.to_f32()
+    let c0 = std.f32.ceil(std.f32.max(x0, 0.0) / cell).to_u64()
+    let c1 = std.num.min(std.f32.floor(std.f32.max(x1, 0.0) / cell).to_u64(), v.words * 64)
+    let r0 = std.f32.ceil(std.f32.max(y0, 0.0) / cell).to_u64()
+    let r1 = std.num.min(std.f32.floor(std.f32.max(y1, 0.0) / cell).to_u64(), v.rows)
+    if c1 <= c0 { return }
+    for r in r0..std.num.max(r0, r1) {
+        for k in c0 / 64..(c1 - 1) / 64 + 1 {
+            let at = r * v.words + k
+            v.bits[at] = v.bits[at] | bits_of(k, c0, c1 - 1)
+        }
+    }
+}
+
+/// Whole pixels that `x0..x1`, `y0..y1` touch, cut to `w` by `h`.
+priv fn touched(x0: f32, y0: f32, x1: f32, y1: f32, w: u64, h: u64) -> (u64, u64, u64, u64) {
+    let a = std.num.min(std.f32.floor(std.f32.max(x0, 0.0)).to_u64(), w)
+    let b = std.num.min(std.f32.floor(std.f32.max(y0, 0.0)).to_u64(), h)
+    let c = std.num.min(std.f32.ceil(std.f32.max(x1, 0.0)).to_u64(), w)
+    let d = std.num.min(std.f32.ceil(std.f32.max(y1, 0.0)).to_u64(), h)
+    (a, b, std.num.max(a, c), std.num.max(b, d))
+}
+
+/// Pixels a dot reaches out from its middle.
+priv fn reach(d: bloodmap.gfx.Dot) -> f32 { d.r + d.rim + 0.5 }
+
+/// Paints the dots that `runs` names on a band `w` by `h` whose first row is `top`.
+pub fn dots(mut px: [u32], w: u64, h: u64, top: f32, list: bloodmap.gfx.List, runs: [u32]) {
+    let n = runs.len()
+    let shown: Vec<u32> = Vec.with_capacity(n)
+    if n < FEW {
+        for i in runs { shown.push(i) }
+    } else {
+        let veil = Veil.new(w, h)
+        for k in 0..n {
+            let i = runs[n - 1 - k]
+            let d = list.dots[i.to_u64()]
+            let r = reach(d)
+            let y = d.y - top
+            let (x0, y0, x1, y1) = touched(d.x - r, y - r, d.x + r, y + r, w, h)
+            if veil.hides(x0, y0, x1, y1) { continue }
+            shown.push(i)
+            if d.soft > 0.0 || d.ink >> 24 != 255 || (d.rim > 0.0 && d.edge >> 24 != 255) { continue }
+            // The square inside the disc.
+            let q = (d.r + d.rim - 0.5) * 0.7071
+            veil.cover(d.x - q, y - q, d.x + q, y + q)
+        }
+        shown.reverse()
+    }
+    for i in shown { dot(mut px, w, h, top, list.dots[i.to_u64()]) }
+}
+
+priv fn dot(mut px: [u32], w: u64, h: u64, top: f32, d: bloodmap.gfx.Dot) {
+    let out = reach(d)
+    let cy = d.y - top
+    let (_, y0, _, y1) = touched(d.x - out, cy - out, d.x + out, cy + out, w, h)
+    let ink = d.ink | 0xff000000
+    let edge = d.edge | 0xff000000
+    let ink_a = (d.ink >> 24).to_f32() / 255.0
+    let edge_a = if d.rim > 0.0 { (d.edge >> 24).to_f32() / 255.0 } else { ink_a }
+    let fade = 1.0 / (1.0 + d.soft)
+    // Inside this radius a pixel is ink and nothing else.
+    let core = std.f32.max(if d.soft > 0.0 { 0.0 } else { d.r - 0.5 }, 0.0)
+    for y in y0..y1 {
+        let dy = y.to_f32() + 0.5 - cy
+        let left = out * out - dy * dy
+        if left <= 0.0 { continue }
+        let half = std.f32.sqrt(left)
+        let (x0, _, x1, _) = touched(d.x - half, 0.0, d.x + half, 1.0, w, 1)
+        if x1 <= x0 { continue }
+        let row = y * w
+        let inner = core * core - dy * dy
+        let a = x1
+        let b = x1
+        if inner > 0.0 {
+            let s = std.f32.sqrt(inner)
+            a = std.num.clamp(std.f32.ceil(std.f32.max(d.x - s - 0.5, 0.0)).to_u64(), x0, x1)
+            b = std.num.clamp(std.f32.floor(std.f32.max(d.x + s + 0.5, 0.0)).to_u64(), a, x1)
+            blend(mut px[row + a..row + b], ink, weight(ink_a))
+        }
+        for x in x0..x1 {
+            if x >= a && x < b { continue }
+            let dx = x.to_f32() + 0.5 - d.x
+            let r = std.f32.sqrt(dx * dx + dy * dy)
+            let cover = std.f32.clamp((out - r) * fade, 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let mid = if d.rim > 0.0 { std.f32.clamp(d.r + 0.5 - r, 0.0, 1.0) } else { 1.0 }
+            let src = if mid >= 1.0 { ink } else if mid <= 0.0 { edge } else { over(edge, ink, weight(mid)) }
+            px[row + x] = over(px[row + x], src, weight(cover * (edge_a + (ink_a - edge_a) * mid)))
+        }
+    }
+}
+
+/// Texel `(x, y)` of `s`, or clear outside it.
+priv fn texel(t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= s.w.to_i64() || y >= s.h.to_i64() { return 0 }
+    let at = (s.y.to_u64() + y.to_u64()) * t.w + s.x.to_u64() + x.to_u64()
+    if at < t.px.len() { t.px[at] } else { 0 }
+}
+
+/// Bilinear sample at texel position `(u, v)` of `s`, premultiplied. `solid` repeats the border
+/// instead of fading out.
+pub fn sample(t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot, u0: f32, v0: f32, solid: bool) -> u32 {
+    let u = (if solid { std.f32.clamp(u0, 0.5, s.w.to_f32() - 0.5) } else { u0 }) - 0.5
+    let v = (if solid { std.f32.clamp(v0, 0.5, s.h.to_f32() - 0.5) } else { v0 }) - 0.5
+    let x = std.f32.floor(u)
+    let y = std.f32.floor(v)
+    let fx = ((u - x) * 256.0).to_u32()
+    let fy = ((v - y) * 256.0).to_u32()
+    let xi = x.to_i64()
+    let yi = y.to_i64()
+    let above = over(texel(t, s, xi, yi), texel(t, s, xi + 1, yi), fx)
+    if fy == 0 { return above }
+    over(above, over(texel(t, s, xi, yi + 1), texel(t, s, xi + 1, yi + 1), fx), fy)
+}
+
+/// Premultiplied `src` over `dst`, with weight `a` of 256.
+pub fn lay(dst: u32, src: u32, a: u32) -> u32 {
+    if src == 0 || a == 0 { return dst }
+    if a >= 256 && src >> 24 == 255 { src } else { layer(dst, src, a) }
+}
+
+/// Paints the stamps that `runs` names on a band `w` by `h` whose first row is `top`.
+pub fn stamps(mut px: [u32], w: u64, h: u64, top: f32, list: bloodmap.gfx.List, t: bloodmap.gfx.Texture, runs: [u32]) {
+    let n = runs.len()
+    let shown: Vec<u32> = Vec.with_capacity(n)
+    if n < FEW {
+        for i in runs { shown.push(i) }
+    } else {
+        let veil = Veil.new(w, h)
+        for k in 0..n {
+            let i = runs[n - 1 - k]
+            let s = list.stamps[i.to_u64()]
+            let (x0, y0, x1, y1) = touched(s.x0, s.y0 - top, s.x1, s.y1 - top, w, h)
+            if veil.hides(x0, y0, x1, y1) { continue }
+            shown.push(i)
+            let (a, b, c, d, e, f) = s.inv
+            let inset = s.src.inset.to_f32() + 0.5
+            if s.opacity < 1.0 || b != 0.0 || d != 0.0 || a <= 0.0 || e <= 0.0 { continue }
+            veil.cover((inset - c) / a, (inset - f) / e - top, (s.src.w.to_f32() - inset - c) / a, (s.src.h.to_f32() - inset - f) / e - top)
+        }
+        shown.reverse()
+    }
+    for i in shown { stamp_one(mut px, w, h, top, list.stamps[i.to_u64()], t) }
+}
+
+priv fn stamp_one(mut px: [u32], w: u64, h: u64, top: f32, s: bloodmap.gfx.Stamp, t: bloodmap.gfx.Texture) {
+    let (x0, y0, x1, y1) = touched(s.x0, s.y0 - top, s.x1, s.y1 - top, w, h)
+    let k = weight(s.opacity)
+    let (a, b, c, d, e, f) = s.inv
+    // One texel per pixel, exactly on the grid: nothing to blend between texels.
+    let exact = a == 1.0 && e == 1.0 && b == 0.0 && d == 0.0 && std.f32.floor(c) == c && std.f32.floor(f) == f
+    for y in y0..y1 {
+        let row = y * w
+        let fy = y.to_f32() + 0.5 + top
+        if exact {
+            let v = std.f32.floor(fy + f)
+            if v < 0.0 || v >= s.src.h.to_f32() { continue }
+            let line = (s.src.y.to_u64() + v.to_u64()) * t.w + s.src.x.to_u64()
+            let from = std.num.max(x0, std.f32.max(-c, 0.0).to_u64())
+            let to = std.num.min(x1, std.f32.max(s.src.w.to_f32() - c, 0.0).to_u64())
+            if to <= from || line + s.src.w.to_u64() > t.px.len() { continue }
+            let skip = (from.to_f32() + c).to_u64()
+            for x in from..to { px[row + x] = lay(px[row + x], t.px[line + skip + x - from], k) }
+            continue
+        }
+        for x in x0..x1 {
+            let fx = x.to_f32() + 0.5
+            let u = a * fx + b * fy + c
+            let v = d * fx + e * fy + f
+            if u < -0.5 || v < -0.5 || u >= s.src.w.to_f32() + 0.5 || v >= s.src.h.to_f32() + 0.5 { continue }
+            px[row + x] = lay(px[row + x], sample(t, s.src, u, v, false), k)
+        }
+    }
+}
+
+test "a veil hides only what is wholly covered" {
+    let v = Veil.new(400, 32)
+    v.cover(3.0, 0.0, 300.5, 32.0)
+    assert v.hides(8, 0, 300, 32) && v.hides(200, 5, 210, 9)
+    assert !v.hides(2, 0, 10, 8) && !v.hides(290, 0, 304, 4)
+}

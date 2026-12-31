@@ -1,0 +1,57 @@
+/// Rounded corners for polygons.
+namespace bloodmap.scene
+
+/// Tile units per metre in the middle of `b`.
+pub fn Fit.per_metre(fit: Fit, b: bloodmap.tile.Box2) -> f64 {
+    let y = (b.y0 + b.y1) / 2.0 * fit.to_world.e + fit.to_world.f
+    let (_, lat) = bloodmap.tile.unmercator(bloodmap.tile.Pt { x: 0.0, y })
+    1.0 / (40_075_016.7 * std.f64.max(std.f64.cos(lat * std.f64.PI / 180.0), 0.01) * fit.to_world.a)
+}
+
+priv fn mid(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, t: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+/// `ring` with the last `by` units before and after every corner bent into a curve, never more than
+/// half a side. Corners outside a tile of `extent`, where shapes are cut off, stay. `px` is device
+/// pixels per unit.
+pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<bloodmap.tile.Pt> {
+    let n = ring.len()
+    if n > 1 && ring[0].x == ring[n - 1].x && ring[0].y == ring[n - 1].y { n -= 1 }
+    if n < 3 || by * px < 0.5 { return ring.to_vec() }
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 0..n {
+        let a = ring[if i > 0 { i - 1 } else { n - 1 }]
+        let b = ring[i]
+        let c = ring[if i + 1 < n { i + 1 } else { 0 }]
+        let before = std.f64.hypot(b.x - a.x, b.y - a.y)
+        let after = std.f64.hypot(c.x - b.x, c.y - b.y)
+        let r = std.f64.min(by, std.f64.min(before, after) / 2.0)
+        let turn = if before > 0.0 && after > 0.0 { std.f64.abs((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)) / before / after } else { 0.0 }
+        if turn < 0.05 || b.x <= 0.0 || b.y <= 0.0 || b.x >= extent || b.y >= extent {
+            out.push(b)
+            continue
+        }
+        let from = mid(b, a, r / before)
+        let to = mid(b, c, r / after)
+        let steps = std.f64.clamp(std.f64.ceil(std.f64.sqrt(r * px * turn)), 2.0, 12.0).to_u64()
+        for k in 0..steps + 1 {
+            let t = k.to_f64() / steps.to_f64()
+            out.push(mid(mid(from, b, t), mid(b, to, t), t))
+        }
+    }
+    out.push(out[0])
+    out
+}
+
+test "corners are cut back and stay inside" {
+    let square: [bloodmap.tile.Pt; 5] = [
+        bloodmap.tile.Pt { x: 10.0, y: 10.0 }, bloodmap.tile.Pt { x: 50.0, y: 10.0 }, bloodmap.tile.Pt { x: 50.0, y: 50.0 }
+        bloodmap.tile.Pt { x: 10.0, y: 50.0 }, bloodmap.tile.Pt { x: 10.0, y: 10.0 }
+    ]
+    let soft = rounded(square, 10.0, 100.0, 4.0)
+    assert soft.len() > 12 && soft[0].x == 10.0 && soft[0].y == 20.0
+    let area = std.f64.abs(bloodmap.tile.signed_area(soft.view_of()))
+    let whole = std.f64.abs(bloodmap.tile.signed_area(square))
+    assert area < whole && area > whole * 0.9
+    // Outside the tile nothing changes.
+    assert rounded(square, 10.0, 10.0, 4.0).len() == 5
+}

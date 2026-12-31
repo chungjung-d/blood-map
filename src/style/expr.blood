@@ -1,0 +1,735 @@
+/// The MapLibre expression language: a compiled tree, partial evaluation and evaluation.
+namespace bloodmap.style
+
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Eq, Ne, Lt, Le, Gt, Ge, Not, All, Any, None, Case, Coalesce
+    Concat, ToString, ToNumber, ToBoolean, ToColor, TypeOf
+    AsString, AsNumber, AsBoolean, AsArray
+    In, IndexOf, Slice, Length, At
+    Add, Sub, Mul, Div, Mod, Pow, Min, Max, Abs, Ceil, Floor, Round, Sqrt
+    Ln, Log10, Log2, Sin, Cos, Tan, Asin, Acos, Atan
+    Upcase, Downcase, Rgb, Rgba, NumberFormat, List, First
+    AsObject, Split, Join, ToRgba, GetIn, HasIn, Image, Format, IsSupported, Locale, Collator
+}
+
+@derive(Copy)
+pub enum Curve { Step, Exponential { base: f64 }, Bezier { x1: f64, y1: f64, x2: f64, y2: f64 } }
+
+pub enum Expr {
+    Lit(bloodmap.Value)
+    Zoom
+    Pitch
+    Bearing
+    /// `distance-from-camera`: 1 at the centre of the map.
+    Camera
+    /// What a ramp along something else is read at: `heatmap-density`, `line-progress`, `elevation`.
+    Input
+    /// What a cluster property has come to so far.
+    Accumulated
+    Id
+    GeometryType
+    /// All properties of the feature.
+    Properties
+    Get(str)
+    Has(str)
+    /// `feature-state`
+    State(str)
+    /// `global-state`
+    Global(str)
+    Within(Zone)
+    /// Metres to a shape.
+    Distance(Zone)
+    Call { op: Op, args: Vec<Expr> }
+    /// `args` is the input, one output per label set, then the fallback.
+    Match { labels: Vec<Vec<bloodmap.Value>>, args: Vec<Expr> }
+    /// `args` is the input followed by one output per stop.
+    Ramp { curve: Curve, space: bloodmap.color.Space, stops: Vec<f64>, args: Vec<Expr> }
+    /// Always fails, so the property falls back to its default.
+    Invalid
+}
+
+/// A value had the wrong type. The spec then uses the property default, or drops the feature.
+@derive(Copy)
+pub struct TypeError { pub op: u8 = 0 }
+
+/// Where an expression is evaluated: one feature of one source layer.
+@derive(Copy)
+pub struct At {
+    pub zoom: f64
+    pub feature: u64
+    /// What `Expr.Input` reads.
+    pub input: f64 = 0.0
+    /// How far the feature is from the camera, 1 being the centre of the map.
+    pub distance: f64 = 1.0
+}
+
+/// What is the same for every feature of a frame.
+pub struct Moment {
+    pub zoom: f64
+    pub pitch: f64
+    pub bearing: f64
+    /// The global state: the style's defaults and what the application set.
+    pub state: Map<str, bloodmap.Value>
+    /// Milliseconds on a clock that only counts up.
+    pub now: f64
+}
+
+pub fn Moment.at(zoom: f64) -> Moment { Moment { zoom, pitch: 0.0, bearing: 0.0, state: Map.new(), now: 0.0 } }
+
+priv fn num(v: bloodmap.Value) -> f64 fails { TypeError } {
+    if v is .Num(n) { n } else { fail TypeError {} }
+}
+
+priv fn as_text(v: bloodmap.Value) -> str fails { TypeError } {
+    if v is .Str(s) { s.clone() } else { fail TypeError {} }
+}
+
+priv fn bool_of(v: bloodmap.Value) -> bool fails { TypeError } {
+    if v is .Bool(b) { b } else { fail TypeError {} }
+}
+
+/// A colour, or a string that spells one.
+pub fn color_of(v: bloodmap.Value) -> Option<bloodmap.color.Rgba> {
+    match v {
+        .Color(c) => .Some(c)
+        .Str(s) => bloodmap.color.parse(s)
+        _ => .None
+    }
+}
+
+/// Interpolates numbers, colours and equal-length lists of them. Two different names become the
+/// list `[from, to, t]`, which is how a map moves between projections.
+priv fn blend(a: bloodmap.Value, b: bloodmap.Value, t: f64, space: bloodmap.color.Space) -> bloodmap.Value fails { TypeError } {
+    if a is .Str(x) && b is .Str(y) && x == y { return a.clone() }
+    if a is .Num(x) {
+        let y = num(b)?
+        return .Num(x + (y - x) * t)
+    }
+    if a is .List(xs) {
+        let .List(ys) = b else { fail TypeError {} }
+        if xs.len() != ys.len() { fail TypeError {} }
+        let out: Vec<bloodmap.Value> = []
+        for i in 0..xs.len() { out.push(blend(xs[i], ys[i], t, space)?) }
+        return .List(move out)
+    }
+    if color_of(a) is .Some(x) && color_of(b) is .Some(y) { return .Color(x.blend(y, t, space)) }
+    if a is .Str(_) && b is .Str(_) { return .List([a.clone(), b.clone(), .Num(t)]) }
+    fail TypeError {}
+}
+
+/// Solves a unit cubic bezier (the CSS timing function) for `x`.
+priv fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let lo = 0.0
+    let hi = 1.0
+    for _ in 0..40 {
+        let t = (lo + hi) / 2.0
+        let u = 1.0 - t
+        let at = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t
+        if at < x { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) / 2.0
+    let u = 1.0 - t
+    3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t
+}
+
+/// How far `x` sits between stops `a` and `b`, shaped by the curve.
+priv fn progress(curve: Curve, x: f64, a: f64, b: f64) -> f64 {
+    let span = b - a
+    if span <= 0.0 { return 0.0 }
+    let d = x - a
+    match curve {
+        .Step => 0.0
+        .Exponential(base) => {
+            if base == 1.0 { d / span } else { (std.f64.pow(base, d) - 1.0) / (std.f64.pow(base, span) - 1.0) }
+        }
+        .Bezier { x1, y1, x2, y2 } => bezier(x1, y1, x2, y2, d / span)
+    }
+}
+
+/// The last stop at or below `x`, or 0.
+priv fn stop_index(stops: Vec<f64>, x: f64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < stops.len() && stops[i + 1] <= x { i += 1 }
+    i
+}
+
+/// Evaluates `e` for one feature.
+pub fn Expr.eval(e: Expr, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fails { TypeError } {
+    match e {
+        .Lit(v) => v.clone()
+        .Zoom => .Num(at.zoom)
+        .Pitch | .Bearing => .Num(0.0)
+        .Camera => .Num(at.distance)
+        .Input => .Num(at.input)
+        .Accumulated => .Null
+        .Properties => all_of(at.feature, src)
+        .State(key) => src.state(at.feature, key)
+        .Global(_) => .Null
+        .Within(zone) => .Bool(zone.holds(src, at.feature))
+        .Distance(zone) => {
+            let .Some(d) = zone.distance(src, at.feature) else { fail TypeError {} }
+            .Num(d)
+        }
+        .Id => {
+            if at.feature >= src.features.len() { return .Null }
+            let f = src.features[at.feature]
+            if f.has_id { .Num(f.id) } else { .Null }
+        }
+        .GeometryType => {
+            if at.feature >= src.features.len() { return .Null }
+            match src.features[at.feature].kind {
+                .Point => .Str("Point")
+                .Line => .Str("LineString")
+                .Polygon => .Str("Polygon")
+            }
+        }
+        .Get(key) => src.prop(at.feature, key)
+        .Has(key) => .Bool(src.find(at.feature, key).is_some())
+        .Call { op, args } => call(op, args, at, src)?
+        .Match { labels, args } => {
+            let input = args[0].eval(at, src)?
+            for i in 0..labels.len() {
+                if labels[i].any({ l => l.same(input) }) { return args[i + 1].eval(at, src)? }
+            }
+            args[args.len() - 1].eval(at, src)?
+        }
+        .Ramp { curve, space, stops, args } => {
+            let x = num(args[0].eval(at, src)?)?
+            let i = stop_index(stops, x)
+            let last = i + 1 >= stops.len()
+            if curve is .Step || last || x <= stops[i] { return args[i + 1].eval(at, src)? }
+            let t = progress(curve, x, stops[i], stops[i + 1])
+            let a = args[i + 1].eval(at, src)?
+            let b = args[i + 2].eval(at, src)?
+            blend(a, b, t, space)?
+        }
+        .Invalid => fail TypeError {}
+    }
+}
+
+/// Every property of a feature as one object.
+priv fn all_of(f: u64, src: bloodmap.tile.Layer) -> bloodmap.Value {
+    let keys: Vec<str> = []
+    let values: Vec<bloodmap.Value> = []
+    if f < src.features.len() {
+        let (from, to) = src.features[f].tags
+        let i = from
+        while i + 1 < to {
+            let k = src.tags[i].to_u64()
+            let v = src.tags[i + 1].to_u64()
+            if k < src.keys.len() && v < src.values.len() {
+                keys.push(src.keys[k].clone())
+                values.push(src.values[v].clone())
+            }
+            i += 2
+        }
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+/// `s` as collator `by` sees it: without what it does not tell apart.
+priv fn folded(s: str, by: bloodmap.Value) -> str {
+    let out = if by.field("case-sensitive") is .Bool(true) { s.clone() } else { std.text.lower(s) }
+    if by.field("diacritic-sensitive") is .Bool(true) { return out }
+    let bare = ""
+    for c in out.chars() { push_bare(mut bare, c) }
+    bare
+}
+
+/// Adds the base letter of `c`, leaving out marks written over or under letters.
+priv fn push_bare(mut out: str, c: std.text.Char) {
+    let cp: u32 = c
+    // Hangul syllables and kana with voicing marks are letters of their own.
+    if cp < 0xc0 || cp >= 0x3040 && cp < 0xe000 {
+        std.text.push_scalar(mut out, cp)
+        return
+    }
+    if std.text.mark_kind(c).is_some() { return }
+    match std.text.decompose(c) {
+        .Some(.Single(a)) => push_bare(mut out, a)
+        .Some(.Pair(a, _)) => push_bare(mut out, a)
+        .None => std.text.push_scalar(mut out, cp)
+    }
+}
+
+/// A comparison that ignores what the collator `by` ignores.
+priv fn collated(op: Op, a: bloodmap.Value, b: bloodmap.Value, by: bloodmap.Value) -> bool fails { TypeError } {
+    if !(a is .Str(_)) || !(b is .Str(_)) {
+        return match op {
+            .Eq => a.same(b)
+            .Ne => !a.same(b)
+            _ => compare(op, a, b)?
+        }
+    }
+    let x: bloodmap.Value = .Str(folded(a.text(), by))
+    let y: bloodmap.Value = .Str(folded(b.text(), by))
+    match op {
+        .Eq => x.same(y)
+        .Ne => !x.same(y)
+        _ => compare(op, x, y)?
+    }
+}
+
+/// Whether every character of `s` can be drawn as it stands: scripts that join or reorder their
+/// letters cannot.
+priv fn is_drawable(s: str) -> bool {
+    for c in s.chars() {
+        let cp: u32 = c
+        if cp >= 0x590 && cp < 0xe00 || cp >= 0xf00 && cp < 0x10a0 || cp >= 0x1780 && cp < 0x1800 { return false }
+        if cp >= 0xfb1d && cp < 0xfe00 || cp >= 0xfe70 && cp < 0xff00 { return false }
+    }
+    true
+}
+
+/// The icon names in `v`, best first.
+priv fn names_in(v: bloodmap.Value) -> Vec<str> {
+    if v is .Image(names) { return names.clone() }
+    [v.text()]
+}
+
+priv fn number_or(v: bloodmap.Value) -> Option<f64> { if v is .Num(n) { .Some(n) } else { .None } }
+
+/// `format`: five arguments a part, namely what it says, its scale, fonts, colour and alignment.
+priv fn formatted(args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fails { TypeError } {
+    let parts: Vec<bloodmap.Section> = []
+    let is_plain = true
+    let i: u64 = 0
+    while i + 5 <= args.len() {
+        let what = args[i].eval(at, src)?
+        let scale = args[i + 1].eval(at, src)?
+        let fonts = args[i + 2].eval(at, src)?
+        let color = args[i + 3].eval(at, src)?
+        let align = args[i + 4].eval(at, src)?
+        i += 5
+        let part = bloodmap.Section { text: "", image: [], scale: 1.0, stack: "", color: color_of(color), align: 1.0 }
+        if what is .Image(names) { part.image = names.clone() } else { part.text = what.text() }
+        if scale is .Num(n) { part.scale = n }
+        if fonts is .List(xs) { part.stack = std.text.join([x.text() for x in xs], ",") }
+        if align is .Str(s) { part.align = if s == "top" { 0.0 } else if s == "center" { 0.5 } else { 1.0 } }
+        is_plain = is_plain && part.image.is_empty() && scale is .Null && fonts is .Null && color is .Null && align is .Null
+        parts.push(move part)
+    }
+    if is_plain { .Str(std.text.join([p.text.clone() for p in parts], "")) } else { .Rich(move parts) }
+}
+
+priv fn compare(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> bool fails { TypeError } {
+    let order = if a is .Num(x) {
+        let y = num(b)?
+        if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal }
+    } else {
+        let x = as_text(a)?
+        let y = as_text(b)?
+        x.cmp(y)
+    }
+    match op {
+        .Lt => order is .Less
+        .Le => !(order is .Greater)
+        .Gt => order is .Greater
+        _ => !(order is .Less)
+    }
+}
+
+priv fn to_number(v: bloodmap.Value) -> Option<f64> {
+    match v {
+        .Null => .Some(0.0)
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 })
+        .Num(n) => .Some(n)
+        .Str(s) => {
+            let t = s.trim()
+            if t.is_empty() { .Some(0.0) } else { try std.num.parse_f64(t) }
+        }
+        _ => .None
+    }
+}
+
+/// Tries each argument in turn, the shape `to-number` and the type assertions share.
+priv fn first_of(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fails { TypeError } {
+    for a in args {
+        let v = a.eval(at, src)?
+        match op {
+            .ToNumber => { if to_number(v) is .Some(n) { return .Num(n) } }
+            .ToColor => { if color_of(v) is .Some(c) { return .Color(c) } }
+            .AsString => { if v is .Str(_) { return v } }
+            .AsNumber => { if v is .Num(_) { return v } }
+            .AsBoolean => { if v is .Bool(_) { return v } }
+            .AsObject => { if v is .Object { .. } { return v } }
+            _ => { if v is .List(_) { return v } }
+        }
+    }
+    fail TypeError {}
+}
+
+priv fn math1(op: Op, x: f64) -> f64 {
+    match op {
+        .Abs => std.f64.abs(x)
+        .Ceil => std.f64.ceil(x)
+        .Floor => std.f64.floor(x)
+        .Round => std.f64.round(x)
+        .Sqrt => std.f64.sqrt(x)
+        .Ln => std.f64.ln(x)
+        .Log10 => std.f64.log10(x)
+        .Log2 => std.f64.log2(x)
+        .Sin => std.f64.sin(x)
+        .Cos => std.f64.cos(x)
+        .Tan => std.f64.tan(x)
+        .Asin => std.f64.asin(x)
+        .Acos => std.f64.acos(x)
+        _ => std.f64.atan(x)
+    }
+}
+
+/// `slice` and `index-of` count characters, not bytes.
+priv fn scalars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        out.push(cp)
+    }
+    out
+}
+
+/// The range `slice` means in something of `len`: negative numbers count from the end.
+priv fn bounds_of(from: f64, to: Option<f64>, len: u64) -> (u64, u64) {
+    let n = len.to_f64()
+    let a = if from < 0.0 { std.f64.max(n + from, 0.0) } else { std.f64.min(from, n) }
+    let end = to ?? n
+    let b = if end < 0.0 { std.f64.max(n + end, 0.0) } else { std.f64.min(end, n) }
+    (a.to_u64(), std.f64.max(a, b).to_u64())
+}
+
+priv fn slice_text(s: str, from: f64, to: Option<f64>) -> str {
+    let cs = scalars(s)
+    let (a, b) = bounds_of(from, to, cs.len())
+    let out = ""
+    for i in a..b { std.text.push_scalar(mut out, cs[i]) }
+    out
+}
+
+/// Where `what` is in `all`, looking from item `from` on; -1 when it is not.
+priv fn index_of(what: bloodmap.Value, all: bloodmap.Value, from: f64) -> bloodmap.Value fails { TypeError } {
+    if all is .List(xs) {
+        let (a, b) = bounds_of(from, .None, xs.len())
+        for i in a..b { if xs[i].same(what) { return .Num(i.to_f64()) } }
+        return .Num(-1.0)
+    }
+    let hay = scalars(as_text(all)?)
+    let needle = scalars(what.text())
+    let (a, b) = bounds_of(from, .None, hay.len())
+    for i in a..b + 1 {
+        if i + needle.len() > hay.len() { break }
+        let hit = true
+        for k in 0..needle.len() {
+            if hay[i + k] != needle[k] {
+                hit = false
+                break
+            }
+        }
+        if hit { return .Num(i.to_f64()) }
+    }
+    .Num(-1.0)
+}
+
+priv fn call(op: Op, args: Vec<Expr>, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fails { TypeError } {
+    match op {
+        .All => {
+            for a in args { if !bool_of(a.eval(at, src)?)? { return .Bool(false) } }
+            .Bool(true)
+        }
+        .Any => {
+            for a in args { if bool_of(a.eval(at, src)?)? { return .Bool(true) } }
+            .Bool(false)
+        }
+        .None => {
+            for a in args { if bool_of(a.eval(at, src)?)? { return .Bool(false) } }
+            .Bool(true)
+        }
+        .Case => {
+            let i: u64 = 0
+            while i + 1 < args.len() {
+                if bool_of(args[i].eval(at, src)?)? { return args[i + 1].eval(at, src)? }
+                i += 2
+            }
+            args[args.len() - 1].eval(at, src)?
+        }
+        .Coalesce => {
+            // Which icons the map has is known only when it draws, so all candidates go along.
+            let icons: Vec<str> = []
+            for a in args {
+                let v = a.eval(at, src)?
+                if v is .Null { continue }
+                if v is .Image(names) {
+                    icons.append_cloned(names)
+                    continue
+                }
+                if icons.is_empty() { return v }
+                icons.push(v.text())
+                break
+            }
+            if icons.is_empty() { .Null } else { .Image(move icons) }
+        }
+        .First => args[0].eval(at, src)?
+        .Concat => {
+            let out = ""
+            for a in args { out.push(a.eval(at, src)?.text()) }
+            .Str(out)
+        }
+        .List => {
+            let out: Vec<bloodmap.Value> = []
+            for a in args { out.push(a.eval(at, src)?) }
+            .List(move out)
+        }
+        .ToNumber | .ToColor | .AsString | .AsNumber | .AsBoolean | .AsObject => first_of(op, args, at, src)?
+        .AsArray => {
+            let kind = args[0].eval(at, src)?.text()
+            let size = number_or(args[1].eval(at, src)?)
+            for i in 2..args.len() {
+                let v = args[i].eval(at, src)?
+                let .List(xs) = v else { continue }
+                if size is .Some(n) { if n != xs.len().to_f64() { continue } }
+                if kind.is_empty() || kind == "value" || xs.all({ x => x.type_name() == kind }) { return v }
+            }
+            fail TypeError {}
+        }
+        .Format => formatted(args, at, src)?
+        .NumberFormat => {
+            let x = num(args[0].eval(at, src)?)?
+            .Str(write_number(x, NumberStyle {
+                locale: args[1].eval(at, src)?.text(),
+                currency: args[2].eval(at, src)?.text(),
+                unit: args[3].eval(at, src)?.text(),
+                least: number_or(args[4].eval(at, src)?),
+                most: number_or(args[5].eval(at, src)?),
+            }))
+        }
+        .Collator => .Object {
+            keys: ["case-sensitive", "diacritic-sensitive", "locale"],
+            values: [args[0].eval(at, src)?, args[1].eval(at, src)?, args[2].eval(at, src)?],
+        }
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge if args.len() > 2 => {
+            .Bool(collated(op, args[0].eval(at, src)?, args[1].eval(at, src)?, args[2].eval(at, src)?)?)
+        }
+        .IndexOf if args.len() > 2 => index_of(args[0].eval(at, src)?, args[1].eval(at, src)?, num(args[2].eval(at, src)?)?)?
+        .Min | .Max | .Add | .Mul => {
+            let acc = num(args[0].eval(at, src)?)?
+            for i in 1..args.len() {
+                let x = num(args[i].eval(at, src)?)?
+                acc = match op {
+                    .Min => std.f64.min(acc, x)
+                    .Max => std.f64.max(acc, x)
+                    .Add => acc + x
+                    _ => acc * x
+                }
+            }
+            .Num(acc)
+        }
+        .Sub if args.len() == 1 => .Num(-num(args[0].eval(at, src)?)?)
+        .Rgb | .Rgba => {
+            let r = num(args[0].eval(at, src)?)? / 255.0
+            let g = num(args[1].eval(at, src)?)? / 255.0
+            let b = num(args[2].eval(at, src)?)? / 255.0
+            let a = if args.len() > 3 { num(args[3].eval(at, src)?)? } else { 1.0 }
+            for c in [r, g, b, a] { if !(c >= 0.0 && c <= 1.0) { fail TypeError {} } }
+            .Color(bloodmap.color.Rgba { r, g, b, a })
+        }
+        .Slice => {
+            let v = args[0].eval(at, src)?
+            let from = num(args[1].eval(at, src)?)?
+            let to: Option<f64> = if args.len() > 2 { .Some(num(args[2].eval(at, src)?)?) } else { .None }
+            if v is .List(xs) {
+                let (a, b) = bounds_of(from, to, xs.len())
+                return .List([xs[i].clone() for i in a..b])
+            }
+            .Str(slice_text(as_text(v)?, from, to))
+        }
+        _ => {
+            let a = args[0].eval(at, src)?
+            if args.len() == 1 { return unary(op, a)? }
+            binary(op, a, args[1].eval(at, src)?)?
+        }
+    }
+}
+
+priv fn unary(op: Op, a: bloodmap.Value) -> bloodmap.Value fails { TypeError } {
+    match op {
+        .Not => .Bool(!bool_of(a)?)
+        .ToString => .Str(a.text())
+        .ToBoolean => .Bool(a.truthy())
+        .TypeOf => .Str(a.type_name())
+        .Image => .Image(names_in(a))
+        .IsSupported => .Bool(is_drawable(a.text()))
+        .Locale => .Str(a.field("locale").text())
+        .ToRgba => {
+            let .Some(c) = color_of(a) else { fail TypeError {} }
+            .List([.Num(c.r * 255.0), .Num(c.g * 255.0), .Num(c.b * 255.0), .Num(c.a)])
+        }
+        .Upcase => .Str(std.text.upper(as_text(a)?))
+        .Downcase => .Str(std.text.lower(as_text(a)?))
+        .Length => match a {
+            .Str(s) => .Num(scalars(s).len().to_f64())
+            .List(xs) => .Num(xs.len().to_f64())
+            _ => fail TypeError {}
+        }
+        _ => .Num(math1(op, num(a)?))
+    }
+}
+
+priv fn binary(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> bloodmap.Value fails { TypeError } {
+    match op {
+        .Eq => .Bool(a.same(b))
+        .Ne => .Bool(!a.same(b))
+        .Lt | .Le | .Gt | .Ge => .Bool(compare(op, a, b)?)
+        .In => match b {
+            .Str(hay) => .Bool(hay.contains(a.text()))
+            .List(xs) => .Bool(xs.any { x => x.same(a) })
+            .Null => .Bool(false)
+            _ => fail TypeError {}
+        }
+        .IndexOf => index_of(a, b, 0.0)?
+        .Split => .List([.Str(p.clone()) for p in std.text.split(as_text(a)?, as_text(b)?)])
+        .Join => {
+            let .List(xs) = a else { fail TypeError {} }
+            .Str(std.text.join([x.text() for x in xs], as_text(b)?))
+        }
+        .GetIn => match b {
+            .Object { .. } => b.field(as_text(a)?)
+            _ => fail TypeError {}
+        }
+        .HasIn => match b {
+            .Object { keys, .. } => {
+                let key = as_text(a)?
+                .Bool(keys.any({ k => k == key }))
+            }
+            _ => fail TypeError {}
+        }
+        .At => {
+            let i = num(a)?
+            let .List(xs) = b else { fail TypeError {} }
+            if i < 0.0 || i >= xs.len().to_f64() || i != std.f64.trunc(i) { fail TypeError {} }
+            xs[i.to_u64()].clone()
+        }
+        .Sub => .Num(num(a)? - num(b)?)
+        .Div => .Num(num(a)? / num(b)?)
+        .Mod => {
+            let x = num(a)?
+            let y = num(b)?
+            .Num(x - y * std.f64.trunc(x / y))
+        }
+        .Pow => .Num(std.f64.pow(num(a)?, num(b)?))
+        _ => fail TypeError {}
+    }
+}
+
+/// Whether the value is the same for a feature whatever the frame.
+pub fn Expr.is_settled(e: Expr) -> bool {
+    match e {
+        .Zoom | .Pitch | .Bearing | .Camera | .Input | .State(_) | .Global(_) => false
+        .Call { args, .. } | .Match { args, .. } | .Ramp { args, .. } => args.all { a => a.is_settled() }
+        _ => true
+    }
+}
+
+/// Whether the value depends on what `Expr.Input` or `Expr.Camera` reads.
+pub fn Expr.reads_input(e: Expr) -> bool {
+    match e {
+        .Camera | .Input => true
+        .Call { args, .. } | .Match { args, .. } | .Ramp { args, .. } => args.any { a => a.reads_input() }
+        _ => false
+    }
+}
+
+/// The expression with what has been accumulated so far filled in.
+pub fn Expr.after(e: Expr, sum: bloodmap.Value) -> Expr {
+    match e {
+        .Accumulated => .Lit(sum.clone())
+        .Call { op, args } => .Call { op, args: [a.after(sum) for a in args] }
+        .Match { labels, args } => .Match { labels: labels.clone(), args: [a.after(sum) for a in args] }
+        .Ramp { curve, space, stops, args } => .Ramp { curve, space, stops: stops.clone(), args: [a.after(sum) for a in args] }
+        _ => e.clone()
+    }
+}
+
+/// `op` over two values, as in a sum built up one item at a time.
+pub fn combine(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> Option<bloodmap.Value> {
+    if a is .Num(x) && b is .Num(y) {
+        match op {
+            .Add => return .Some(.Num(x + y))
+            .Mul => return .Some(.Num(x * y))
+            .Min => return .Some(.Num(std.f64.min(x, y)))
+            .Max => return .Some(.Num(std.f64.max(x, y)))
+            _ => ()
+        }
+    }
+    let e: Expr = .Call { op, args: [.Lit(a.clone()), .Lit(b.clone())] }
+    try e.eval(At { zoom: 0.0, feature: std.u64.MAX }, bloodmap.tile.Layer.new("", 1.0))
+}
+
+/// Resolves everything that does not depend on the feature, so per-feature work stays small.
+pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
+    match e {
+        .Zoom => .Lit(.Num(m.zoom))
+        .Pitch => .Lit(.Num(m.pitch))
+        .Bearing => .Lit(.Num(m.bearing))
+        .Global(key) => .Lit(m.state.get_cloned(key) ?? .Null)
+        .Call { op, args } => {
+            let next = [a.during(m, nowhere) for a in args]
+            if op is .Case { return trimmed(move next) }
+            let fixed = next.all { a => a is .Lit(_) }
+            settle(.Call { op, args: move next }, fixed, m.zoom, nowhere)
+        }
+        .Match { labels, args } => {
+            let next = [a.during(m, nowhere) for a in args]
+            if next[0] is .Lit(v) {
+                for i in 0..labels.len() {
+                    if labels[i].any({ l => l.same(v) }) { return next[i + 1].clone() }
+                }
+                return next[next.len() - 1].clone()
+            }
+            .Match { labels: labels.clone(), args: move next }
+        }
+        .Ramp { curve, space, stops, args } => {
+            let next = [a.during(m, nowhere) for a in args]
+            if next[0] is .Lit(.Num(x)) {
+                let i = stop_index(stops, x)
+                if curve is .Step || i + 1 >= stops.len() || x <= stops[i] { return next[i + 1].clone() }
+                let fixed = next[i + 1] is .Lit(_) && next[i + 2] is .Lit(_)
+                let two: Vec<Expr> = [next[0].clone(), next[i + 1].clone(), next[i + 2].clone()]
+                return settle(.Ramp { curve, space, stops: [stops[i], stops[i + 1]], args: move two }, fixed, m.zoom, nowhere)
+            }
+            .Ramp { curve, space, stops: stops.clone(), args: move next }
+        }
+        _ => e.clone()
+    }
+}
+
+/// `case` without the branches already known not to be taken.
+priv fn trimmed(move args: Vec<Expr>) -> Expr {
+    let out: Vec<Expr> = []
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        match args[i] {
+            .Lit(.Bool(false)) => ()
+            .Lit(.Bool(true)) => {
+                if out.is_empty() { return args[i + 1].clone() }
+                out.push(args[i + 1].clone())
+                return .Call { op: .Case, args: move out }
+            }
+            _ => {
+                out.push(args[i].clone())
+                out.push(args[i + 1].clone())
+            }
+        }
+        i += 2
+    }
+    if out.is_empty() { return args[args.len() - 1].clone() }
+    out.push(args[args.len() - 1].clone())
+    .Call { op: .Case, args: move out }
+}
+
+/// Collapses a feature-independent expression to its value.
+priv fn settle(move e: Expr, fixed: bool, zoom: f64, nowhere: bloodmap.tile.Layer) -> Expr {
+    if !fixed { return e }
+    let v: Option<bloodmap.Value> = try e.eval(At { zoom, feature: std.u64.MAX }, nowhere)
+    let .Some(out) = v else { return .Invalid }
+    .Lit(out)
+}

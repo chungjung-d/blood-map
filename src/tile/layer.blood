@@ -1,0 +1,137 @@
+/// Decoded map data. Every source format (MVT, GeoJSON) becomes this one shape.
+namespace bloodmap.tile
+
+@derive(Copy)
+pub struct Pt { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Point, Line, Polygon }
+
+/// Tile-unit bounding box.
+@derive(Copy)
+pub struct Box2 { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+pub fn Box2.empty() -> Box2 { Box2 { x0: 1.0e300, y0: 1.0e300, x1: -1.0e300, y1: -1.0e300 } }
+
+pub fn Box2.with(b: Box2, p: Pt) -> Box2 {
+    Box2 {
+        x0: std.f64.min(b.x0, p.x),
+        y0: std.f64.min(b.y0, p.y),
+        x1: std.f64.max(b.x1, p.x),
+        y1: std.f64.max(b.y1, p.y),
+    }
+}
+
+pub fn Box2.grow(b: Box2, by: f64) -> Box2 {
+    Box2 { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by }
+}
+
+/// The overlap of two boxes, inside out when there is none.
+pub fn Box2.within(a: Box2, b: Box2) -> Box2 {
+    Box2 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
+}
+
+pub fn Box2.meets(a: Box2, b: Box2) -> bool {
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+}
+
+/// A feature's ranges into its layer's shared arrays.
+@derive(Copy)
+pub struct Feature {
+    pub id: f64
+    pub has_id: bool
+    pub kind: Kind
+    pub tags: (u64, u64)
+    pub parts: (u64, u64)
+    pub bounds: Box2
+}
+
+/// One source layer. `parts[i]..parts[i + 1]` is one ring, line or point run in `pts`.
+pub struct Layer {
+    pub name: str
+    pub extent: f64
+    pub keys: Vec<str>
+    pub values: Vec<bloodmap.Value>
+    pub tags: Vec<u32>
+    pub features: Vec<Feature>
+    pub parts: Vec<u64>
+    pub pts: Vec<Pt>
+    /// Which features to draw, by zoom level; the last one serves all deeper zooms. Empty when
+    /// every feature is drawn at every zoom and there are few enough to scan.
+    pub levels: Vec<Index>
+    /// Where the layer lies: point `p` is at `origin + p * unit` of the world's square.
+    pub origin: Pt
+    pub unit: f64
+    /// What the application says about features, by their id as text.
+    pub states: Map<str, Map<str, bloodmap.Value>>
+    /// The property that identifies features, or empty for their own ids.
+    pub promote: str
+    /// The first and last zoom each feature shows at; empty when that is always.
+    pub spans: Vec<(u8, u8)>
+    pub clusters: Option<Clusters>
+    /// Metres up of each point; empty when all lie on the ground.
+    pub heights: Vec<f64>
+    /// Heights count from sea level rather than from the ground.
+    pub is_absolute: bool
+}
+
+pub fn Layer.new(name: str, extent: f64) -> Layer {
+    Layer { name: name.clone(), extent, keys: [], values: [], tags: [], features: [], parts: [0], pts: [], levels: [], origin: Pt { x: 0.0, y: 0.0 }, unit: 1.0 / extent, states: Map.new(), promote: "", spans: [], clusters: .None, heights: [], is_absolute: false }
+}
+
+/// The value index of property `key`, if feature `f` carries it.
+pub fn Layer.find(l: Layer, f: u64, key: str) -> Option<u64> {
+    if f >= l.features.len() { return .None }
+    let (from, to) = l.features[f].tags
+    let i = from
+    while i + 1 < to {
+        let k = l.tags[i].to_u64()
+        let v = l.tags[i + 1].to_u64()
+        if k < l.keys.len() && v < l.values.len() && l.keys[k] == key { return .Some(v) }
+        i += 2
+    }
+    .None
+}
+
+/// Property `key` of feature `f`, or null.
+pub fn Layer.prop(l: Layer, f: u64, key: str) -> bloodmap.Value {
+    let .Some(i) = l.find(f, key) else { return .Null }
+    l.values[i].clone()
+}
+
+/// What tells feature `f` from others in `states`, or empty when nothing does.
+pub fn Layer.name_of(l: Layer, f: u64) -> str {
+    if f >= l.features.len() { return "" }
+    if !l.promote.is_empty() { return l.prop(f, l.promote).text() }
+    if l.features[f].has_id { bloodmap.Value.Num(l.features[f].id).text() } else { "" }
+}
+
+/// What the application says about feature `f` under `key`, or null.
+pub fn Layer.state(l: Layer, f: u64, key: str) -> bloodmap.Value {
+    if l.states.is_empty() { return .Null }
+    let .Some(all) = l.states.get_view(l.name_of(f)) else { return .Null }
+    all.get_cloned(key) ?? .Null
+}
+
+/// Longitude and latitude of a point of the layer.
+pub fn Layer.degrees(l: Layer, p: Pt) -> Pt {
+    let (x, y) = unmercator(Pt { x: l.origin.x + p.x * l.unit, y: l.origin.y + p.y * l.unit })
+    Pt { x, y }
+}
+
+/// The points of part `i`.
+pub fn Layer.part(l: Layer, i: u64) -> [Pt] from { l } { l.pts.view_of()[l.parts[i]..l.parts[i + 1]] }
+
+/// Closes the part that ends at the current end of `pts`.
+pub fn Layer.end_part(mut l: Layer) { l.parts.push(l.pts.len()) }
+
+pub struct Tile {
+    pub layers: Vec<Layer>
+    /// The features each style layer shows, by the layer's serial number, worked out once when the
+    /// tile arrives. Filters that depend on more than the feature are left out.
+    pub picks: Map<u64, Vec<u32>>
+}
+
+pub fn Tile.new(move layers: Vec<Layer>) -> Tile { Tile { layers, picks: Map.new() } }
+
+pub fn Tile.layer_index(t: Tile, name: str) -> Option<u64> { t.layers.find_index({ l => l.name == name }) }

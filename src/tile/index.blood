@@ -1,0 +1,150 @@
+/// Finds the features near a box without looking at them all: a packed R-tree.
+///
+/// Features are sorted along a space-filling curve and grouped sixteen at a time, then the groups
+/// are grouped again. The tree holds feature numbers only, so one layer can carry several.
+namespace bloodmap.tile
+
+const FANOUT: u64 = 16
+
+pub struct Index {
+    /// Feature numbers, neighbours next to each other.
+    ids: Vec<u32>
+    /// Boxes of groups of 16 features, of 16 such groups, and so on up to one box.
+    levels: Vec<Vec<Box2>>
+    /// The first zoom that needs another index.
+    until: u64
+}
+
+/// Spreads the low 16 bits of `x` over the even bits.
+@overflow(wrap)
+priv fn spread(x0: u64) -> u64 {
+    let x = x0 & 0xffff
+    x = (x | (x << 8)) & 0x00ff00ff
+    x = (x | (x << 4)) & 0x0f0f0f0f
+    x = (x | (x << 2)) & 0x33333333
+    (x | (x << 1)) & 0x55555555
+}
+
+priv fn joined(a: Box2, b: Box2) -> Box2 {
+    Box2 { x0: std.f64.min(a.x0, b.x0), y0: std.f64.min(a.y0, b.y0), x1: std.f64.max(a.x1, b.x1), y1: std.f64.max(a.y1, b.y1) }
+}
+
+priv fn holds(a: Box2, b: Box2) -> bool { a.x0 <= b.x0 && a.y0 <= b.y0 && a.x1 >= b.x1 && a.y1 >= b.y1 }
+
+/// Indexes the features of `all` that `ids` names, for zooms below `until`.
+pub fn Index.new(all: Vec<Feature>, ids: Vec<u32>, until: u64) -> Index {
+    let whole = Box2.empty()
+    for i in ids { whole = joined(whole, all[i.to_u64()].bounds) }
+    let sx = 65535.0 / std.f64.max(whole.x1 - whole.x0, 1.0e-9)
+    let sy = 65535.0 / std.f64.max(whole.y1 - whole.y0, 1.0e-9)
+    let keys: Vec<u64> = Vec.with_capacity(ids.len())
+    for i in ids {
+        let b = all[i.to_u64()].bounds
+        let x = std.f64.clamp(((b.x0 + b.x1) / 2.0 - whole.x0) * sx, 0.0, 65535.0).to_u64()
+        let y = std.f64.clamp(((b.y0 + b.y1) / 2.0 - whole.y0) * sy, 0.0, 65535.0).to_u64()
+        keys.push((spread(x) | (spread(y) << 1)) << 32 | i.to_u64())
+    }
+    keys.sort()
+    let order: Vec<u32> = [(k & 0xffff_ffff).to_u32() for k in keys]
+    let levels: Vec<Vec<Box2>> = []
+    let row: Vec<Box2> = []
+    for i in 0..order.len() {
+        let b = all[order[i].to_u64()].bounds
+        if i % FANOUT == 0 { row.push(b) } else { row[i / FANOUT] = joined(row[i / FANOUT], b) }
+    }
+    while row.len() > 1 {
+        let up: Vec<Box2> = []
+        for i in 0..row.len() {
+            if i % FANOUT == 0 { up.push(row[i]) } else { up[i / FANOUT] = joined(up[i / FANOUT], row[i]) }
+        }
+        levels.push(std.mem.replace(mut row, move up))
+    }
+    levels.push(move row)
+    Index { ids: order, levels, until }
+}
+
+/// Adds what group `at` of `level` holds near `view` to `out`.
+priv fn gather(ix: Index, all: Vec<Feature>, level: u64, at: u64, view: Box2, mut out: Vec<u32>) {
+    let b = ix.levels[level][at]
+    if !view.meets(b) { return }
+    if holds(view, b) {
+        let span: u64 = FANOUT
+        for _ in 0..level { span *= FANOUT }
+        for i in ix.ids[at * span..std.num.min((at + 1) * span, ix.ids.len())] { out.push(i) }
+        return
+    }
+    let from = at * FANOUT
+    if level == 0 {
+        for i in from..std.num.min(from + FANOUT, ix.ids.len()) {
+            if view.meets(all[ix.ids[i].to_u64()].bounds) { out.push(ix.ids[i]) }
+        }
+        return
+    }
+    for i in from..std.num.min(from + FANOUT, ix.levels[level - 1].len()) { gather(ix, all, level - 1, i, view, mut out) }
+}
+
+/// The indexed features whose boxes meet `view`, in ascending order.
+pub fn Index.find(ix: Index, all: Vec<Feature>, view: Box2) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if ix.ids.is_empty() { return out }
+    gather(ix, all, ix.levels.len() - 1, 0, view, mut out)
+    if out.len() * 32 < all.len() {
+        out.sort()
+        return out
+    }
+    // Many hits: ticking them off and reading back is cheaper than sorting.
+    let marks: Vec<u64> = Vec.filled(all.len() / 64 + 1, 0)
+    for i in out { marks[(i / 64).to_u64()] = marks[(i / 64).to_u64()] | (1u64 << (i % 64).to_u64()) }
+    out.clear()
+    for k in 0..marks.len() {
+        let bits = marks[k]
+        while bits != 0 {
+            out.push((k * 64 + bits.trailing_zeros()).to_u32())
+            bits = bits & (bits - 1)
+        }
+    }
+    out
+}
+
+/// Layers with fewer features than this are quicker to scan.
+const SMALL: u64 = 256
+
+/// Makes `Layer.near` quick for a layer that covers much more than one screen.
+pub fn Layer.build_index(mut l: Layer) {
+    if l.features.len() < SMALL { return }
+    let ids: Vec<u32> = [i.to_u32() for i in 0..l.features.len()]
+    l.levels = [Index.new(l.features, ids, std.u64.MAX)]
+}
+
+priv fn Layer.shows(l: Layer, f: u64, z: u64) -> bool { l.spans.is_empty() || (l.spans[f].0.to_u64() <= z && z <= l.spans[f].1.to_u64()) }
+
+/// The features to draw at `zoom` whose boxes meet `view`, in ascending order.
+pub fn Layer.near(l: Layer, view: Box2, zoom: f64) -> Vec<u32> {
+    let z = std.f64.max(zoom, 0.0).to_u64()
+    if l.levels.is_empty() { return [i.to_u32() for i in 0..l.features.len() if l.shows(i, z) && l.features[i].bounds.meets(view)] }
+    let at = l.levels.find_index({ x => z < x.until }) ?? (l.levels.len() - 1)
+    let found = l.levels[at].find(l.features, view)
+    if l.spans.is_empty() { found } else { [i for i in found if l.shows(i.to_u64(), z)] }
+}
+
+test "the index finds exactly what a scan finds" {
+    let l = Layer.new("", 4096.0)
+    let x = 1.0
+    for i in 0..3000 {
+        x = std.f64.fract(x * 97.31 + 0.137)
+        let y = std.f64.fract(x * 53.7)
+        let p = Pt { x: x * 4096.0, y: y * 4096.0 }
+        let q = Pt { x: p.x + (i % 7).to_f64() * 9.0, y: p.y + (i % 5).to_f64() * 9.0 }
+        l.features.push(Feature { id: 0.0, has_id: false, kind: .Line, tags: (0, 0), parts: (0, 0), bounds: Box2.empty().with(p).with(q) })
+    }
+    let views: Vec<Box2> = [
+        Box2 { x0: -10.0, y0: -10.0, x1: 5000.0, y1: 5000.0 }
+        Box2 { x0: 100.0, y0: 900.0, x1: 160.0, y1: 980.0 }
+        Box2 { x0: 0.0, y0: 0.0, x1: 3000.0, y1: 2000.0 }
+        Box2 { x0: 9000.0, y0: 0.0, x1: 9001.0, y1: 1.0 }
+    ]
+    let slow = [l.near(v, 0.0) for v in views]
+    l.build_index()
+    assert !l.levels.is_empty()
+    for i in 0..views.len() { assert l.near(views[i], 3.0) == slow[i] }
+}

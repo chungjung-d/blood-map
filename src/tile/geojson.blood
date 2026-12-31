@@ -1,0 +1,194 @@
+/// GeoJSON as one world-covering tile, so every later stage treats it like any vector source.
+namespace bloodmap.tile
+
+/// The single source layer a GeoJSON source has.
+pub const GEOJSON_EXTENT: f64 = 8192.0
+
+/// Web Mercator, with the world in 0..1 on both axes and y pointing down.
+pub fn mercator(lng: f64, lat: f64) -> Pt {
+    let clamped = std.f64.clamp(lat, -85.051_128_779_806_6, 85.051_128_779_806_6)
+    let s = std.f64.sin(clamped * std.f64.PI / 180.0)
+    Pt { x: lng / 360.0 + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) }
+}
+
+/// Undoes `mercator`.
+pub fn unmercator(p: Pt) -> (f64, f64) {
+    let lat = 2.0 * std.f64.atan(std.f64.exp((0.5 - p.y) * 2.0 * std.f64.PI)) - std.f64.PI / 2.0
+    ((p.x - 0.5) * 360.0, lat * 180.0 / std.f64.PI)
+}
+
+/// Metres up of a position, 0 when it does not say.
+priv fn height_of(j: std.json.Value) -> f64 {
+    let .Some(z) = j.at_view(2) else { return 0.0 }
+    z.as_f64() ?? 0.0
+}
+
+priv fn position(j: std.json.Value) -> Option<Pt> {
+    let .Some(x) = j.at_view(0) else { return .None }
+    let .Some(y) = j.at_view(1) else { return .None }
+    let .Some(lng) = x.as_f64() else { return .None }
+    let .Some(lat) = y.as_f64() else { return .None }
+    let p = mercator(lng, lat)
+    .Some(Pt { x: p.x * GEOJSON_EXTENT, y: p.y * GEOJSON_EXTENT })
+}
+
+/// Twice the signed area of a closed ring.
+pub fn signed_area(ring: [Pt]) -> f64 {
+    let sum = 0.0
+    let n = ring.len()
+    for i in 0..n {
+        let a = ring[i]
+        let b = ring[(i + 1) % n]
+        sum += a.x * b.y - b.x * a.y
+    }
+    sum
+}
+
+/// Appends a run of positions as one part. `turn` forces a winding: 1 outer, -1 hole, 0 as given.
+priv fn add_run(mut l: Layer, j: std.json.Value, turn: i64, mut bounds: Box2) {
+    let run: Vec<Pt> = []
+    let tall: Vec<f64> = []
+    for i in 0..j.len() {
+        let .Some(at) = j.at_view(i) else { continue }
+        if position(at) is .Some(p) {
+            bounds = bounds.with(p)
+            run.push(p)
+            tall.push(height_of(at))
+        }
+    }
+    let area = signed_area(run)
+    if (turn > 0 && area < 0.0) || (turn < 0 && area > 0.0) {
+        run.reverse()
+        tall.reverse()
+    }
+    l.pts.append_copy(run)
+    l.heights.append_copy(tall)
+    l.end_part()
+}
+
+priv fn add_polygon(mut l: Layer, j: std.json.Value, mut bounds: Box2) {
+    for i in 0..j.len() {
+        if j.at_view(i) is .Some(ring) { add_run(mut l, ring, if i == 0 { 1 } else { -1 }, mut bounds) }
+    }
+}
+
+priv fn add_tags(mut l: Layer, j: std.json.Value, mut keys: Map<str, u64>) {
+    let .Some(props) = j.get_view("properties") else { return }
+    let .Object { keys: names, values } = props else { return }
+    for i in 0..names.len() {
+        let k = keys.ensure_str(names.get(i), l.keys.len())
+        if k == l.keys.len() { l.keys.push(names.get(i).clone()) }
+        l.tags.push(k.to_u32())
+        l.tags.push(l.values.len().to_u32())
+        l.values.push(bloodmap.Value.from_json(values.get(i)))
+    }
+}
+
+priv fn add_geometry(mut l: Layer, feature: std.json.Value, g: std.json.Value, mut keys: Map<str, u64>) {
+    let kind_name = bloodmap.style.text_of(g, "type")
+    if kind_name == "GeometryCollection" {
+        let .Some(list) = g.get_view("geometries") else { return }
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(one) { add_geometry(mut l, feature, one, mut keys) }
+        }
+        return
+    }
+    let .Some(c) = g.get_view("coordinates") else { return }
+    let tag_from = l.tags.len()
+    let part_from = l.parts.len() - 1
+    let bounds = Box2.empty()
+    let kind: Kind = match kind_name {
+        "Point" => {
+            if position(c) is .Some(p) {
+                bounds = bounds.with(p)
+                l.pts.push(p)
+                l.heights.push(height_of(c))
+                l.end_part()
+            }
+            .Point
+        }
+        "MultiPoint" => {
+            add_run(mut l, c, 0, mut bounds)
+            .Point
+        }
+        "LineString" => {
+            add_run(mut l, c, 0, mut bounds)
+            .Line
+        }
+        "MultiLineString" => {
+            for i in 0..c.len() { if c.at_view(i) is .Some(run) { add_run(mut l, run, 0, mut bounds) } }
+            .Line
+        }
+        "Polygon" => {
+            add_polygon(mut l, c, mut bounds)
+            .Polygon
+        }
+        "MultiPolygon" => {
+            for i in 0..c.len() { if c.at_view(i) is .Some(p) { add_polygon(mut l, p, mut bounds) } }
+            .Polygon
+        }
+        _ => return
+    }
+    add_tags(mut l, feature, mut keys)
+    let id: Option<f64> = if feature.get_view("id") is .Some(v) {
+        if v.as_str() is .Some(s) { try std.num.parse_f64(s) } else { v.as_f64() }
+    } else {
+        .None
+    }
+    l.features.push(Feature {
+        id: id ?? 0.0,
+        has_id: id.is_some(),
+        kind,
+        tags: (tag_from, l.tags.len()),
+        parts: (part_from, l.parts.len() - 1),
+        bounds,
+    })
+}
+
+/// Reads a FeatureCollection, a Feature or a bare geometry.
+pub fn from_geojson(j: std.json.Value) -> Tile {
+    let l = read_geojson(j, false)
+    l.heights = []
+    l.build_index()
+    Tile.new([move l])
+}
+
+/// Reads the GeoJSON `j` as the source `s` wants it: sifted, numbered, grouped.
+pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
+    let l = read_geojson(j, s.generate_id)
+    l.promote = s.promote.clone()
+    if s.height_mode is .None { l.heights = [] } else { l.is_absolute = s.height_mode is .Absolute }
+    if s.keep is .Some(e) {
+        let kept: Vec<Feature> = []
+        for f in 0..l.features.len() {
+            let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom: 0.0, feature: f }, l)
+            if v is .Some(.Bool(true)) { kept.push(l.features[f]) }
+        }
+        l.features = kept
+    }
+    if s.clustering is .Some(how) { l.cluster(how) } else { l.build_index() }
+    Tile.new([move l])
+}
+
+/// All features as one layer. With `number_all` the ids are their places in the document.
+priv fn read_geojson(j: std.json.Value, number_all: bool) -> Layer {
+    let l = Layer.new("", GEOJSON_EXTENT)
+    let keys: Map<str, u64> = Map.new()
+    if j.get_view("features") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(f) = list.at_view(i) else { continue }
+            let had = l.features.len()
+            if f.get_view("geometry") is .Some(g) { add_geometry(mut l, f, g, mut keys) }
+            if !number_all { continue }
+            for k in had..l.features.len() {
+                l.features[k].id = i.to_f64()
+                l.features[k].has_id = true
+            }
+        }
+    } else if j.get_view("geometry") is .Some(g) {
+        add_geometry(mut l, j, g, mut keys)
+    } else {
+        add_geometry(mut l, j, j, mut keys)
+    }
+    l
+}

@@ -1,0 +1,289 @@
+/// Where the viewer is, and which tiles that shows.
+namespace bloodmap.scene
+
+/// A viewport in CSS pixels. `scale` is device pixels per CSS pixel.
+@derive(Copy)
+pub struct Camera {
+    pub lng: f64
+    pub lat: f64
+    pub zoom: f64
+    pub bearing: f64 = 0.0
+    pub pitch: f64 = 0.0
+    /// Degrees the view is turned around its own axis.
+    pub roll: f64 = 0.0
+    /// Metres above the ground that the centre is; over real ground, above sea level, with 0 for the
+    /// height of the ground.
+    pub altitude: f64 = 0.0
+    pub width: u64
+    pub height: u64
+    pub scale: f64 = 1.0
+}
+
+/// One tile as placed on the map: `x` may lie outside the world where it repeats.
+@derive(Copy, Eq)
+pub struct TileId { pub z: u64, pub x: i64, pub y: i64 }
+
+/// The camera's distance from the map in viewport heights: a 36.87 degree field of view.
+pub const DISTANCE: f64 = 1.5
+pub const MAX_PITCH: f64 = 85.0
+/// Ground more than this many times as far away as the centre of the view is lost in haze.
+const FAR: f64 = 20.0
+/// Share of the screen's height below its lower edge where buildings can still reach into view.
+const BELOW: f64 = 0.15
+const EARTH: f64 = 40_075_016.685_578_49
+
+/// Keeps every field in the range the renderer supports.
+pub fn Camera.sane(c: Camera) -> Camera {
+    let lng = std.f64.rem_euclid(c.lng + 180.0, 360.0) - 180.0
+    Camera {
+        lng,
+        lat: std.f64.clamp(c.lat, -85.0, 85.0),
+        zoom: std.f64.clamp(c.zoom, 0.0, 22.0),
+        bearing: std.f64.rem_euclid(c.bearing, 360.0),
+        pitch: std.f64.clamp(c.pitch, 0.0, MAX_PITCH),
+        roll: std.f64.rem_euclid(c.roll + 180.0, 360.0) - 180.0,
+        altitude: c.altitude,
+        width: std.num.clamp(c.width, 1, 8192),
+        height: std.num.clamp(c.height, 1, 8192),
+        scale: std.f64.clamp(c.scale, 0.25, 4.0),
+    }
+}
+
+/// World width in CSS pixels: a tile is 512 pixels wide at its own zoom.
+pub fn Camera.world(c: Camera) -> f64 { 512.0 * std.f64.exp2(c.zoom) }
+
+/// CSS pixels per metre at the centre.
+pub fn Camera.per_metre(c: Camera) -> f64 { c.world() / (EARTH * std.f64.cos(c.lat * std.f64.PI / 180.0)) }
+
+/// Maps world positions (0..1) to device pixels, for points `height` CSS pixels above the ground.
+pub fn Camera.matrix(c: Camera, up: f64) -> bloodmap.gfx.Mat3 {
+    let height = if c.altitude == 0.0 { up } else { up - c.altitude * c.per_metre() }
+    let (sb, cb) = std.f64.sin_cos(c.bearing * std.f64.PI / 180.0)
+    let (sp, cp) = std.f64.sin_cos(c.pitch * std.f64.PI / 180.0)
+    let ws = c.world()
+    let at = bloodmap.tile.mercator(c.lng, c.lat)
+    let d = DISTANCE * c.height.to_f64()
+    let s = c.scale
+    let cx = c.width.to_f64() * s / 2.0
+    let cy = c.height.to_f64() * s / 2.0
+    // Turned ground position (px, py), then depth, then the perspective divide.
+    let px = bloodmap.gfx.Mat3 { a: cb * ws, b: sb * ws, c: -(at.x * cb + at.y * sb) * ws, ..bloodmap.gfx.IDENTITY }
+    let pa = -sb * ws
+    let pb = cb * ws
+    let pc = (at.x * sb - at.y * cb) * ws
+    let ga = -pa * sp / d
+    let gb = -pb * sp / d
+    let gc = 1.0 - pc * sp / d - height * cp / d
+    let upright = bloodmap.gfx.Mat3 {
+        a: px.a * s + cx * ga, b: px.b * s + cx * gb, c: px.c * s + cx * gc
+        d: pa * cp * s + cy * ga, e: pb * cp * s + cy * gb, f: (pc * cp - height * sp) * s + cy * gc
+        g: ga, h: gb, i: gc
+    }
+    if c.roll == 0.0 { return upright }
+    bloodmap.gfx.place(cx, cy, -c.roll * std.f64.PI / 180.0, 1.0).after(bloodmap.gfx.Mat3 { c: -cx, f: -cy, ..bloodmap.gfx.IDENTITY }).after(upright)
+}
+
+/// The world position under a CSS-pixel screen point, if the ground is there.
+pub fn Camera.unproject(c: Camera, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    let inv = c.matrix(0.0).inverse()
+    let (u, v) = inv.apply(x * c.scale, y * c.scale)
+    if c.matrix(0.0).w(u, v) <= 0.0 { return .None }
+    .Some(bloodmap.tile.Pt { x: u, y: v })
+}
+
+/// The same view looking at world position `p`.
+pub fn Camera.at(c: Camera, p: bloodmap.tile.Pt) -> Camera {
+    let (lng, lat) = bloodmap.tile.unmercator(p)
+    Camera { lng, lat, ..c }.sane()
+}
+
+/// The highest CSS-pixel row where the ground is near enough to matter, 0 unless the horizon shows.
+pub fn Camera.far_row(c: Camera) -> f64 {
+    let tan = std.f64.tan(c.pitch * std.f64.PI / 180.0)
+    let h = c.height.to_f64()
+    if tan <= 0.0 { return 0.0 }
+    std.f64.max(h / 2.0 - DISTANCE * h * (1.0 - 1.0 / FAR) / tan, 0.0)
+}
+
+/// The visible ground as a convex outline in world units.
+pub fn Camera.ground(c: Camera) -> Vec<bloodmap.tile.Pt> { c.ground_to(0.0, 0.0) }
+
+/// The ground on screen and `side` CSS pixels beside, `below` pixels under it.
+priv fn Camera.ground_to(c: Camera, side: f64, below: f64) -> Vec<bloodmap.tile.Pt> {
+    let w = c.width.to_f64()
+    let h = c.height.to_f64()
+    let inv = c.matrix(0.0).inverse()
+    let corners: [(f64, f64); 4] = [(-side, -side), (w + side, -side), (w + side, h + side + below), (-side, h + side + below)]
+    // How near the ground is varies evenly over the screen; cut where it is too far.
+    let near = [inv.w(x * c.scale, y * c.scale) - 1.0 / FAR for (x, y) in corners]
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 0..4u64 {
+        let k = (i + 3) % 4
+        let (x, y) = corners[i]
+        let (px, py) = corners[k]
+        if (near[i] >= 0.0) != (near[k] >= 0.0) {
+            let t = near[k] / (near[k] - near[i])
+            let (u, v) = inv.apply((px + (x - px) * t) * c.scale, (py + (y - py) * t) * c.scale)
+            out.push(bloodmap.tile.Pt { x: u, y: v })
+        }
+        if near[i] >= 0.0 {
+            let (u, v) = inv.apply(x * c.scale, y * c.scale)
+            out.push(bloodmap.tile.Pt { x: u, y: v })
+        }
+    }
+    out
+}
+
+pub fn Camera.view_box(c: Camera) -> bloodmap.tile.Box2 {
+    let b = bloodmap.tile.Box2.empty()
+    for p in c.ground() { b = b.with(p) }
+    b
+}
+
+/// Whether convex outline `ring` and rectangle `b` overlap, by separating axes.
+priv fn overlaps(ring: Vec<bloodmap.tile.Pt>, b: bloodmap.tile.Box2) -> bool {
+    let bounds = bloodmap.tile.Box2.empty()
+    for p in ring { bounds = bounds.with(p) }
+    if !bounds.meets(b) { return false }
+    let n = ring.len()
+    let corners: Vec<(f64, f64)> = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
+    for i in 0..n {
+        let p = ring[i]
+        let q = ring[(i + 1) % n]
+        let nx = q.y - p.y
+        let ny = p.x - q.x
+        let lo = 1.0e300
+        for (x, y) in corners {
+            lo = std.f64.min(lo, (x - p.x) * nx + (y - p.y) * ny)
+        }
+        if lo > 0.0 { return false }
+    }
+    true
+}
+
+/// Ground this much farther away than the centre of the view still gets tiles of the full level.
+pub const SHARP: f64 = 2.4
+
+/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest the centre first.
+/// Distant ground in a tilted view gets coarser tiles, as it is drawn smaller.
+pub fn Camera.cover(c: Camera, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> { c.cover_with(0.0, tile_size, min_zoom, max_zoom) }
+
+/// The same with that share of the height more on every side, for ground that is not flat.
+pub fn Camera.cover_with(c: Camera, slack: f64, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> {
+    let ideal = c.zoom + std.f64.log2(512.0 / tile_size)
+    // Raster tiles round to the nearest zoom; vector tiles never go above the camera's.
+    let level = if tile_size == 512.0 { ideal } else { ideal + 0.5 }
+    let top = std.num.min(std.f64.floor(std.f64.max(level, 0.0)).to_u64(), max_zoom)
+    if top < min_zoom { return [] }
+    let tall = c.height.to_f64()
+    let ring = c.ground_to(slack * tall, BELOW * tall * std.f64.sin(c.pitch * std.f64.PI / 180.0))
+    let view = bloodmap.tile.Box2.empty()
+    for p in ring { view = view.with(p) }
+    let ground = c.matrix(0.0)
+    let at = bloodmap.tile.mercator(c.lng, c.lat)
+    let found: Vec<(f64, TileId)> = []
+    let open: Vec<TileId> = []
+    let x = std.f64.floor(view.x0)
+    while x <= view.x1 {
+        open.push(TileId { z: 0, x: x.to_i64(), y: 0 })
+        x += 1.0
+    }
+    while !open.is_empty() {
+        let last: Option<TileId> = open.try_pop()
+        let .Some(t) = last else { break }
+        let s = 1.0 / std.f64.exp2(t.z.to_f64())
+        let x0 = t.x.to_f64() * s
+        let y0 = t.y.to_f64() * s
+        let cell = bloodmap.tile.Box2 { x0, y0, x1: x0 + s, y1: y0 + s }
+        if !overlaps(ring, cell) { continue }
+        // Distance varies evenly over the ground, so the nearest point is a corner.
+        let near = std.f64.min(
+            std.f64.min(ground.w(cell.x0, cell.y0), ground.w(cell.x1, cell.y0)),
+            std.f64.min(ground.w(cell.x0, cell.y1), ground.w(cell.x1, cell.y1)),
+        )
+        let want = std.f64.floor(std.f64.max(level - std.f64.log2(std.f64.max(near / SHARP, 1.0)), 0.0)).to_u64()
+        if t.z >= std.num.clamp(want, min_zoom, top) {
+            found.push((std.f64.hypot(x0 + s / 2.0 - at.x, y0 + s / 2.0 - at.y), t))
+            continue
+        }
+        for i in 0..4i64 { open.push(TileId { z: t.z + 1, x: t.x * 2 + i % 2, y: t.y * 2 + i / 2 }) }
+    }
+    found.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    [f.1 for f in found]
+}
+
+/// The tile one zoom level up that contains this one.
+pub fn TileId.parent(t: TileId) -> Option<TileId> {
+    if t.z == 0 { return .None }
+    let half = std.f64.floor(t.x.to_f64() / 2.0).to_i64()
+    .Some(TileId { z: t.z - 1, x: half, y: t.y / 2 })
+}
+
+/// The tile's column inside the world, whichever copy it is drawn in.
+pub fn TileId.column(t: TileId) -> u64 {
+    let n = std.f64.exp2(t.z.to_f64())
+    std.f64.rem_euclid(t.x.to_f64(), n).to_u64()
+}
+
+/// Maps units of a tile with `extent` units a side to world positions.
+pub fn TileId.to_world(t: TileId, extent: f64) -> bloodmap.gfx.Mat3 {
+    let s = 1.0 / std.f64.exp2(t.z.to_f64())
+    bloodmap.gfx.Mat3 { a: s / extent, b: 0.0, c: t.x.to_f64() * s, d: 0.0, e: s / extent, f: t.y.to_f64() * s, g: 0.0, h: 0.0, i: 1.0 }
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1.0e-6 }
+
+test "the centre lands mid-screen at any bearing and pitch" {
+    let c = Camera { lng: 126.978, lat: 37.5665, zoom: 14.3, bearing: 33.0, pitch: 50.0, width: 800, height: 600, scale: 2.0 }
+    let p = bloodmap.tile.mercator(c.lng, c.lat)
+    let (x, y) = c.matrix(0.0).apply(p.x, p.y)
+    assert near(x, 800.0) && near(y, 600.0)
+    let .Some(back) = c.unproject(400.0, 300.0) else { fail std.Malformed { at: 0 } }
+    assert near(back.x, p.x) && near(back.y, p.y)
+}
+
+test "bearing 90 puts east at the top, and pitch shrinks what is far" {
+    let c = Camera { lng: 0.0, lat: 0.0, zoom: 4.0, bearing: 90.0, width: 400, height: 400 }
+    let (x, y) = c.matrix(0.0).apply(0.501, 0.5)
+    assert near(x, 200.0) && y < 200.0
+    let t = Camera { lng: 0.0, lat: 0.0, zoom: 4.0, pitch: 60.0, width: 400, height: 400 }
+    let (_, up) = t.matrix(0.0).apply(0.5, 0.49)
+    let (_, down) = t.matrix(0.0).apply(0.5, 0.51)
+    assert 200.0 - up < down - 200.0
+    let (_, roof) = t.matrix(20.0).apply(0.5, 0.5)
+    assert roof < 200.0
+}
+
+test "the ground ends just below the horizon" {
+    let c = Camera { lng: 0.0, lat: 0.0, zoom: 12.0, pitch: 80.0, width: 400, height: 400 }
+    let y = c.far_row()
+    assert y > 0.0 && y < 200.0
+    let .Some(p) = c.unproject(200.0, y) else { fail std.Malformed { at: 0 } }
+    assert std.f64.abs(c.matrix(0.0).w(p.x, p.y) - FAR) < 0.01
+    assert c.unproject(200.0, 0.0).is_none()
+    assert Camera { pitch: 60.0, ..c }.far_row() == 0.0
+}
+
+test "cover picks the tiles in view" {
+    let c = Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, width: 512, height: 512 }
+    let tiles = c.cover(512.0, 0, 14)
+    assert tiles.contains(TileId { z: 14, x: 13970, y: 6344 })
+    assert tiles.len() >= 1 && tiles.len() <= 4
+    assert c.cover(512.0, 0, 10)[0].z == 10
+    assert Camera { zoom: 2.0, ..c }.cover(512.0, 4, 14).is_empty()
+}
+
+test "distant ground gets coarser tiles that still cover the view once" {
+    let c = Camera { lng: 126.978, lat: 37.5665, zoom: 14.2, bearing: 25.0, pitch: 75.0, width: 1500, height: 900 }
+    let tiles = c.cover(512.0, 0, 14)
+    assert tiles.any({ t => t.z == 14 }) && tiles.any({ t => t.z < 14 })
+    for a in tiles {
+        // No tile lies inside another.
+        let up = a.parent()
+        while up is .Some(p) {
+            assert !tiles.contains(p)
+            up = p.parent()
+        }
+    }
+    assert Camera { pitch: 0.0, ..c }.cover(512.0, 0, 14).all({ t => t.z == 14 })
+}

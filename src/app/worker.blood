@@ -1,0 +1,170 @@
+/// The two threads behind the window: one draws, one loads. Neither ever blocks the other.
+namespace bloodmap.app
+
+/// What the drawing thread reacts to.
+pub enum Event {
+    /// The camera moved.
+    Look(bloodmap.scene.Camera)
+    /// Data arrived, one answer per need. `batch` counts up from 1.
+    Arrived { needs: Vec<bloodmap.host.Need>, got: Vec<bloodmap.host.Loaded>, batch: u64 }
+}
+
+/// What the loading thread should fetch, replacing any earlier wish. `seen` is the last batch the
+/// drawing thread had taken in when it asked.
+pub struct Wish { pub needs: Vec<bloodmap.host.Need>, pub how: bloodmap.host.Recipe, pub seen: u64 }
+
+/// A finished picture, ready to upload, with the camera it shows.
+pub struct Shot { pub cam: bloodmap.scene.Camera, pub rgba: Vec<u8>, pub w: u64, pub h: u64, pub ms: f64, pub waiting: u64 }
+
+priv fn queued<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> {
+    match move ch.try_recv() {
+        .Ok(x) => .Some(move x)
+        .Err(_) => .None
+    }
+}
+
+/// A picture drawn while the map moves should take no longer than this, in milliseconds.
+const BUDGET: f64 = 13.0
+/// The map counts as still after this long without a new camera, in milliseconds.
+const STILL: u64 = 70
+
+/// The share of full resolution for the next moving picture, after one at `share` took `ms`.
+priv fn pace(share: f64, ms: f64) -> f64 {
+    if ms > BUDGET { return if share > 0.75 { 0.75 } else { 0.5 } }
+    let up = if share < 0.75 { 0.75 } else { 1.0 }
+    // Only go up when the larger picture would still fit.
+    if ms * (up / share) * (up / share) < BUDGET { up } else { share }
+}
+
+test "resolution follows the time a picture takes" {
+    assert pace(1.0, 9.0) == 1.0
+    assert pace(1.0, 20.0) == 0.75
+    assert pace(0.75, 20.0) == 0.5
+    assert pace(0.5, 20.0) == 0.5
+    assert pace(0.75, 10.0) == 0.75
+    assert pace(0.75, 5.0) == 1.0
+    assert pace(0.5, 4.0) == 0.75
+}
+
+/// The two things worked out from a camera before drawing.
+priv enum Half { List(bloodmap.gfx.List), Needs(Vec<bloodmap.host.Need>) }
+
+/// Draws the newest camera over and over until `events` closes. The engine comes through a
+/// channel because a thread cannot take a local along.
+///
+/// While cameras keep coming the picture may be drawn smaller to keep up; once they stop it is
+/// drawn again at full size.
+pub fn draw_loop(
+    engines: std.sync.Channel<bloodmap.host.Engine>,
+    events: std.sync.Channel<Event>,
+    wishes: std.sync.Channel<Wish>,
+    shots: std.sync.Channel<Shot>,
+) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock } {
+    let handed: Option<bloodmap.host.Engine> = try engines.recv()
+    let .Some(e) = move handed else { return }
+    let cam: Option<bloodmap.scene.Camera> = .None
+    let seen: u64 = 0
+    let calm = std.time.Timer.start()
+    let moved = std.time.Timer.start()
+    let share = 1.0
+    // The last picture was smaller than it should be.
+    let rough = false
+    loop {
+        let next: Option<Event> = .None
+        if rough {
+            // Silence is an answer too: time for the full picture.
+            match move events.recv_timeout(STILL * 1_000_000) {
+                .Ok(e) => { next = .Some(move e) }
+                .Err(_) => ()
+            }
+        } else {
+            next = try events.recv()
+        }
+        // Take in everything that is queued, so only the newest camera is drawn.
+        while next.is_some() {
+            match move next {
+                .Some(.Look(c)) => {
+                    cam = .Some(c)
+                    moved = std.time.Timer.start()
+                    if calm.elapsed_ms() > 3000 {
+                        e.retry()
+                        calm = std.time.Timer.start()
+                    }
+                }
+                .Some(.Arrived { needs, got, batch }) => {
+                    for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
+                    seen = batch
+                }
+                .None => ()
+            }
+            next = queued(events)
+        }
+        if events.is_closed() { return }
+        let .Some(c) = cam else { continue }
+        e.trim(c)
+        let moving = moved.elapsed_ms() < STILL
+        let part = if moving { share } else { 1.0 }
+        let view = bloodmap.scene.Camera { scale: c.scale * part, ..c }
+        let t = std.time.Timer.start()
+        let halves = std.tasks.par_map_dynamic([0u64, 1u64], 1, { i =>
+            if i == 0 { Half.List(e.world.compose(view)) } else { Half.Needs(e.wants(view)) }
+        })
+        let list = bloodmap.gfx.List.new(0, 0)
+        let waiting: u64 = 0
+        for h in move halves {
+            match move h {
+                .List(l) => { list = move l }
+                .Needs(needs) => {
+                    waiting = needs.len()
+                    if waiting > 0 { let _ = wishes.send(Wish { needs, how: e.recipe(), seen }) }
+                }
+            }
+        }
+        let f = bloodmap.gfx.Renderer.draw(list, e.world.assets)
+        let rgba = f.bytes()
+        let ms = t.elapsed_ns().to_f64() / 1.0e6
+        if moving { share = pace(share, ms) }
+        rough = part < 1.0
+        // A bounded channel: waits here when the window is behind.
+        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting })
+    }
+}
+
+/// Needs fetched together: few enough that new wishes take over quickly.
+const BATCH: u64 = 8
+
+/// Fetches the newest wish, a batch at a time, until `wishes` closes.
+pub fn load_loop(wishes: std.sync.Channel<Wish>, events: std.sync.Channel<Event>) needs { bloodmap.host.Files, std.tasks.Tasks } {
+    let todo: Vec<bloodmap.host.Need> = []
+    let how = bloodmap.host.Recipe.empty()
+    let at: u64 = 0
+    // Keys already delivered, by batch, until a wish shows they were taken in.
+    let sent: Map<str, u64> = Map.new()
+    let batch: u64 = 0
+    loop {
+        let next: Option<Wish> = if at >= todo.len() { try wishes.recv() } else { queued(wishes) }
+        while next.is_some() {
+            match move next {
+                .Some(w) => {
+                    sent.retain({ _, b => b > w.seen })
+                    todo = w.needs
+                    how = w.how
+                    at = 0
+                }
+                .None => ()
+            }
+            next = queued(wishes)
+        }
+        if wishes.is_closed() { return }
+        let needs: Vec<bloodmap.host.Need> = []
+        while at < todo.len() && needs.len() < BATCH {
+            if !sent.contains(todo[at].key) { needs.push(todo[at].clone()) }
+            at += 1
+        }
+        if needs.is_empty() { continue }
+        let got = bloodmap.host.fetch(needs.view_of(), how)
+        batch += 1
+        for n in needs { sent.insert(n.key.clone(), batch) }
+        let _ = events.send(.Arrived { needs, got, batch })
+    }
+}
