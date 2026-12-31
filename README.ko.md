@@ -1,0 +1,116 @@
+# blood-map
+
+[Blood](https://github.com/anomalyco/blood) 언어로 처음부터 새로 짠 지도 렌더러입니다.
+[MapLibre 스타일](https://maplibre.org/maplibre-style-spec/)을 읽어 CPU로 그립니다. PNG로 저장할 수도 있고,
+네이티브 창에서 바로 움직여 볼 수도 있습니다. MapLibre를 쓰거나 감싸거나 옮긴 것이 아니라 타일 해석, 표현식,
+라벨 배치, 지형, 지구본, 래스터라이저까지 모두 이 저장소에 있습니다.
+
+[English README](README.md)
+
+![기울여 본 서울](docs/seoul.jpg)
+
+| | |
+|---|---|
+| ![북한산 3D 지형](docs/terrain.jpg) | ![대기가 있는 지구본](docs/globe.jpg) |
+| ![아랍어 라벨이 있는 카이로](docs/cairo.jpg) | ![서울 위의 마커 10만 개](docs/markers.jpg) |
+| ![지붕 모양과 그림자](docs/roofs.jpg) | |
+
+> [!WARNING]
+> 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
+> `workspace.blood`에 0.0.28로 고정해 두었습니다. 지금까지는 Apple Silicon macOS에서만 돌려 봤습니다.
+
+## 실행
+
+Blood를 설치합니다. 필요한 것은 [Blood README](https://github.com/anomalyco/blood#get-started)에 있습니다.
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+그다음 이 디렉터리에서 실행합니다.
+
+```sh
+# 창. 드래그로 이동, 스크롤로 확대, 오른쪽 드래그로 회전과 기울이기, 클릭하면 그 자리에 있는 것을 보여 줍니다.
+# 키: + - 확대/축소, N 북쪽, T 기울이기, G 지구본, 화살표 이동
+blood run --release bloodmap.app.main
+
+# 다른 곳, 지구본, 마커 백만 개
+blood run --release bloodmap.app.main -- --center 2.35,48.86 -z 14 --pitch 60
+blood run --release bloodmap.app.main -- --globe -z 2
+blood run --release bloodmap.app.main -- --markers 1000000 -z 11
+
+# 그림 한 장
+blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
+```
+
+`--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면
+주소든 파일이든 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고, `BLOODMAP_CACHE`로 바꿀 수 있습니다.
+
+## 프로그램에서 쓰기
+
+```sh
+blood pkg add github:chungjung-d/blood-map@v0.1.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add image
+```
+
+```rust
+let engine = bloodmap.host.Engine.open("style.json")?
+let camera = bloodmap.scene.Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, pitch: 45.0, width: 800, height: 600, scale: 2.0 }
+std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
+```
+
+실행 중에 소스, 레이어, 필터, 속성, 조명, 하늘, 지형을 바꾸고 화면의 피처를 조회할 수 있습니다. 네트워크 없이
+코드만으로 지도를 만드는 예제가 [`programs/demo`](programs/demo/src/main.blood)에 있습니다.
+
+## 어디까지 되나
+
+기준은 MapLibre 스타일 스펙 27.7과 MapLibre GL JS 6.23.1입니다. 레이어 종류와 표현식은 전부, 소스는 벡터
+타일(MVT, MapLibre Tiles), 래스터, 고도, GeoJSON(클러스터 포함), 이미지를 지원합니다. 지형, 지구본, 하늘과 안개,
+지붕 모양과 그림자, 세로쓰기, 아랍어 연결과 양방향 텍스트도 됩니다.
+
+안 되는 것:
+
+- 비디오와 캔버스 소스, 커스텀 레이어
+- 아랍어를 뺀 복잡한 문자(데바나가리, 크메르, 미얀마 문자 등)의 글자 결합. 글자가 하나씩 따로 나옵니다.
+- 잘못된 스타일 거부. 이해하지 못한 부분은 `Engine.notes`에 남기고 나머지를 그립니다.
+- GPU 렌더링. 그리기 명령 목록을 받는 구조라 다른 렌더러로 바꿔 끼울 수는 있습니다.
+
+### 공식 테스트와 비교
+
+MapLibre GL JS의 렌더 테스트를 그대로 그려 정답 그림과 비교합니다. 정답의 같은 자리와 바로 옆 픽셀 어디에도 없는
+색이면 틀린 픽셀로 칩니다.
+
+| 틀린 픽셀 | 테스트 1,755개 중 |
+|---|---|
+| 없음 | 876 (49.9%) |
+| 0.2% 이하 | 1239 (70.6%) |
+| 1% 이하 | 1544 (88.0%) |
+| 5% 이하 | 1693 (96.5%) |
+
+비디오, 캔버스, 커스텀 레이어, 네트워크 등이 필요한 118개는 건너뜁니다. 표현식 테스트는 645개 중 475개가 일치하고,
+126개는 거부해야 할 식을 받아 주며, 44개는 값이 다릅니다.
+
+## 속도
+
+Apple M5 Pro(15코어)에서 1200x800 @2x(2400x1600 픽셀) 한 장을 그리는 시간입니다. 단위는 밀리초입니다.
+
+| 만든 데이터 | 100,000개 | 1,000,000개 |
+|---|---|---|
+| 원 | 5.0 | 23.7 |
+| 색, 크기, 투명도가 데이터에 따라 다른 원 | 8.6 | 86.0 |
+| 서로 자리를 비키는 아이콘 | 9.8 | 33.9 |
+| 모두 보이는 아이콘 | 6.6 | 50.1 |
+| 클러스터 | 0.3 | 0.3 |
+| 60도로 기울여 본 건물 | 10.4 | 12.8 |
+
+건물과 라벨이 모두 있는 서울을 75도로 기울이면 3024x1800 픽셀에 약 23ms가 걸립니다. 창에서는 움직이는 동안 한 장이
+13ms를 넘으면 해상도를 낮추고, 멈추면 원래 해상도로 다시 그립니다.
+
+## 데이터와 라이선스
+
+기본 스타일은 OpenFreeMap에서 옵니다. © [OpenMapTiles](https://openmaptiles.org), 데이터는
+[OpenStreetMap](https://www.openstreetmap.org/copyright)입니다. 쓰는 스타일의 저작자 표시를 지도에 함께 보여
+주세요. 지형 그림의 고도 데이터는 AWS의 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)입니다.
+
+코드는 [MIT](LICENSE) 라이선스입니다. MapLibre와는 관련이 없는 프로젝트입니다.
