@@ -134,8 +134,8 @@ git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
 
-Of the 645 expression tests of the specification 600 agree. The others differ mostly in details, such as which
-value an expression has where the property it is for does not matter here.
+Of the 645 expression tests of the specification 600 agree. Most of the others end
+in an error there and in the value as it was found here, or measure a distance of zero as a millimetre there.
 
 ## Speed
 
