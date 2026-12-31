@@ -573,7 +573,7 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
     out
 }
 
-/// A band with more shapes than this is split again, into strips of `STRIP` rows. Near the horizon
+/// A band with more shapes than this, and more than its share, is split again, into strips of `STRIP` rows. Near the horizon
 /// of a tilted view most of a map falls into one or two bands.
 const CROWD: u64 = 3000
 const STRIP: u64 = 4
@@ -636,10 +636,15 @@ priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodma
     let pieces = cuts(list)
     let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, n) })
     let px: Vec<u32> = Vec.filled(w * list.height, 0)
+    let loads: Vec<u64> = Vec.filled(n, 0)
+    let all: u64 = 0
+    for b in bins { for i in 0..n { loads[i] += b[i].runs.len() } }
+    for l in loads { all += l }
+    // Splitting costs something for every shape, so only bands that others would wait for are split.
+    // Icons are different: in thin strips more of them are seen to hide each other.
+    let crowd = if list.stamps.len() > CROWD { CROWD } else { std.num.max(CROWD, all / 24) }
     std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * BAND, { i, mut part =>
-        let shapes: u64 = 0
-        for g in 0..bins.len() { shapes += bins[g][i].runs.len() }
-        if shapes <= CROWD {
+        if loads[i] <= crowd {
             paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false)
         } else {
             std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true) })

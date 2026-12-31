@@ -36,6 +36,21 @@ pub fn Inked.is_empty(k: Inked) -> bool { k.icons.is_empty() && k.plates.is_empt
 
 pub fn Inked.ends_now(k: Inked) -> Ends { Ends { icons: k.icons.len().to_u32(), plates: k.plates.len().to_u32(), halos: k.halos.len().to_u32(), texts: k.texts.len().to_u32() } }
 
+pub fn Inked.count(k: Inked) -> u64 { k.icons.len() }
+
+/// Makes room for `n` more icons.
+pub fn Inked.reserve(mut k: Inked, n: u64) {
+    k.icons.reserve(n)
+    k.rows.reserve(n)
+    k.ends.reserve(n)
+}
+
+/// Ends the share of a symbol that is at row `y`.
+pub fn Inked.note(mut k: Inked, y: f64) {
+    k.rows.push(y.to_f32())
+    k.ends.push(k.ends_now())
+}
+
 pub fn Inked.append(mut k: Inked, more: Inked) {
     let by = k.ends_now()
     k.icons.append_copy(more.icons)
@@ -49,7 +64,7 @@ pub fn Inked.append(mut k: Inked, more: Inked) {
 priv fn slot_of(y: f32, slots: u64) -> u64 { std.num.min((std.f32.max(y + 128.0, 0.0) * 4.0).to_u64(), slots - 1) }
 
 /// The same with symbols sorted from the top of the screen down.
-pub fn Inked.downwards(k: Inked, height: f64) -> Inked {
+pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks } {
     let n = k.rows.len()
     if n < 2 { return k.clone() }
     // Counting into quarter pixels is quicker than comparing.
@@ -64,6 +79,12 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked {
         starts[s] += 1
     }
     let out = Inked.new()
+    if k.icons.len() == n && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() {
+        // One stamp each: many hands can deal them out.
+        out.icons = Vec.filled(n, k.icons[0])
+        std.tasks.par_for_chunks_mut(mut out.icons.view_of_mut(), 16384, { i, mut part => for j in 0..part.len() { part[j] = k.icons[order[i * 16384 + j].to_u64()] } })
+        return out
+    }
     out.icons.reserve(k.icons.len())
     for i in order {
         let at = i.to_u64()
@@ -216,7 +237,7 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
 @derive(Copy)
 pub struct Hung { base: bloodmap.gfx.Mat3, grain: f64, box: bloodmap.gfx.Bounds, room: bloodmap.gfx.Bounds }
 
-priv fn hang(s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hung> {
+pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hung> {
     let how = d.icon
     let turn = s.turn
     let road: Option<Road> = if how.lies { a.flat.clone() } else { a.seen.clone() }
@@ -293,17 +314,14 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
                 if icon_shown && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature }) }
                 if text_shown && laid is .Some(l) { for b in l.boxes { taken.notes.push(Note { box: b, place, sheet, feature }) } }
             }
-            if order is .Down {
-                ink.rows.push(a.y.to_f32())
-                ink.ends.push(ink.ends_now())
-            }
+            if order is .Down { ink.note(a.y) }
         }
     }
 }
 
 /// Paints the icon `s` hung at `h`; `clear` is how much of it the haze leaves. With `stretched` its
 /// content fills the box.
-priv fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool, woven: bool, mut ink: Inked) {
+pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool, woven: bool, mut ink: Inked) {
     let .Some(texture) = w.sprite else { return }
     let i = s.icon
     let opacity = s.opacity * clear
@@ -417,7 +435,9 @@ test "symbols further down cover those further up" {
         k.rows.push([30.0f32, 10.0, 20.0][i])
         k.ends.push(k.ends_now())
     }
-    let s = k.downwards(100.0)
-    let at = [if c is .Heat { field, .. } { field } else { 9 } for c in s.texts]
-    assert at[0] == 1 && at[1] == 2 && at[2] == 0
+    provide { std.tasks.Tasks.Deterministic } {
+        let s = k.downwards(100.0)
+        let at = [if c is .Heat { field, .. } { field } else { 9 } for c in s.texts]
+        assert at[0] == 1 && at[1] == 2 && at[2] == 0
+    }
 }

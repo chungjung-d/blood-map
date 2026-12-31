@@ -23,6 +23,7 @@ priv const DOT: str = "{\"id\":\"m\",\"type\":\"circle\",\"source\":\"data\",\"p
 priv const TINTED: str = "{\"id\":\"m\",\"type\":\"circle\",\"source\":\"data\",\"paint\":{\"circle-radius\":[\"get\",\"size\"],\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-opacity\":0.8}}"
 priv const ICON: str = "{\"id\":\"m\",\"type\":\"symbol\",\"source\":\"data\",\"layout\":{\"icon-image\":\"pin\"}}"
 priv const ICONS: str = "{\"id\":\"m\",\"type\":\"symbol\",\"source\":\"data\",\"layout\":{\"icon-image\":\"pin\",\"icon-allow-overlap\":true}}"
+priv const GROUPS: str = "{\"id\":\"m\",\"type\":\"circle\",\"source\":\"data\",\"paint\":{\"circle-radius\":[\"step\",[\"get\",\"point_count\"],5,2,12,100,18,1000,26],\"circle-color\":[\"case\",[\"has\",\"point_count\"],\"#3c78e6\",\"#e6463c\"],\"circle-stroke-width\":2,\"circle-stroke-color\":\"#fff\"}}"
 priv const SOLID: str = "{\"id\":\"b\",\"type\":\"fill-extrusion\",\"source\":\"data\",\"paint\":{\"fill-extrusion-height\":[\"get\",\"height\"],\"fill-extrusion-color\":\"#dcd8d0\",\"fill-extrusion-opacity\":0.9}}"
 
 priv fn cases() -> Vec<Case> {
@@ -32,6 +33,7 @@ priv fn cases() -> Vec<Case> {
         Case { name: "circles, zoomed in", layers: DOT, source: "", zoom: 15.0, pitch: 45.0, buildings: false }
         Case { name: "icons that make room", layers: ICON, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
         Case { name: "icons, all shown", layers: ICONS, source: "", zoom: 10.6, pitch: 0.0, buildings: false }
+        Case { name: "clusters", layers: GROUPS, source: ",\"cluster\":true", zoom: 10.6, pitch: 0.0, buildings: false }
         Case { name: "buildings", layers: SOLID, source: "", zoom: 14.5, pitch: 60.0, buildings: true }
         Case { name: "buildings, up close", layers: SOLID, source: "", zoom: 16.5, pitch: 75.0, buildings: true }
     ]
@@ -52,7 +54,12 @@ const FRAMES: u64 = 40
 priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodmap.style.Error, bloodmap.host.BadArgument, std.sys.IoError, image.Error } {
     let (w, h) = bloodmap.host.two(b.size, "x", "--size")?
     let t = std.time.Timer.start()
-    let data = if c.buildings { city(std.f64.sqrt(n.to_f64()).to_u64()) } else { towns(n) }
+    let how: Option<bloodmap.style.Clustering> = if c.source.is_empty() { .None } else {
+        let j: Option<std.json.Value> = try std.json.Value.parse("{\"type\":\"geojson\"${c.source}}")
+        let s: Option<bloodmap.style.Source> = if j is .Some(v) { try bloodmap.style.Source.from_json("data", v) } else { .None }
+        if s is .Some(x) { x.clustering.clone() } else { .None }
+    }
+    let data = if c.buildings { city(std.f64.sqrt(n.to_f64()).to_u64()) } else { gathered(n, how) }
     let world = world(move data, c.source, c.layers)?
     let setup = t.elapsed_ms()
     let compose: Vec<f64> = []

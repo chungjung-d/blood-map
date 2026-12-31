@@ -465,15 +465,65 @@ priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
     if sorted && d.props.has("icon-image") && d.props.has("text-field") { .Woven } else { .Placed }
 }
 
-/// Every symbol of layer `l` that might show, in placement order.
-priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool) -> Prepared needs { std.tasks.Tasks } {
+/// The one icon that all symbols of the layer are, when nothing about them differs from feature to
+/// feature but where they are.
+priv fn World.one_sign(w: World, d: Desk) -> Option<Sign> {
+    if d.props.has("text-field") || d.fit != "none" || !d.height.is_fixed() { return .None }
+    let same = true
+    d.props.map.for_each { k, e => if k.starts_with("icon-") && !(e is .Lit(_)) { same = false } }
+    if same { w.sign_of(d, d.props.names("icon-image", 0, w.nowhere), 0, w.nowhere) } else { .None }
+}
+
+/// Puts icon `s` wherever the features of `wanted` are, all of them, which are many as a rule. The
+/// room they take is only noted when it is `heeded`.
+priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
+    let box = s.box()
+    let up = d.height.fixed
+    let at: Option<(u32, u32)> = .None
+    let fit = Fit { mat: bloodmap.gfx.IDENTITY, to_world: bloodmap.gfx.IDENTITY, clip: bloodmap.tile.Box2.empty(), view: bloodmap.tile.Box2.empty(), unit: 1.0, scale: 1.0 }
+    for wish in wanted {
+        let place = d.places[wish.place.to_u64()]
+        let .Some(tile) = w.tiles.get_view(place.key) else { continue }
+        let src = tile.layers[wish.layer.to_u64()]
+        if at != .Some((wish.place, wish.layer)) {
+            fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
+            at = .Some((wish.place, wish.layer))
+        }
+        let f = wish.feature.to_u64()
+        let feature = src.features[f]
+        if !(feature.kind is .Point) {
+            for a in points_of(w, d, src, f, fit, up) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) }
+            continue
+        }
+        for part in feature.parts.0..feature.parts.1 { for p in src.part(part) { if d.anchor(w, fit, p, up) is .Some(a) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) } } }
+    }
+}
+
+priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
+    let .Some(h) = hang(s, box, a, d) else { return }
+    if heeded && !d.icon.quiet { taken.boxes.push(Held { box: h.room, strict: d.icon_over is .Never }) }
+    w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
+    if order is .Down { ink.note(a.y) }
+}
+
+/// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
+/// even when none minds the others; when it is `alone`, no other layer minds them.
+priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
     let wanted = wishes(w, l, d)
     let loose = is_loose(d) && !whole
     let order = order_of(d, w.nowhere)
-    let starts: Vec<u64> = [i * SYMBOLS for i in 0..(wanted.len() + SYMBOLS - 1) / SYMBOLS]
+    let one: Option<Sign> = if loose { w.one_sign(d) } else { .None }
+    let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
+    let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let out: Vec<Ready> = []
+        if one is .Some(s) {
+            let ink = Inked.new()
+            let taken = Taken.new(1.0, 1.0)
+            w.stamp_all(d, s, wanted[from..std.num.min(from + share, wanted.len())], order, !alone, mut taken, mut ink)
+            return (out, ink, move taken.boxes)
+        }
         for i in from..std.num.min(from + SYMBOLS, wanted.len()) {
             match move ready(w, d, wanted[i]) {
                 .Some(r) => out.push(move r)
@@ -491,6 +541,9 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
     let all: Vec<Ready> = []
     let ink = Inked.new()
     let boxes: Vec<Held> = []
+    let many: u64 = 0
+    for p in parts { many += p.1.count() }
+    ink.reserve(many)
     for (some, more, held) in move parts {
         all.append_move(move some)
         ink.append(more)
@@ -506,7 +559,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, false) })
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, false, i == layers[0]) })
     let taken = Taken.new(shot.width, shot.height)
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
@@ -530,7 +583,7 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
 
 /// Where the symbols of `layers` are, by layer.
 pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true) })
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true, false) })
     let taken = Taken.new(shot.width, shot.height)
     taken.watched = true
     let out: Map<u64, Vec<Note>> = Map.new()
