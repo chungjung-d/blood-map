@@ -3,11 +3,11 @@ Package {
     version: "0.1.0"
     entry: "bloodmap.app.main"
     deps: [
-        Dep { name: "bloodmap" },
-        Dep { name: "bloodmap.web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
+        Dep { name: "bloodmap.web", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
-        Dep { name: "bloodmap.sample" },
+        Dep { name: "bloodmap.sample", caps: [.Fs, .Scheduler] },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
     ]
 }

@@ -1,8 +1,9 @@
 Package {
     name: "bloodmap.web"
     version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
-        Dep { name: "bloodmap" },
+        Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
 }

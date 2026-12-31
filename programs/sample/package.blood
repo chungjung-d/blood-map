@@ -2,6 +2,6 @@ Package {
     name: "bloodmap.sample"
     version: "0.1.0"
     deps: [
-        Dep { name: "bloodmap" },
+        Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
     ]
 }

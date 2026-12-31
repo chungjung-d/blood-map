@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "bloodmap.bench.main"
     deps: [
-        Dep { name: "bloodmap" },
-        Dep { name: "bloodmap.sample" },
+        Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
+        Dep { name: "bloodmap.sample", caps: [.Fs, .Scheduler] },
         Dep { name: "image", source: .Blood },
     ]
 }
