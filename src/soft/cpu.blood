@@ -555,7 +555,7 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
             .Dots { from: d0, to: d1 } => {
                 for i in std.num.max(d0, p.lo)..std.num.min(d1, p.hi) {
                     let d = list.dots[i]
-                    let r = d.r + d.rim + 0.5
+                    let r = d.r + d.rim
                     note(mut out, cmd, i, (d.y - r).to_f64(), (d.y + r).to_f64())
                 }
             }
@@ -584,7 +584,7 @@ priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32,
     match cmd {
         .Dots { .. } => {
             let d = list.dots[i]
-            let reach = d.r + d.rim + 0.5
+            let reach = d.r + d.rim
             d.y + reach > y0 && d.y - reach < y1
         }
         .Faces { .. } => list.faces[i].y1 > y0 && list.faces[i].y0 < y1

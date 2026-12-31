@@ -63,8 +63,14 @@ priv fn touched(x0: f32, y0: f32, x1: f32, y1: f32, w: u64, h: u64) -> (u64, u64
     (a, b, std.num.max(a, c), std.num.max(b, d))
 }
 
-/// Pixels a dot reaches out from its middle.
-priv fn reach(d: bloodmap.gfx.Dot) -> f32 { d.r + d.rim + 0.5 }
+/// Pixels a dot reaches out from its middle. Its last pixel fades.
+priv fn reach(d: bloodmap.gfx.Dot) -> f32 { d.r + d.rim }
+
+/// From 0 to 1 without a kink at either end.
+priv fn eased(x: f32) -> f32 {
+    let t = std.f32.clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// Paints the dots that `runs` names on a band `w` by `h` whose first row is `top`.
 pub fn dots(mut px: [u32], w: u64, h: u64, top: f32, list: bloodmap.gfx.List, runs: [u32]) {
@@ -84,7 +90,7 @@ pub fn dots(mut px: [u32], w: u64, h: u64, top: f32, list: bloodmap.gfx.List, ru
             shown.push(i)
             if d.soft > 0.0 || d.ink >> 24 != 255 || (d.rim > 0.0 && d.edge >> 24 != 255) { continue }
             // The square inside the disc.
-            let q = (d.r + d.rim - 0.5) * 0.7071
+            let q = (d.r + d.rim - 1.0) * 0.7071
             veil.cover(d.x - q, y - q, d.x + q, y + q)
         }
         shown.reverse()
@@ -100,9 +106,11 @@ priv fn dot(mut px: [u32], w: u64, h: u64, top: f32, d: bloodmap.gfx.Dot) {
     let edge = d.edge | 0xff000000
     let ink_a = (d.ink >> 24).to_f32() / 255.0
     let edge_a = if d.rim > 0.0 { (d.edge >> 24).to_f32() / 255.0 } else { ink_a }
-    let fade = 1.0 / (1.0 + d.soft)
+    // How wide the fading border is, inside the edge of the rim and inside that of the disc.
+    let soft = std.f32.max(d.soft, 1.0)
+    let fade = 1.0 / soft
     // Inside this radius a pixel is ink and nothing else.
-    let core = std.f32.max(if d.soft > 0.0 { 0.0 } else { d.r - 0.5 }, 0.0)
+    let core = std.f32.max(d.r - soft, 0.0)
     for y in y0..y1 {
         let dy = y.to_f32() + 0.5 - cy
         let left = out * out - dy * dy
@@ -124,9 +132,9 @@ priv fn dot(mut px: [u32], w: u64, h: u64, top: f32, d: bloodmap.gfx.Dot) {
             if x >= a && x < b { continue }
             let dx = x.to_f32() + 0.5 - d.x
             let r = std.f32.sqrt(dx * dx + dy * dy)
-            let cover = std.f32.clamp((out - r) * fade, 0.0, 1.0)
+            let cover = eased((out - r) * fade)
             if cover <= 0.0 { continue }
-            let mid = if d.rim > 0.0 { std.f32.clamp(d.r + 0.5 - r, 0.0, 1.0) } else { 1.0 }
+            let mid = if d.rim > 0.0 { eased((d.r - r) * fade) } else { 1.0 }
             let src = if mid >= 1.0 { ink } else if mid <= 0.0 { edge } else { over(edge, ink, weight(mid)) }
             px[row + x] = over(px[row + x], src, weight(cover * (edge_a + (ink_a - edge_a) * mid)))
         }

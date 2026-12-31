@@ -70,11 +70,23 @@ priv fn wraps_anywhere(c: u32) -> bool {
     (c >= 0x2e80 && c <= 0x312f) || (c >= 0x3190 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff)
 }
 
-priv fn may_break_after(text: Vec<Item>, i: u64) -> bool {
+/// Whether a line may end after character `i`, and how bad that would be.
+priv fn break_after(text: Vec<Item>, i: u64, spaced: bool) -> Option<f64> {
+    if i + 1 >= text.len() { return .None }
     let c = text[i].cp
-    if c == ' ' || c == '-' || c == '/' || c == 0x200b || c == 0xb7 { return true }
-    i + 1 < text.len() && wraps_anywhere(c) && wraps_anywhere(text[i + 1].cp)
+    let next = text[i + 1].cp
+    let anywhere = wraps_anywhere(c)
+    let usual = c == ' ' || c == '&' || c == ')' || c == '+' || c == '-' || c == '/' || c == 0xad || c == 0xb7 || c == 0x200b || c == 0x2010 || c == 0x2013 || c == 0x2027
+    if !(usual || anywhere || text[i].picture > 0 || (next == '(' && i + 2 < text.len())) { return .None }
+    let cost: f64 = 0.0
+    // Where a text says itself where it may break, other places are second best.
+    if anywhere && spaced { cost += 150.0 }
+    if c == '(' || c == 0xff08 { cost += 50.0 }
+    if next == ')' || next == 0xff09 { cost += 50.0 }
+    .Some(cost * cost)
 }
+
+priv fn is_blank(c: u32) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
 /// Scripts whose characters stand upright one below the other in vertical text.
 pub fn stands_upright(c: u32) -> bool {
@@ -106,6 +118,7 @@ priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
     let forced = text.any { c => c.cp == '\n' }
     if !forced && (max <= 0.0 || total <= max) { return [text.len()] }
     let target = if max > 0.0 { total / std.f64.max(std.f64.ceil(total / max), 1.0) } else { 1.0e9 }
+    let spaced = text.any { c => c.cp == 0x200b }
     // Shortest path over candidate breaks, by squared distance from the target width.
     let ends: Vec<u64> = [0]
     let xs: Vec<f64> = [0.0]
@@ -113,15 +126,17 @@ priv fn wrap(text: Vec<Item>, s: Setting) -> Vec<u64> {
     let from: Vec<u64> = [0]
     let x = 0.0
     for i in 0..text.len() {
-        x += text[i].advance(s)
+        // Spaces do not make a line any longer.
+        if !is_blank(text[i].cp) { x += text[i].advance(s) }
         let last = i + 1 == text.len()
         let hard = text[i].cp == '\n'
-        if !last && !hard && !may_break_after(text, i) { continue }
+        let price = break_after(text, i, spaced)
+        if !last && !hard && price.is_none() { continue }
         let best = 1.0e300
         let via: u64 = 0
         for k in 0..ends.len() {
             let gap = x - xs[k] - target
-            let slack = if last && gap < 0.0 { gap * gap / 2.0 } else { gap * gap }
+            let slack = if last { if gap < 0.0 { gap * gap / 2.0 } else { gap * gap * 2.0 } } else { gap * gap + (price ?? 0.0) }
             if costs[k] + slack < best {
                 best = costs[k] + slack
                 via = k

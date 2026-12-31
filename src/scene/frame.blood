@@ -77,15 +77,18 @@ pub fn pattern_map(shot: Shot, ratio: f64) -> bloodmap.gfx.Mat3 {
 priv fn background(w: World, props: Props, shot: Shot, mut list: bloodmap.gfx.List) {
     let color = faded(props.color("background-color", bloodmap.color.BLACK, 0, w.nowhere), props.num("background-opacity", 1.0, 0, w.nowhere))
     let from = list.mark()
+    let picture = props.names("background-pattern", 0, w.nowhere)
     if w.sprite is .Some(sheet) {
-        if w.icon(props.names("background-pattern", 0, w.nowhere)) is .Some(i) {
+        if w.icon(picture) is .Some(i) {
             screen_ring(shot, mut list)
             let ink = if i.sdf { bloodmap.gfx.packed(props.color("background-color", bloodmap.color.BLACK, 0, w.nowhere)) } else { 0 }
             list.cmds.push(.Pattern { from, to: list.mark(), texture: sheet, src: i.src, inv: pattern_map(shot, i.ratio), opacity: props.num("background-opacity", 1.0, 0, w.nowhere), ink })
             return
         }
     }
-    if list.cmds.is_empty() {
+    // A picture that is missing is not made up for by a colour.
+    if !picture.is_empty() || color.a <= 0.0 { return }
+    if color.a >= 1.0 {
         list.cmds.push(.Clear(color))
         return
     }

@@ -178,6 +178,10 @@ pub struct Desk {
     text: Stance
     icon: Stance
     on_line: bool
+    /// Text size close up, which sets the distances along lines.
+    top_size: Dial
+    /// The deepest zoom level of the source.
+    deepest: u64
     /// Where on a line: only in its middle?
     centred: bool
     /// Labels stay inside the tile they come from.
@@ -239,6 +243,8 @@ priv fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> De
         text: w.stance(props, "text", cam, on_line, true),
         icon: w.stance(props, "icon", cam, on_line, false),
         on_line,
+        top_size: Props.new(l, bloodmap.style.Moment { zoom: 18.0, ..w.moment(cam) }, w.nowhere).dial("text-size", 16.0),
+        deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
         centred: placement == "line-center",
         fenced: props.flag("symbol-avoid-edges", false, 0, w.nowhere),
         text_over: overlap_of(props, "text", w.nowhere),
@@ -379,8 +385,7 @@ pub struct Ready {
     text_pad: f64
     /// Degrees clockwise, as radians.
     turn: f64
-    max_angle: f64
-    /// Device pixels between repeats of one name.
+    /// Tile units between repeats of one name on lines.
     apart: f64
     ink: bloodmap.color.Rgba
     halo_ink: bloodmap.color.Rgba
@@ -399,7 +404,8 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
     let props = d.props
     let cam = d.cam
     let fit = Fit.new(place, src.extent, cam, d.stage.ground, d.stage.seen)
-    let on_line = d.on_line && !(src.features[f].kind is .Point)
+    let on_line = d.on_line
+    if on_line && src.features[f].kind is .Point { return .None }
     let spacing = props.num("symbol-spacing", 250.0, f, src)
     let size = std.f64.max(props.num("text-size", 16.0, f, src), 0.01)
     // Most points are off screen; shaping them would be wasted.
@@ -414,13 +420,30 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
         let .Some(text) = w.spell(words, size, mut pictures, mut tints) else { return .None }
         options = options_of(d, text, f, src)
     }
-    if on_line {
-        let need = if options.len() > 0 && (d.text.turns || d.text.steps) { (options[0].x1 - options[0].x0) * size / EM / fit.unit } else { 0.0 }
-        anchors = roads_of(w, d, src, f, fit, up, spacing, need)
-        if anchors.is_empty() { return .None }
-    }
     let sign = w.sign_of(d, words.icon, f, src)
     if options.is_empty() && sign.is_none() { return .None }
+    if on_line {
+        // Tiles are worked out for whole zoom levels; in between everything grows.
+        let whole = place.id.z >= d.deepest
+        let level = if whole { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }
+        let unit = 512.0 * std.f64.exp2(level) * fit.to_world.a
+        let top = d.top_size.at(18.0, f, src)
+        let long = if options.is_empty() { 0.0 } else { options[0].x1 - options[0].x0 }
+        if sign is .Some(s) {
+            let b = s.box()
+            long = std.f64.max(long, b.x1 - b.x0)
+        }
+        let row = Row {
+            spacing: spacing / unit
+            label: long * top / EM / unit
+            before: 2.0 * top / unit
+            window: if options.is_empty() { 0.0 } else { 0.6 * top / unit }
+            bend: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0
+            middle: d.centred
+        }
+        anchors = roads_of(w, d, src, f, fit, up, row, if d.deepest == 0 { std.f64.exp2(std.f64.clamp(level, 0.0, 18.0)) } else { 1.0 })
+        if anchors.is_empty() { return .None }
+    }
     let opacity = props.num("text-opacity", 1.0, f, src)
     .Some(Ready {
         text: words.text(),
@@ -433,8 +456,7 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
         size: size / EM,
         text_pad: props.num("text-padding", 2.0, f, src) * cam.scale,
         turn: props.num("text-rotate", 0.0, f, src) * std.f64.PI / 180.0,
-        max_angle: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0,
-        apart: spacing / 2.0 * cam.scale,
+        apart: spacing / 2.0 / (512.0 * std.f64.exp2(if place.id.z >= d.deepest { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }) * fit.to_world.a),
         ink: faded(props.color("text-color", bloodmap.color.BLACK, f, src), opacity),
         halo_ink: faded(props.color("text-halo-color", bloodmap.color.CLEAR, f, src), opacity),
         // Distance fields reach no further.
@@ -506,6 +528,24 @@ priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: 
     if order is .Down { ink.note(a.y) }
 }
 
+/// Leaves out symbols on lines that are too close to an earlier one with the same text.
+priv fn spread_out(mut all: Vec<Ready>) {
+    let used: Map<str, Vec<bloodmap.tile.Pt>> = Map.new()
+    for i in 0..all.len() {
+        let r = all[i]
+        if r.text.is_empty() { continue }
+        let kept: Vec<Anchor> = []
+        for a in r.anchors {
+            let key = "${r.origin.0}/${a.cell}/${r.text}"
+            let near = if used.get_view(key) is .Some(at) { at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < r.apart }) } else { false }
+            if near { continue }
+            used.push_entry(key, a.at)
+            kept.push(a.clone())
+        }
+        all[i].anchors = move kept
+    }
+}
+
 /// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
 /// even when none minds the others; when it is `alone`, no other layer minds them.
 priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
@@ -549,6 +589,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
         ink.append(more)
         boxes.append_copy(held)
     }
+    if d.on_line { spread_out(mut all) }
     if loose {
         if order is .Down { ink = ink.downwards(on.cam.height.to_f64() * on.cam.scale) }
         return .Placed { ink, boxes }

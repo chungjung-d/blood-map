@@ -148,9 +148,8 @@ priv fn upright_marks(s: Shaped, base: bloodmap.gfx.Mat3, grain: f64) -> Vec<Mar
     out
 }
 
-/// Sets glyphs along a line around `road.at`; `.None` when they do not fit or the line bends too
-/// much. `plane` takes the plane of the line to the screen, and `k` is its units to a glyph unit.
-priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f64, how: Stance, turn: f64, max_angle: f64, bearing: f64) -> Option<Vec<Mark>> {
+/// Sets glyphs along a line around `road.at`; `.None` when they do not fit. `plane` takes the plane of the line to the screen, and `k` is its units to a glyph unit.
+priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f64, how: Stance, turn: f64, bearing: f64) -> Option<Vec<Mark>> {
     let path = road.path
     let middle = road.at
     let total = path.at[path.at.len() - 1]
@@ -170,7 +169,6 @@ priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f
     if from - more * k / 2.0 < 0.0 || to + more * k / 2.0 > total { return .None }
     let slid = -more / 2.0
     let out: Vec<Mark> = []
-    let before: Option<f64> = .None
     for i in 0..s.spots.len() {
         let g = s.spots[i]
         let mid = g.mid
@@ -181,22 +179,11 @@ priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f
         let along = if flip { middle - mid * k } else { middle + mid * k }
         let (x, y, dir) = path.point(along)
         let angle = if flip { dir + std.f64.PI } else { dir }
-        if before is .Some(last) {
-            let bend = std.f64.rem_euclid(angle - last + std.f64.PI, std.f64.TAU) - std.f64.PI
-            if std.f64.abs(bend) > max_angle { return .None }
-        }
-        before = .Some(angle)
         let own = if how.steps { if how.lies { bearing } else { 0.0 } } else { angle } + turn
         let at = plane.after(bloodmap.gfx.place(x, y, own, k))
         if down && g.stands { mark_of(g, i, at.after(bloodmap.gfx.place(0.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out) } else { mark_of(g, i, at, g.x - g.mid, g.y, grain, mut out) }
     }
     .Some(out)
-}
-
-/// Whether the same text already sits within `apart` of the point.
-priv fn repeats(seen: Map<str, Vec<(f64, f64)>>, text: str, x: f64, y: f64, apart: f64) -> bool {
-    let .Some(at) = seen.get_view(text) else { return false }
-    at.any { p => std.f64.hypot(p.0 - x, p.1 - y) < apart }
 }
 
 /// Whether all of `b` is inside the fence.
@@ -224,7 +211,7 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
             let k = if how.lies { grain * a.far / d.cam.scale / a.unit } else { grain }
             let plane = moved(if how.lies { a.mat } else { bloodmap.gfx.IDENTITY }, how.by, 1.0)
             let .Some(road) = (if how.lies { a.flat } else { a.seen }) else { return .None }
-            let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, r.max_angle, bearing) else { return .None }
+            let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, bearing) else { return .None }
             return .Some(Laid { boxes: [m.bounds for m in marks], marks })
         }
     }
@@ -261,12 +248,9 @@ pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hun
 /// Gives the symbols of one layer their places, first come first served. Boxes in `taken` are
 /// respected and extended.
 priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Taken, mut ink: Inked) {
-    let used: Map<str, Vec<(f64, f64)>> = Map.new()
     let fits_icon = d.fit != "none"
     for r in all {
         for a in r.anchors {
-            let on_line = a.flat.is_some() || a.seen.is_some()
-            if on_line && !r.text.is_empty() && repeats(used, r.text, a.x, a.y, r.apart) { continue }
             // Text: the first option that fits.
             let laid: Option<Laid> = .None
             let chosen: u64 = 0
@@ -296,7 +280,6 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
             let text_shown = has_text && fits && (!has_icon || icon_fits || d.icon.optional)
             let icon_shown = has_icon && icon_fits && (!has_text || fits || d.text.optional)
             if !text_shown && !icon_shown { continue }
-            if on_line && !r.text.is_empty() { used.push_entry(r.text.clone(), (a.x, a.y)) }
             if icon_shown {
                 if hung is .Some(h) {
                     if !d.icon.quiet { taken.add(h.room, d.icon_over) }

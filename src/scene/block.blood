@@ -2,7 +2,7 @@
 namespace bloodmap.scene
 
 /// The part of segment `a`-`b` inside `box`, by Liang-Barsky.
-priv fn trimmed(box: bloodmap.tile.Box2, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> Option<(bloodmap.tile.Pt, bloodmap.tile.Pt)> {
+pub fn trimmed(box: bloodmap.tile.Box2, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> Option<(bloodmap.tile.Pt, bloodmap.tile.Pt)> {
     let dx = b.x - a.x
     let dy = b.y - a.y
     let t0 = 0.0
