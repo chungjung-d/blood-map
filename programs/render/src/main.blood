@@ -110,7 +110,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live } {
         provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
-                provide { bloodmap.host.Files.Cached(bloodmap.host.cache_dir()) } {
+                provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
                     try {
                         render(cli.parse<Render>(std.os.args())?)?
                         0

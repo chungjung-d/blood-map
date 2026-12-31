@@ -2,6 +2,6 @@ Package {
     name: "bloodmap.sample"
     version: "0.1.0"
     deps: [
-        Dep { name: "bloodmap", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
+        Dep { name: "bloodmap" },
     ]
 }

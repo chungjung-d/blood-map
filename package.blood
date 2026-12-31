@@ -4,8 +4,6 @@ Package {
     deps: [
         Dep { name: "image", source: .Blood },
         Dep { name: "proto", source: .Blood },
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
-        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true },
         Dep { name: "text.font", source: .Blood },
     ]
 }

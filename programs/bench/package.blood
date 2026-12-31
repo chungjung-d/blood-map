@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "bloodmap.bench.main"
     deps: [
-        Dep { name: "bloodmap", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
-        Dep { name: "bloodmap.sample", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
+        Dep { name: "bloodmap" },
+        Dep { name: "bloodmap.sample" },
         Dep { name: "image", source: .Blood },
     ]
 }

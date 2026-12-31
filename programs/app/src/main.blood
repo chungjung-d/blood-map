@@ -290,7 +290,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost } {
         provide { http.Client.Reactor(http.ClientReactorConfig.default()), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
-                provide { bloodmap.host.Files.Cached(bloodmap.host.cache_dir()) } {
+                provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
                     try {
                         let o = cli.parse<Open>(std.os.args())?
                         let fly = bloodmap.host.number(o.fly, "--fly")?
