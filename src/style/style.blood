@@ -25,6 +25,9 @@ pub struct Layer {
 /// A property on its way from an earlier value to the one in `Layer.props`.
 pub struct Fade { pub from: Expr, pub start: f64, pub span: f64 }
 
+/// A font file and the characters it is for, as ranges with both ends included.
+pub struct FontFile { pub url: str, pub ranges: Vec<(u32, u32)> }
+
 pub struct Style {
     pub name: str
     pub sources: Vec<Source>
@@ -32,6 +35,8 @@ pub struct Style {
     /// Prefix of the icon names and address of every sprite.
     pub sprites: Vec<(str, str)>
     pub glyphs: str
+    /// Font files for the names in `text-font`.
+    pub fonts: Map<str, Vec<FontFile>>
     pub center: Option<(f64, f64)>
     pub zoom: Option<f64>
     pub bearing: f64
@@ -238,6 +243,44 @@ pub fn read_terrain(j: std.json.Value) -> Option<(str, f64)> {
     if source.is_empty() { .None } else { .Some((source, number_of(t, "exaggeration", 1.0))) }
 }
 
+/// A range such as `U+26`, `U+0-7F` or `U+4??`.
+priv fn unicode_range(text: str) -> Option<(u32, u32)> {
+    let bare = text.trim().replace("u+", "U+")
+    if !bare.starts_with("U+") { return .None }
+    let digits = bare.replace("U+", "")
+    let ends = digits.split("-")
+    let hex: (str, str) = (ends[0].replace("?", "0"), if ends.len() > 1 { ends[1].clone() } else { ends[0].replace("?", "F") })
+    let from: Option<u64> = try std.num.parse_u64_radix(hex.0, 16)
+    let to: Option<u64> = try std.num.parse_u64_radix(hex.1, 16)
+    if from is .Some(a) && to is .Some(b) && a <= b && b <= 0x10ffff { .Some((a.to_u32(), b.to_u32())) } else { .None }
+}
+
+/// The `font-faces` of a style.
+priv fn read_fonts(j: std.json.Value, mut warnings: Vec<str>) -> Map<str, Vec<FontFile>> {
+    let out: Map<str, Vec<FontFile>> = Map.new()
+    let .Some(.Object { keys, values }) = j.get_view("font-faces") else { return out }
+    for i in 0..keys.len() {
+        let v = values.get(i)
+        let files: Vec<FontFile> = []
+        let one = v.as_str()
+        if one is .Some(url) { files.push(FontFile { url, ranges: [(0, 0x10ffff)] }) }
+        let count = if v.is_array() { v.len() } else { 0 }
+        for k in 0..count {
+            let .Some(f) = v.at_view(k) else { continue }
+            let ranges: Vec<(u32, u32)> = []
+            if f.get_view("unicode-range") is .Some(all) {
+                for n in 0..all.len() {
+                    let text = if all.at_view(n) is .Some(t) { t.as_str() ?? "" } else { "" }
+                    if unicode_range(text) is .Some(r) { ranges.push(r) } else { note(mut warnings, "font `${keys.get(i)}`: the range `$text` is not understood") }
+                }
+            } else { ranges.push((0, 0x10ffff)) }
+            files.push(FontFile { url: text_of(f, "url"), ranges })
+        }
+        out.insert(keys.get(i).clone(), files)
+    }
+    out
+}
+
 priv fn read_sprites(j: std.json.Value) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     let .Some(s) = j.get_view("sprite") else { return out }
@@ -301,6 +344,7 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         layers,
         sprites: read_sprites(j),
         glyphs: text_of(j, "glyphs"),
+        fonts: read_fonts(j, mut warnings),
         center,
         zoom,
         bearing: number_of(j, "bearing", 0.0),
@@ -315,4 +359,11 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         state,
         warnings,
     }
+}
+
+test "font files and the characters they are for" {
+    let w: Vec<str> = []
+    let j = std.json.Value.parse(r#"{"font-faces":{"A":"a.ttf","B":[{"url":"k.ttf","unicode-range":["U+1780-17FF","U+4??","nope"]}]}}"#)?
+    let f = read_fonts(j, mut w)
+    assert f.get("A")?[0].ranges == [(0, 0x10ffff)] && f.get("B")?[0].ranges == [(0x1780, 0x17ff), (0x400, 0x4ff)] && w.len() == 1
 }

@@ -146,7 +146,7 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
                 for part in words.parts {
                     for c in code_points(part.text) {
-                        if c > 0xffff { continue }
+                        if c > 0xffff && w.style.fonts.is_empty() { continue }
                         let r = GlyphRange { stack: part.stack.clone(), from: c - c % 256 }
                         if !loaded.contains(r) { want.insert(r) }
                     }

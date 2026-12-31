@@ -1,0 +1,54 @@
+/// MapLibre tile decoding. The tiles are test tiles of the MapLibre Tile specification, which lists
+/// what is in them.
+namespace bloodmap.tile
+
+priv fn digit(c: u8) -> u8 { if c > 57 { c - 87 } else { c - 48 } }
+
+priv fn bytes_of(hex: str) -> Vec<u8> {
+    [digit(hex.byte(i * 2)) * 16 + digit(hex.byte(i * 2 + 1)) for i in 0..hex.len() / 2]
+}
+
+test "a polygon with a hole, packed by FastPFOR" {
+    let l = decode_mlt(bytes_of("4601066c617965723140010404300101080000000000000082320101080000000000000082336102080102000000000000838213410c1000000000bbe4e8968b8be494a8a7bb93"))?.layers[0].clone()
+    assert l.name == "layer1" && l.extent == 64.0 && l.features.len() == 1 && l.features[0].kind == .Polygon
+    let ring = l.part(0)
+    assert ring.len() == 4 && ring[0].x == 11.0 && ring[0].y == 52.0 && ring[2].x == 71.0 && ring[3].x == 11.0
+    assert signed_area(ring) > 0.0 && signed_area(l.part(1)) < 0.0
+}
+
+test "columns that share a compressed dictionary" {
+    let l = decode_mlt(bytes_of("6501066c61796572314002041e056e616d653a021d0264651d02656e023002010100134202021a540835020202020115000203414141360201011e1100010f0000000000000000000000000000000200600102ff0122020101000200600102ff012202010100"))?.layers[0].clone()
+    assert l.prop(0, "name:de").text() == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" && l.prop(0, "name:en").text().len() == 30
+}
+
+test "ids that are steps from one another, with one missing" {
+    let l = decode_mlt(bytes_of("3201066c61796572314002010400600502ff1b10220405c80102080202306202020105050013420a0a1a540000000000000000"))?.layers[0].clone()
+    assert [f.id for f in l.features if f.has_id] == [100.0, 101.0, 105.0, 106.0] && !l.features[2].has_id
+}
+
+test "vertices along a Z-order curve" {
+    let l = decode_mlt(bytes_of("3601066c61796572314001040430020101013202010110202e04040210010f000214861010050000404040404040404040404040404040"))?.layers[0].clone()
+    let line = l.part(0)
+    assert l.features[0].kind == .Line && line.len() == 16 && line[3].x == 8.0 && line[3].y == 8.0 && line[15].x == 24.0 && line[15].y == 24.0
+}
+
+test "blocks of 256 numbers with the rest after them" {
+    let l = decode_mlt(bytes_of("a10101066c6179657231400204130376616c0330610208018102000000000080820120610208018102000000000080820113410208000000000000d49a00608102041dffff01100181025800000100000000112492492449249249924924922492492449249249924924922492492449249249924924922492492449249249924924922492492449249249924924922492492400000002000000020000000000000081"))?.layers[0].clone()
+    assert l.features.len() == 257 && l.prop(2, "val").same(.Num(2.0)) && l.prop(256, "val").same(.Num(1.0))
+}
+
+test "damaged MapLibre tiles fail instead of trapping" {
+    let bytes = bytes_of("3f01066c61796572314001040530020303020304310202020302320201010133020303030203134216166e0a2822210c67051e20043802752410172424201914")
+    assert decode_mlt(bytes)?.layers[0].features.len() == 3
+    for cut in 1..bytes.len() {
+        let one = bytes.clone()
+        one.truncate(cut)
+        assert (try decode_mlt(one)).is_err()
+        let other = bytes.clone()
+        other[cut] = other[cut] ^ 0xff
+        let result: Result<Tile, DecodeError> = try decode_mlt(other)
+        assert result.is_ok() || result.is_err()
+    }
+    // A frame of another version is none of our business.
+    assert decode_mlt([2, 9, 0])?.layers.is_empty()
+}

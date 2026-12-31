@@ -1,0 +1,396 @@
+/// MapLibre tiles, version 1: columns of ids, properties and geometry.
+///
+/// See https://maplibre.org/maplibre-tile-spec/. Frames of other versions are skipped, as the
+/// specification asks.
+namespace bloodmap.tile
+
+/// Decodes a MapLibre tile, gzip-wrapped or plain.
+pub fn decode_mlt(bytes: [u8]) -> Tile fails { DecodeError } {
+    if bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        let plain = std.compress.gzip.decompress(bytes, LIMITS.max_message_bytes) catch { _ => fail .Gzip }
+        return frames(plain)?
+    }
+    frames(bytes)?
+}
+
+priv fn frames(data: [u8]) -> Tile fails { DecodeError } {
+    let layers: Vec<Layer> = []
+    let r = Reel { at: 0, end: data.len() }
+    while r.at < r.end {
+        let size = r.varint(data)?
+        if size == 0 || size > r.end - r.at { fail .Mlt { at: r.at } }
+        let body = Reel { at: r.at + 1, end: r.at + size }
+        if data[r.at] == 1 { layers.push(read_columns(mut body, data)?) }
+        r.at += size
+    }
+    Tile.new(move layers)
+}
+
+/// The type of a column without the bit that says whether values can be missing.
+const ID: u8 = 0
+const LONG_ID: u8 = 2
+const GEOMETRY: u8 = 4
+const BOOL: u8 = 10
+const INT: u8 = 16
+const UINT: u8 = 18
+const LONG: u8 = 20
+const ULONG: u8 = 22
+const FLOAT: u8 = 24
+const DOUBLE: u8 = 26
+const STRING: u8 = 28
+const SHARED: u8 = 30
+
+/// Roles of streams.
+const TYPES: u8 = 0x10
+const SINGLE_DICT: u8 = 0x11
+const SHARED_DICT: u8 = 0x12
+const FSST: u8 = 0x15
+const VERTEX_AT: u8 = 0x20
+const INDEX: u8 = 0x21
+const STRING_AT: u8 = 0x22
+const LENGTHS: u8 = 0x30
+const GEOMETRIES: u8 = 0x31
+const PARTS: u8 = 0x32
+const RINGS: u8 = 0x33
+const TRIANGLES: u8 = 0x34
+const SYMBOLS: u8 = 0x35
+const ENTRIES: u8 = 0x36
+
+priv struct Column { code: u8, name: str, children: Vec<(bool, str)> }
+
+/// Which entry of `Layer.values` each feature has for key `key`.
+priv struct Tags { key: u32, at: Vec<u32> }
+
+const MISSING: u32 = std.u32.MAX
+
+priv fn read_columns(mut r: Reel, data: [u8]) -> Layer fails { DecodeError } {
+    let name = r.text(data)?
+    let extent = r.varint(data)?
+    if name.is_empty() || extent == 0 || extent > 2_147_483_648 { fail .Mlt { at: r.at } }
+    let l = Layer.new(name, extent.to_f64())
+    let columns: Vec<Column> = []
+    let n = r.count(data)?
+    for _ in 0..n {
+        let code = r.byte(data)?
+        let c = Column { code, name: if code > GEOMETRY { r.text(data)? } else { "" }, children: [] }
+        if code == SHARED {
+            let many = r.count(data)?
+            for _ in 0..many {
+                let kind = r.byte(data)?
+                if kind >> 1 != STRING >> 1 { fail .Mlt { at: r.at } }
+                let child = r.text(data)?
+                c.children.push((kind & 1 == 1, "${c.name}$child"))
+            }
+        }
+        columns.push(move c)
+    }
+    let ids: Vec<f64> = []
+    let has: Vec<bool> = []
+    let tags: Vec<Tags> = []
+    let done = false
+    for c in columns {
+        let open = c.code & 1 == 1
+        match c.code & 254 {
+            GEOMETRY => {
+                if open || done { fail .Mlt { at: r.at } }
+                done = true
+                read_shapes(mut l, mut r, data)?
+            }
+            ID | LONG_ID => {
+                if !ids.is_empty() { fail .Mlt { at: r.at } }
+                let here = r.presence(data, open)?
+                let s = r.stream(data, false)?
+                let all = s.ints(data, c.code & 254 == LONG_ID, false)?
+                let i: u64 = 0
+                for f in 0..(if here is .Some(h) { h.len() } else { all.len() }) {
+                    let given = if here is .Some(h) { h[f] } else { true }
+                    if given && i >= all.len() { fail .Mlt { at: r.at } }
+                    has.push(given)
+                    ids.push(if given { all[i].to_f64() } else { 0.0 })
+                    if given { i += 1 }
+                }
+                if i != all.len() { fail .Mlt { at: r.at } }
+            }
+            STRING => {
+                let streams = r.count(data)?
+                let here = r.presence(data, open)?
+                let (from, codes) = read_strings(mut l, mut r, data, if open && streams > 0 { streams - 1 } else { streams })?
+                tags.push(l.column(c.name, here, from, codes, r.at)?)
+            }
+            SHARED => {
+                let streams = r.count(data)?
+                let (from, count, taken) = read_dictionary(mut l, mut r, data)?
+                for (may_miss, key) in c.children {
+                    let own: u64 = if may_miss { 2 } else { 1 }
+                    if r.count(data)? != own { fail .Mlt { at: r.at } }
+                    taken += own
+                    let here = r.presence(data, may_miss)?
+                    let codes = r.expect(data, STRING_AT)?.ints(data, false, false)?
+                    if codes.any({ i => i >= count }) { fail .Mlt { at: r.at } }
+                    tags.push(l.column(key, here, from, codes, r.at)?)
+                }
+                // An encoder that is out there counts one too many.
+                if streams != taken && streams != taken + 1 { fail .Mlt { at: r.at } }
+            }
+            kind => {
+                let here = r.presence(data, open)?
+                let s = r.stream(data, kind == BOOL)?
+                let from = l.values.len()
+                match kind {
+                    BOOL => { for b in s.flags(data)? { l.values.push(.Bool(b)) } }
+                    INT | UINT | LONG | ULONG => {
+                        let signed = kind == INT || kind == LONG
+                        for x in s.ints(data, kind == LONG || kind == ULONG, signed)? { l.values.push(.Num(number(x, signed))) }
+                    }
+                    FLOAT | DOUBLE => { for x in s.floats(data, kind == DOUBLE)? { l.values.push(.Num(x)) } }
+                    _ => fail .Mlt { at: r.at }
+                }
+                let codes: Vec<u64> = [i for i in 0..l.values.len() - from]
+                tags.push(l.column(c.name, here, from, codes, r.at)?)
+            }
+        }
+    }
+    if !done || r.at != r.end || (!ids.is_empty() && ids.len() != l.features.len()) { fail .Mlt { at: r.at } }
+    let names: Set<str> = Set.new()
+    for k in l.keys { if !names.insert(k.clone()) { fail .Mlt { at: r.at } } }
+    for t in tags { if t.at.len() != l.features.len() { fail .Mlt { at: r.at } } }
+    for f in 0..l.features.len() {
+        let from = l.tags.len()
+        for t in tags {
+            if t.at[f] == MISSING { continue }
+            l.tags.push(t.key)
+            l.tags.push(t.at[f])
+        }
+        l.features[f].tags = (from, l.tags.len())
+        if f < ids.len() {
+            l.features[f].id = ids[f]
+            l.features[f].has_id = has[f]
+        }
+    }
+    l
+}
+
+/// The next stream, which has to be of that role.
+priv fn Reel.expect(mut r: Reel, data: [u8], role: u8) -> Stream fails { DecodeError } {
+    let s = r.stream(data, false)?
+    if s.role != role { fail .Mlt { at: s.from } }
+    s
+}
+
+/// The presence stream of a column that has one.
+priv fn Reel.presence(mut r: Reel, data: [u8], open: bool) -> Option<Vec<bool>> fails { DecodeError } {
+    if !open { return .None }
+    let s = r.stream(data, true)?
+    if s.role >> 4 != 0 { fail .Mlt { at: s.from } }
+    .Some(s.flags(data)?)
+}
+
+/// Column `name`: `codes` counts from value `from`, one for each feature that `here` says has one.
+priv fn Layer.column(mut l: Layer, name: str, here: Option<Vec<bool>>, from: u64, codes: Vec<u64>, end: u64) -> Tags fails { DecodeError } {
+    let key = l.keys.len().to_u32()
+    l.keys.push(name.clone())
+    let .Some(flags) = here else { return Tags { key, at: [(from + c).to_u32() for c in codes] } }
+    let i: u64 = 0
+    let at: Vec<u32> = []
+    for f in flags {
+        if f && i >= codes.len() { fail .Mlt { at: end } }
+        at.push(if f { (from + codes[i]).to_u32() } else { MISSING })
+        if f { i += 1 }
+    }
+    if i != codes.len() { fail .Mlt { at: end } }
+    Tags { key, at }
+}
+
+/// Splits `bytes` into texts of those lengths and adds them to the values of `l`.
+priv fn Layer.texts(mut l: Layer, bytes: [u8], lengths: Vec<u64>, at: u64) fails { DecodeError } {
+    let from: u64 = 0
+    for n in lengths {
+        if n > bytes.len() - from { fail .Mlt { at } }
+        let s: Option<str> = try std.bytes.to_str(bytes[from..from + n])
+        let .Some(text) = s else { fail .Mlt { at } }
+        l.values.push(.Str(text))
+        from += n
+    }
+}
+
+/// The strings of a column in `left` streams: where they start among the values of `l`, and which
+/// of them each feature has.
+priv fn read_strings(mut l: Layer, mut r: Reel, data: [u8], left: u64) -> (u64, Vec<u64>) fails { DecodeError } {
+    let from = l.values.len()
+    match left {
+        2 => {
+            let lengths = r.expect(data, LENGTHS)?.ints(data, false, false)?
+            let s = r.expect(data, TYPES)?
+            l.texts(data[s.from..s.to], lengths, s.from)?
+            let codes: Vec<u64> = [i for i in 0..lengths.len()]
+            (from, codes)
+        }
+        3 => {
+            let lengths = r.expect(data, ENTRIES)?.ints(data, false, false)?
+            let codes = r.expect(data, STRING_AT)?.ints(data, false, false)?
+            let s = r.expect(data, SINGLE_DICT)?
+            l.texts(data[s.from..s.to], lengths, s.from)?
+            if codes.any({ c => c >= lengths.len() }) { fail .Mlt { at: s.from } }
+            (from, codes)
+        }
+        5 => {
+            let (_, count, taken) = read_dictionary(mut l, mut r, data)?
+            let codes = r.expect(data, STRING_AT)?.ints(data, false, false)?
+            if taken != 4 || codes.any({ c => c >= count }) { fail .Mlt { at: r.at } }
+            (from, codes)
+        }
+        _ => fail .Mlt { at: r.at }
+    }
+}
+
+/// A dictionary up to the stream with its text, added to the values of `l`: where, how many, and
+/// how many streams it took.
+priv fn read_dictionary(mut l: Layer, mut r: Reel, data: [u8]) -> (u64, u64, u64) fails { DecodeError } {
+    let from = l.values.len()
+    let lengths: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let symbols: Option<Stream> = .None
+    for i in 0..4u64 {
+        let s = r.stream(data, false)?
+        match s.role {
+            ENTRIES => { lengths = s.ints(data, false, false)? }
+            SYMBOLS => { sizes = s.ints(data, false, false)? }
+            FSST => { symbols = .Some(s) }
+            SINGLE_DICT | SHARED_DICT => {
+                if symbols is .Some(t) {
+                    let plain = expanded(data[t.from..t.to], sizes, data[s.from..s.to], s.from)?
+                    l.texts(plain, lengths, s.from)?
+                } else { l.texts(data[s.from..s.to], lengths, s.from)? }
+                return (from, lengths.len(), i + 1)
+            }
+            _ => fail .Mlt { at: s.from }
+        }
+    }
+    fail .Mlt { at: r.at }
+}
+
+/// Undoes FSST: every byte of `codes` stands for a symbol, 255 for the byte after it.
+priv fn expanded(symbols: [u8], sizes: Vec<u64>, codes: [u8], at: u64) -> Vec<u8> fails { DecodeError } {
+    let starts: Vec<u64> = [0]
+    if sizes.len() > 255 { fail .Mlt { at } }
+    for n in sizes {
+        let next = starts[starts.len() - 1] + n
+        if n > 8 || next > symbols.len() { fail .Mlt { at } }
+        starts.push(next)
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < codes.len() {
+        let c = codes[i].to_u64()
+        i += 1
+        if c == 255 {
+            if i >= codes.len() { fail .Mlt { at } }
+            out.push(codes[i])
+            i += 1
+            continue
+        }
+        if c >= sizes.len() { fail .Mlt { at } }
+        for k in starts[c]..starts[c + 1] { out.push(symbols[k]) }
+    }
+    out
+}
+
+/// Lengths that are used up one after the other.
+priv struct Tally { all: Vec<u64>, at: u64 }
+
+priv fn Tally.next(mut t: Tally, at: u64) -> u64 fails { DecodeError } {
+    if t.at >= t.all.len() { fail .Mlt { at } }
+    t.at += 1
+    t.all[t.at - 1]
+}
+
+/// The geometry column: one feature for each entry of its first stream.
+priv fn read_shapes(mut l: Layer, mut r: Reel, data: [u8]) fails { DecodeError } {
+    let n = r.count(data)?
+    if n == 0 { fail .Mlt { at: r.at } }
+    let kinds = r.stream(data, false)?.ints(data, false, false)?
+    let geometries = Tally { all: [], at: 0 }
+    let parts = Tally { all: [], at: 0 }
+    let rings: Option<Tally> = .None
+    let places: Option<Vec<u64>> = .None
+    let xy: Vec<u64> = []
+    let corners: Option<u64> = .None
+    let index: Option<u64> = .None
+    let seen: Vec<u8> = []
+    for _ in 1..n {
+        let s = r.stream(data, false)?
+        if seen.contains(s.role) { fail .Mlt { at: s.from } }
+        seen.push(s.role)
+        match s.role {
+            GEOMETRIES => { geometries.all = s.ints(data, false, false)? }
+            PARTS => { parts.all = s.ints(data, false, false)? }
+            RINGS => { rings = .Some(Tally { all: s.ints(data, false, false)?, at: 0 }) }
+            VERTEX_AT => { places = .Some(s.ints(data, false, false)?) }
+            VERTICES | MORTON_VERTICES => { xy = s.ints(data, false, true)? }
+            // Triangles are for graphics cards; here they only have to add up.
+            TRIANGLES => {
+                let sum: u64 = 0
+                for t in s.ints(data, false, false)? { sum += std.num.min(t, PLENTY) }
+                corners = .Some(sum * 3)
+            }
+            INDEX => { index = .Some(s.count) }
+            _ => fail .Mlt { at: s.from }
+        }
+    }
+    if corners != index || xy.len() % 2 != 0 || (seen.contains(MORTON_VERTICES) && places.is_none()) { fail .Mlt { at: r.at } }
+    let lines = rings.is_some()
+    let ringed = rings ?? Tally { all: [], at: 0 }
+    let used: u64 = 0
+    for k in kinds {
+        let part_from = l.parts.len() - 1
+        let bounds = Box2.empty()
+        let many = if k > 2 { geometries.next(r.at)? } else { 1 }
+        let kind: Kind = match k {
+            0 | 3 => {
+                l.walk(xy, places, mut used, many, false, mut bounds, r.at)?
+                .Point
+            }
+            1 | 4 => {
+                for _ in 0..many {
+                    let size = if lines { ringed.next(r.at)? } else { parts.next(r.at)? }
+                    l.walk(xy, places, mut used, size, false, mut bounds, r.at)?
+                }
+                .Line
+            }
+            2 | 5 => {
+                for _ in 0..many {
+                    let around = parts.next(r.at)?
+                    if around == 0 { fail .Mlt { at: r.at } }
+                    for _ in 0..around {
+                        let size = ringed.next(r.at)?
+                        l.walk(xy, places, mut used, size, true, mut bounds, r.at)?
+                    }
+                }
+                .Polygon
+            }
+            _ => fail .Mlt { at: r.at }
+        }
+        l.features.push(Feature { id: 0.0, has_id: false, kind, tags: (0, 0), parts: (part_from, l.parts.len() - 1), bounds })
+    }
+    // Everything has to belong to some feature.
+    let total = if places is .Some(p) { p.len() } else { xy.len() / 2 }
+    if used != total || geometries.at != geometries.all.len() || parts.at != parts.all.len() || ringed.at != ringed.all.len() { fail .Mlt { at: r.at } }
+}
+
+/// Adds the next `n` vertices as one part, back to its start if it is `closed`.
+priv fn Layer.walk(mut l: Layer, xy: Vec<u64>, places: Option<Vec<u64>>, mut used: u64, n: u64, closed: bool, mut bounds: Box2, at: u64) fails { DecodeError } {
+    if n == 0 { return }
+    let first = l.pts.len()
+    let total = if places is .Some(p) { p.len() } else { xy.len() / 2 }
+    if n > total - used { fail .Mlt { at } }
+    for i in used..used + n {
+        let v = if places is .Some(p) { p[i] } else { i }
+        if v * 2 + 1 >= xy.len() { fail .Mlt { at } }
+        let p = Pt { x: number(xy[v * 2], true), y: number(xy[v * 2 + 1], true) }
+        bounds = bounds.with(p)
+        l.pts.push(p)
+    }
+    used += n
+    if closed { l.pts.push(l.pts[first]) }
+    l.end_part()
+}

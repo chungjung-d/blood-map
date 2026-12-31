@@ -160,14 +160,15 @@ priv fn Engine.load_sprite(mut e: Engine, prefix: str, base: str) needs { Files 
 pub enum What { Tile, Picture, Heights, Glyphs(bloodmap.scene.GlyphRange) }
 
 /// Something a frame wants that has not been loaded.
-pub struct Need { pub key: str, pub url: str, pub what: What, pub source: str = "", pub id: bloodmap.scene.TileId = bloodmap.scene.TileId { z: 0, x: 0, y: 0 } }
+pub struct Need { pub key: str, pub url: str, pub what: What, pub fonts: Vec<bloodmap.style.FontFile> = [], pub source: str = "", pub id: bloodmap.scene.TileId = bloodmap.scene.TileId { z: 0, x: 0, y: 0 } }
 
 /// The answer to a `Need`, decoded off the engine's thread.
 pub enum Loaded {
     Tile(bloodmap.tile.Tile)
     Picture(bloodmap.gfx.Texture)
     Heights { dem: bloodmap.tile.Dem, relief: bloodmap.gfx.Relief }
-    Glyphs(Vec<u8>)
+    /// From the server, then from font files, which win.
+    Glyphs(Vec<Vec<u8>>)
     /// The server has no such thing, or it is damaged.
     Absent
     /// The network failed; asking again later may work.
@@ -208,8 +209,31 @@ pub fn fetch(needs: [Need], how: Recipe) -> Vec<Loaded> needs { Files, std.tasks
     } else {
         got = Files.load([n.url.clone() for n in needs], .Fixed)
     }
+    let files: Map<str, Vec<u8>> = Map.new()
+    let wanted: Vec<str> = []
+    for n in needs { for f in n.fonts { if !wanted.contains(f.url) { wanted.push(f.url.clone()) } } }
+    if !wanted.is_empty() {
+        let loaded = Files.load(wanted, .Fixed)
+        for i in 0..wanted.len() { if loaded[i] is .Ok(b) { files.insert(wanted[i].clone(), b.clone()) } }
+    }
     let slots: Vec<u64> = [i for i in 0..needs.len()]
-    std.tasks.par_map_dynamic(slots.view_of(), 1, { i => decoded(needs[i], got[i], how) })
+    std.tasks.par_map_dynamic(slots.view_of(), 1, { i =>
+        if needs[i].what is .Glyphs(r) && !needs[i].fonts.is_empty() { drawn(needs[i], got[i], r.from, files) } else { decoded(needs[i], got[i], how) }
+    })
+}
+
+/// Glyphs of which some come out of font files.
+priv fn drawn(n: Need, got: Result<Vec<u8>, LoadError>, from: u32, files: Map<str, Vec<u8>>) -> Loaded {
+    let faces: Vec<bloodmap.font.Face> = []
+    for f in n.fonts {
+        let .Some(b) = files.get_view(f.url) else { return .Unreachable("the font ${f.url} cannot be loaded") }
+        faces.push(bloodmap.font.Face { bytes: b.to_owned(), ranges: f.ranges.clone() })
+    }
+    let made = bloodmap.font.letters(faces, from)
+    match got {
+        .Ok(b) => .Glyphs([b.clone(), made])
+        .Err(e) => if n.url.is_empty() || e.why.starts_with("HTTP ") { .Glyphs([made]) } else { .Unreachable("${e.url}: ${e.why}") }
+    }
 }
 
 priv fn decoded(n: Need, got: Result<Vec<u8>, LoadError>, how: Recipe) -> Loaded {
@@ -229,7 +253,7 @@ priv fn decoded(n: Need, got: Result<Vec<u8>, LoadError>, how: Recipe) -> Loaded
         .Ok(bytes) => match n.what {
             .Tile => {
                 let .Some(i) = at else { return .Absent }
-                let t: Option<bloodmap.tile.Tile> = try bloodmap.tile.decode(bytes)
+                let t: Option<bloodmap.tile.Tile> = if how.sources[i].mlt { try bloodmap.tile.decode_mlt(bytes) } else { try bloodmap.tile.decode(bytes) }
                 match move t {
                     .Some(t) => {
                         bloodmap.scene.locate(mut t, how.sources[i], n.id)
@@ -258,7 +282,7 @@ priv fn decoded(n: Need, got: Result<Vec<u8>, LoadError>, how: Recipe) -> Loaded
                     .None => .Absent
                 }
             }
-            .Glyphs(_) => .Glyphs(bytes.clone())
+            .Glyphs(_) => .Glyphs([bytes.clone()])
         }
     }
 }
@@ -305,12 +329,23 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
         if s.tiles.is_empty() { continue }
         for t in bloodmap.scene.covered(s, stage) { e.want_tile(s, t, cam.scale, mut out) }
     }
-    if e.world.style.glyphs.is_empty() { return out }
+    if e.world.style.glyphs.is_empty() && e.world.style.fonts.is_empty() { return out }
     for r in e.world.glyph_ranges(stage, e.ranges) {
+        let fonts: Vec<bloodmap.style.FontFile> = []
+        for name in r.stack.split(",") {
+            let .Some(files) = e.world.style.fonts.get_view(name) else { continue }
+            for f in files { if f.ranges.any({ k => k.0 < r.from + 256 && k.1 >= r.from }) { fonts.push(bloodmap.style.FontFile { url: absolute(e.base, f.url), ranges: f.ranges.clone() }) } }
+        }
+        let key = "glyphs/${r.stack}/${r.from}"
+        // Servers have the first 65536 characters only.
+        if e.world.style.glyphs.is_empty() || r.from > 0xffff {
+            if !fonts.is_empty() { out.push(Need { key, url: "", what: .Glyphs(r.clone()), fonts }) }
+            continue
+        }
         let stack = ""
         std.url.encode_component(mut stack, r.stack)
         let url = e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")
-        out.push(Need { key: "glyphs/${r.stack}/${r.from}", url, what: .Glyphs(r.clone()) })
+        out.push(Need { key, url, what: .Glyphs(r.clone()), fonts })
     }
     out
 }
@@ -350,8 +385,10 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
         .Heights { dem, relief } => e.world.add_dem(n.source, n.id, move dem, move relief)
         .Glyphs(bytes) => {
             if n.what is .Glyphs(r) {
-                let read: Option<()> = try e.world.add_glyphs(r.stack, bytes)
-                if read.is_none() { e.notes.push("a glyph range of ${r.stack} is damaged") }
+                for b in bytes {
+                    let read: Option<()> = try e.world.add_glyphs(r.stack, b)
+                    if read.is_none() { e.notes.push("a glyph range of ${r.stack} is damaged") }
+                }
             }
         }
         .Absent => { let _ = e.failed.insert(n.key.clone()) }

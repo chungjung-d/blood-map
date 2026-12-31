@@ -1,13 +1,14 @@
 /// Mapbox Vector Tile 2.1 decoding.
 namespace bloodmap.tile
 
-pub enum DecodeError { Wire(proto.Error), Gzip, BadGeometry }
+pub enum DecodeError { Wire(proto.Error), Gzip, BadGeometry, Mlt { at: u64 } }
 
 pub fn DecodeError.message(e: DecodeError) -> str {
     match e {
         .Wire(w) => "a malformed vector tile (byte ${w.at})"
         .Gzip => "a corrupt gzip stream"
         .BadGeometry => "a malformed tile geometry"
+        .Mlt(at) => "a malformed MapLibre tile (byte $at)"
     }
 }
 
