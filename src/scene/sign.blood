@@ -18,7 +18,12 @@ pub struct Sign {
     halo: f64
     blur: f64
     opacity: f64
+    /// Whether it goes around a text that runs down.
+    down: bool = false
 }
+
+/// The same icon to go around `text`. Its size is that of what does not stretch then.
+pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, icon: Icon { ratio: s.icon.ratio / std.f64.max(s.size, 0.01), ..s.icon }, down: text.down, ..s } }
 
 pub fn World.sign_of(w: World, d: Desk, names: Vec<str>, f: u64, src: bloodmap.tile.Layer) -> Option<Sign> {
     if names.is_empty() { return .None }
@@ -100,6 +105,13 @@ priv fn Stretch.keep_shape(s: Stretch, mut b: bloodmap.gfx.Bounds, wide: f64, ta
     }
 }
 
+/// `a..b`, or `least` long about the anchor when it is shorter than that.
+priv fn at_least(a: f64, b: f64, least: f64) -> (f64, f64) {
+    if b - a >= least || b <= a { return (a, b) }
+    let from = a * least / (b - a)
+    (from, from + least)
+}
+
 /// How many texels before `x` stretch.
 priv fn loose(zones: Vec<(f64, f64)>, x: f64) -> f64 {
     let sum = 0.0
@@ -131,9 +143,18 @@ pub fn World.pieces(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> Vec<Patch9> 
     let how = w.stretches[at]
     let (l, t, r, b) = how.content ?? (0.0, 0.0, i.src.w, i.src.h)
     let to = box
-    how.keep_shape(mut to, r - l, b - t)
-    let xs = cuts(if how.x.is_empty() { [(0.0, i.src.w)] } else { how.x.clone() }, i.src.w, l, r, to.x0, to.x1, i.ratio)
-    let ys = cuts(if how.y.is_empty() { [(0.0, i.src.h)] } else { how.y.clone() }, i.src.h, t, b, to.y0, to.y1, i.ratio)
+    if s.down {
+        // Along the text counts as its width.
+        let along = bloodmap.gfx.Bounds { x0: to.y0, y0: to.x0, x1: to.y1, y1: to.x1 }
+        how.keep_shape(mut along, r - l, b - t)
+        to = bloodmap.gfx.Bounds { x0: along.y0, y0: along.x0, x1: along.y1, y1: along.x1 }
+    } else { how.keep_shape(mut to, r - l, b - t) }
+    let across: Vec<(f64, f64)> = if how.x.is_empty() { [(0.0, i.src.w)] } else { how.x.clone() }
+    let below: Vec<(f64, f64)> = if how.y.is_empty() { [(0.0, i.src.h)] } else { how.y.clone() }
+    let (x0, x1) = at_least(to.x0, to.x1, (r - l - loose(across, r) + loose(across, l)) / i.ratio)
+    let (y0, y1) = at_least(to.y0, to.y1, (b - t - loose(below, b) + loose(below, t)) / i.ratio)
+    let xs = cuts(across, i.src.w, l, r, x0, x1, i.ratio)
+    let ys = cuts(below, i.src.h, t, b, y0, y1, i.ratio)
     let out: Vec<Patch9> = []
     for y in 1..ys.len() {
         for x in 1..xs.len() {

@@ -308,7 +308,7 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     if closed { corner(mut p, mut out, line[0], dir.0, dir.1, first.0, first.1, s) }
 }
 
-/// The line `by` units to the right of `line`, corners mitred.
+/// The line `by` units to the right of `line`, corners mitred unless they are sharp.
 pub fn offset(line: [bloodmap.tile.Pt], by: f64) -> Vec<bloodmap.tile.Pt> {
     let n = line.len()
     let out: Vec<bloodmap.tile.Pt> = []
@@ -320,7 +320,13 @@ pub fn offset(line: [bloodmap.tile.Pt], by: f64) -> Vec<bloodmap.tile.Pt> {
         let (bx, by_) = unit(after.x - at.x, after.y - at.y)
         let (tx, ty) = unit(ax + bx, ay + by_)
         let along = if ax == 0.0 && ay == 0.0 { 1.0 } else if bx == 0.0 && by_ == 0.0 { 1.0 } else { tx * ax + ty * ay }
-        let reach = by / std.f64.max(along, 0.3)
+        // A sharp corner is cut off rather than drawn out to a point far away.
+        if along < 0.5 {
+            out.push(pt(at.x - ay * by, at.y + ax * by))
+            out.push(pt(at.x - by_ * by, at.y + bx * by))
+            continue
+        }
+        let reach = by / along
         out.push(pt(at.x - ty * reach, at.y + tx * reach))
     }
     out
@@ -342,6 +348,8 @@ pub fn Pen.dashes(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     let k: u64 = 0
     let left = pattern[0]
     let on = true
+    // With an odd number of lengths the last and the first are both dashes, and one in the end.
+    let joint = pattern.len() % 2 == 1
     let piece: Vec<bloodmap.tile.Pt> = []
     if line.len() > 0 { piece.push(line[0]) }
     let reach = p.view.grow(total + s.half * 2.0)
@@ -350,28 +358,53 @@ pub fn Pen.dashes(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
         let b = line[i]
         let len = std.f64.hypot(b.x - a.x, b.y - a.y)
         if len == 0.0 { continue }
-        if !bloodmap.tile.Box2.empty().with(a).with(b).meets(reach) {
-            // Off screen: keep the phase without walking every dash.
-            piece.clear()
-            piece.push(b)
-            continue
-        }
+        // Only what is near the screen needs its dashes; the rest just counts them.
+        let (enter, leave) = reach.span(a, b)
+        let from = if enter > leave { len } else { std.f64.max(enter * len - total, 0.0) }
+        let to = if enter > leave { len } else { leave * len + total }
         let at = 0.0
         while len - at > left {
+            if at < from || at > to {
+                // Whole rounds of the pattern at once.
+                let rounds = std.f64.floor(((if at < from { std.f64.min(from, len) } else { len }) - at) / total)
+                if rounds >= 1.0 {
+                    at += rounds * total
+                    piece.clear()
+                    if on { piece.push(pt(a.x + (b.x - a.x) * at / len, a.y + (b.y - a.y) * at / len)) }
+                    continue
+                }
+            }
             at += left
             let q = pt(a.x + (b.x - a.x) * at / len, a.y + (b.y - a.y) * at / len)
-            if on {
-                piece.push(q)
-                p.stroke(mut out, piece.view_of(), s)
-            }
+            if on { piece.push(q) }
+            k = (k + 1) % pattern.len()
+            left = pattern[k]
+            if joint && k == 0 { continue }
+            if on { p.dash(mut out, piece, s) }
             piece.clear()
             piece.push(q)
             on = !on
-            k = (k + 1) % pattern.len()
-            left = pattern[k]
         }
         left -= len - at
         if on { piece.push(b) }
     }
     if on && piece.len() > 1 { p.stroke(mut out, piece.view_of(), s) }
+}
+
+/// One dash. One without any length is a dot if its ends are round.
+priv fn Pen.dash(mut p: Pen, mut out: List, piece: Vec<bloodmap.tile.Pt>, s: Stroke) {
+    if s.cap is .Round {
+        let a = piece[0]
+        if piece.all({ q => q.x == a.x && q.y == a.y }) {
+            let n = std.f64.clamp(std.f64.ceil(s.half * p.scale) + 6.0, 8.0, 48.0).to_u64()
+            let ring: Vec<bloodmap.tile.Pt> = Vec.with_capacity(n)
+            for i in 0..n {
+                let (sin, cos) = std.f64.sin_cos(i.to_f64() / n.to_f64() * std.f64.TAU)
+                ring.push(pt(a.x + cos * s.half, a.y + sin * s.half))
+            }
+            p.ring(mut out, ring.view_of())
+            return
+        }
+    }
+    p.stroke(mut out, piece.view_of(), s)
 }

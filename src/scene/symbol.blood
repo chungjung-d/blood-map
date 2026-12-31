@@ -420,7 +420,9 @@ priv fn ready(w: World, d: Desk, wish: Wish, line: Option<Vec<bloodmap.tile.Pt>>
         let .Some(text) = w.spell(words, size, mut pictures, mut tints) else { return .None }
         options = options_of(d, text, f, src)
     }
-    let sign = w.sign_of(d, words.icon, f, src)
+    // What goes around a text that can be on any side of its anchor is nowhere without one.
+    let homeless = options.is_empty() && d.fit != "none" && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
+    let sign: Option<Sign> = if homeless { .None } else { w.sign_of(d, words.icon, f, src) }
     if options.is_empty() && sign.is_none() { return .None }
     if on_line {
         // Tiles are worked out for whole zoom levels; in between everything grows.

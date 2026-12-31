@@ -319,7 +319,7 @@ pub fn List.append(mut l: List, other: List) {
                 inv,
                 half,
                 blur,
-                strip: if strip is .Ramp { lut, length } { .Ramp { lut: lut + inks, length } } else { strip },
+                strip: if strip is .Ramp { lut, start, length } { .Ramp { lut: lut + inks, start, length } } else { strip },
                 opacity,
             }
             .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => .Image { texture, src, inv, bounds, opacity, tiled, tone: if tone > 0 { tone + tones.to_u32() } else { 0 }, sharp, ink, edge }

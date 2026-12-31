@@ -64,7 +64,7 @@ pub fn along(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodm
             let at = y * w + x
             let ink: u32 = match c.strip {
                 .Ink(color) => bloodmap.gfx.premixed(color)
-                .Ramp { lut, length } => list.inks[lut + std.f64.clamp(far_along / length * 255.0 + 0.5, 0.0, 255.0).to_u64()]
+                .Ramp { lut, start, length } => list.inks[lut + std.f64.clamp((far_along - start) / length * 255.0 + 0.5, 0.0, 255.0).to_u64()]
                 .Picture { texture, src, per, ink } => {
                     let m = std.f64.clamp(src.h / 2.0 + off * across * per, 0.0, src.h)
                     let spot = spot_of(src)

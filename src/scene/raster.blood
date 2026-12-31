@@ -72,9 +72,7 @@ pub fn raster_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     }
     let sharp = props.text("resampling", props.text("raster-resampling", "linear", 0, w.nowhere), 0, w.nowhere) == "nearest"
     if w.pictures.get_cloned(l.source) is .Some(texture) {
-        if picture_of(w, l.source, texture, shot, list) is .Some((inv, bounds, src)) {
-            list.cmds.push(.Image { texture, src, inv, bounds, opacity, tiled: false, tone, sharp })
-        }
+        for (inv, bounds, src, tiled) in pictures_of(w, l.source, texture, shot, list) { list.cmds.push(.Image { texture, src, inv, bounds, opacity, tiled, tone, sharp }) }
         return
     }
     let span = props.num("raster-fade-duration", 300.0, 0, w.nowhere)
@@ -132,17 +130,61 @@ pub fn square_to(q: [bloodmap.tile.Pt; 4]) -> bloodmap.gfx.Mat3 {
     }
 }
 
-/// Where the picture of an image source goes: device pixels to texels, its bounds and its size.
-priv fn picture_of(w: World, source: str, texture: u64, shot: Shot, list: bloodmap.gfx.List) -> Option<(bloodmap.gfx.Mat3, bloodmap.gfx.Bounds, bloodmap.gfx.Texels)> {
-    let .Some(s) = w.source(source) else { return .None }
+/// How evenly a picture has to lie in its corners to be drawn as if seen in perspective: 1 is a
+/// parallelogram, 0 a triangle. Below the first it is stretched evenly instead, in between a bit of
+/// both, because perspective would show next to nothing but one corner of it.
+const LEVEL: (f64, f64) = (0.06, 0.3)
+/// Pieces to a side of a picture that is stretched.
+const PIECES: u64 = 16
+
+/// Where the picture of an image source goes, in every copy of the world on screen: device pixels to
+/// texels, its bounds, its size, and whether it is one of several pieces.
+priv fn pictures_of(w: World, source: str, texture: u64, shot: Shot, list: bloodmap.gfx.List) -> Vec<(bloodmap.gfx.Mat3, bloodmap.gfx.Bounds, bloodmap.gfx.Texels, bool)> {
+    let out: Vec<(bloodmap.gfx.Mat3, bloodmap.gfx.Bounds, bloodmap.gfx.Texels, bool)> = []
+    let .Some(s) = w.source(source) else { return out }
     let t = w.assets.textures[texture]
-    if s.corners.len() != 4 || t.w == 0 || t.h == 0 { return .None }
-    let q: [bloodmap.tile.Pt; 4] = [at_corner(s, 0), at_corner(s, 1), at_corner(s, 2), at_corner(s, 3)]
+    if s.corners.len() != 4 || t.w == 0 || t.h == 0 { return out }
     let side = t.w.to_f64()
     let tall = t.h.to_f64()
-    let mat = shot.ground.after(square_to(q)).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY })
+    let q: [bloodmap.tile.Pt; 4] = [at_corner(s, 0), at_corner(s, 1), at_corner(s, 2), at_corner(s, 3)]
+    let least = std.f64.min(std.f64.min(q[0].x, q[1].x), std.f64.min(q[2].x, q[3].x))
+    let most = std.f64.max(std.f64.max(q[0].x, q[1].x), std.f64.max(q[2].x, q[3].x))
+    let warp = square_to(q)
+    let depths: Vec<f64> = [warp.w(x, y) for (x, y) in [(0.0f64, 0.0f64), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]]
+    let even = 0.0
+    if depths.all({ d => d > 0.0 }) { even = std.f64.min(std.f64.min(depths[0], depths[1]), std.f64.min(depths[2], depths[3])) / std.f64.max(std.f64.max(depths[0], depths[1]), std.f64.max(depths[2], depths[3])) }
+    let share = std.f64.clamp((even - LEVEL.0) / (LEVEL.1 - LEVEL.0), 0.0, 1.0)
     let whole = bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
-    .Some((mat.inverse(), covers(mat, whole, side, tall, list), bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: side, h: tall }))
+    let turn = std.f64.ceil(shot.seen.x0 - most)
+    while least + turn <= shot.seen.x1 {
+        let ground = shot.ground.after(bloodmap.gfx.Mat3 { c: turn, ..bloodmap.gfx.IDENTITY })
+        turn += 1.0
+        if share >= 1.0 {
+            let mat = ground.after(warp).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY })
+            out.push((mat.inverse(), covers(mat, whole, side, tall, list), bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: side, h: tall }, false))
+            continue
+        }
+        let n = PIECES.to_f64()
+        for j in 0..PIECES {
+            for i in 0..PIECES {
+                let x = i.to_f64() / n
+                let y = j.to_f64() / n
+                let part: [bloodmap.tile.Pt; 4] = [stretched(q, warp, share, x, y), stretched(q, warp, share, x + 1.0 / n, y), stretched(q, warp, share, x + 1.0 / n, y + 1.0 / n), stretched(q, warp, share, x, y + 1.0 / n)]
+                let mat = ground.after(square_to(part)).after(bloodmap.gfx.Mat3 { a: n / side, e: n / tall, ..bloodmap.gfx.IDENTITY })
+                out.push((mat.inverse(), covers(mat, whole, side / n, tall / n, list), bloodmap.gfx.Texels { x: x * side, y: y * tall, w: side / n, h: tall / n }, true))
+            }
+        }
+    }
+    out
+}
+
+/// Where the point `(x, y)` of the unit square goes: `share` of the way from an even stretch to `warp`.
+priv fn stretched(q: [bloodmap.tile.Pt; 4], warp: bloodmap.gfx.Mat3, share: f64, x: f64, y: f64) -> bloodmap.tile.Pt {
+    let u = (q[0].x * (1.0 - x) + q[1].x * x) * (1.0 - y) + (q[3].x * (1.0 - x) + q[2].x * x) * y
+    let v = (q[0].y * (1.0 - x) + q[1].y * x) * (1.0 - y) + (q[3].y * (1.0 - x) + q[2].y * x) * y
+    if share <= 0.0 { return bloodmap.tile.Pt { x: u, y: v } }
+    let (a, b) = warp.apply(x, y)
+    bloodmap.tile.Pt { x: u + (a - u) * share, y: v + (b - v) * share }
 }
 
 priv fn at_corner(s: bloodmap.style.Source, i: u64) -> bloodmap.tile.Pt { bloodmap.tile.mercator(s.corners[i].0, s.corners[i].1) }

@@ -31,6 +31,24 @@ pub fn Box2.within(a: Box2, b: Box2) -> Box2 {
     Box2 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
 }
 
+/// The part of the way from `a` to `b` that is inside, as shares of it; the first is the larger one
+/// when none is.
+pub fn Box2.span(b: Box2, p: Pt, q: Pt) -> (f64, f64) {
+    let from = 0.0
+    let to = 1.0
+    for (at, by, low, high) in [(p.x, q.x - p.x, b.x0, b.x1), (p.y, q.y - p.y, b.y0, b.y1)] {
+        if by == 0.0 {
+            if at < low || at > high { return (1.0, 0.0) }
+            continue
+        }
+        let t = (low - at) / by
+        let u = (high - at) / by
+        from = std.f64.max(from, std.f64.min(t, u))
+        to = std.f64.min(to, std.f64.max(t, u))
+    }
+    (from, to)
+}
+
 pub fn Box2.meets(a: Box2, b: Box2) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }

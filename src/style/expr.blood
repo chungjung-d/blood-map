@@ -184,6 +184,8 @@ pub fn Expr.eval(e: Expr, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fa
         }
         .Id => {
             if at.feature >= src.features.len() { return .Null }
+            // A source can say that one of the properties is the id.
+            if !src.promote.is_empty() { return src.prop(at.feature, src.promote) }
             let f = src.features[at.feature]
             if f.has_id { .Num(f.id) } else { .Null }
         }

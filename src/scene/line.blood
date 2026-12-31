@@ -2,7 +2,7 @@
 namespace bloodmap.scene
 
 /// Dash patterns that repeat within this many device pixels are drawn as a fainter solid line.
-const BLUR: f64 = 3.0
+const BLUR: f64 = 1.9
 
 /// Lines that would leave less of a mark than this, on a scale to 1, are not drawn.
 const FAINTEST: f64 = 0.05
@@ -23,10 +23,15 @@ priv struct LineLook {
     cap: Word
     join: Word
     dashed: bool
+    /// The width at the whole zoom level below, which dashes and pictures are measured in, and how
+    /// much larger everything has become since: they grow with the map instead of sliding.
+    even: Dial
+    grown: f64
 }
 
 pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let by = shift_of(w, props, "line-translate", shot.cam)
+    let whole = std.f64.floor(shot.cam.zoom)
     let look = LineLook {
         color: props.tint("line-color", bloodmap.color.BLACK),
         opacity: props.dial("line-opacity", 1.0),
@@ -44,6 +49,8 @@ pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, m
         cap: props.word("line-cap", "butt"),
         join: props.word("line-join", "miter"),
         dashed: props.has("line-dasharray"),
+        even: if (props.has("line-dasharray") || props.has("line-pattern")) && whole != shot.cam.zoom { Props.new(l, bloodmap.style.Moment { zoom: whole, ..w.moment(shot.cam) }, w.nowhere).dial("line-width", 1.0) } else { props.dial("line-width", 1.0) },
+        grown: std.f64.exp2(shot.cam.zoom - whole),
     }
     let sheets = w.sheets(l, shot)
     let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
@@ -98,14 +105,15 @@ priv fn line(
     if (if picture.is_some() || !look.ramp.is_empty() { opacity } else { color.a }) * clear < FAINTEST { return }
     color = shot.fade(color, far)
     // A dash length counts in line widths.
-    let dash: Vec<f64> = if look.dashed { [d * width / unit for d in props.nums("line-dasharray", f, src)] } else { [] }
-    if dash.len() % 2 == 1 { dash.append_cloned(dash.clone()) }
+    let length = if look.dashed || look.patterned { look.even.at(std.f64.floor(zoom), f, src) * look.grown / unit } else { 0.0 }
+    let dash: Vec<f64> = if look.dashed { [d * length for d in props.nums("line-dasharray", f, src)] } else { [] }
     let on = 0.0
     let all = 0.0
     for i in 0..dash.len() {
         all += dash[i]
         if i % 2 == 0 { on += dash[i] }
     }
+    if on >= all { dash.clear() }
     if all > 0.0 && all * pen.scale < BLUR {
         // Too fine to tell apart: a line as faint as the dashes are sparse.
         color = faded(color, on / all)
@@ -139,9 +147,9 @@ priv fn line(
         if picture is .Some(i) {
             // The picture is as high as the line is wide.
             let ink = if i.sdf { bloodmap.gfx.packed(shot.fade(look.color.at(zoom, f, src), far)) } else { 0 }
-            strip = .Picture { texture: w.sprite ?? 0, src: i.src, per: i.src.h / (width / unit), ink }
+            strip = .Picture { texture: w.sprite ?? 0, src: i.src, per: i.src.h / length, ink }
         } else if !look.ramp.is_empty() {
-            strip = .Ramp { lut: list.inks.len(), length: 1.0 }
+            strip = .Ramp { lut: list.inks.len(), start: 0.0, length: 1.0 }
             list.inks.append_copy(look.ramp)
         }
     }
@@ -151,6 +159,16 @@ priv fn line(
     let shift = look.offset.at(zoom, f, src)
     for part in feature.parts.0..feature.parts.1 {
         let pts = src.part(part)
+        if finish.strip is .Ramp { .. } {
+            // Of a line that is mostly elsewhere the part on screen gets all the colours.
+            if part_on(pts, fit.view.grow(width / unit)) is .Some((from, to)) {
+                if to - from < 0.25 {
+                    let along = [from + (to - from) * i.to_f64() / 255.0 for i in 0..256u64]
+                    finish.strip = .Ramp { lut: list.inks.len(), start: from, length: to - from }
+                    list.inks.append_copy(ramp_at(props, "line-gradient", along.view_of(), w.nowhere))
+                }
+            }
+        }
         if gap <= 0.0 && shift == 0.0 {
             if clear_line { lay_line(mut wide, mut list, pts, line, dash, finish) } else { lay_line(mut pen, mut list, pts, line, dash, finish) }
             continue
@@ -165,6 +183,25 @@ priv fn line(
     }
     if clear_line { list.fenced(from, color, fence) }
     if !plain || clear_line { run.from = list.mark() }
+}
+
+/// The part of the way along `pts` that comes into `view`, on a scale to 1.
+priv fn part_on(pts: [bloodmap.tile.Pt], view: bloodmap.tile.Box2) -> Option<(f64, f64)> {
+    let all = 0.0
+    let from = 1.0e300
+    let to = -1.0
+    for i in 1..pts.len() {
+        let a = pts[i - 1]
+        let b = pts[i]
+        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        let (enter, leave) = view.span(a, b)
+        if enter <= leave {
+            from = std.f64.min(from, all + enter * len)
+            to = std.f64.max(to, all + leave * len)
+        }
+        all += len
+    }
+    if to <= from || all <= 0.0 { .None } else { .Some((from / all, to / all)) }
 }
 
 /// What a line that is more than one flat colour is coloured in with. `blur` is in tile units.
@@ -197,6 +234,6 @@ pub fn lay_line(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, pts: [bl
         list.path.push(bloodmap.gfx.Step { x: q.x, y: q.y, d, row: y.to_f32(), reach: (s.half * pen.device / w * s.miter_limit * 1.5 + 2.0).to_f32() })
     }
     let strip = how.strip
-    if strip is .Ramp { lut, .. } { strip = .Ramp { lut, length: std.f64.max(d, 1.0e-9) } }
+    if strip is .Ramp { lut, start, length } { strip = .Ramp { lut, start: start * d, length: std.f64.max(length * d, 1.0e-9) } }
     list.cmds.push(.Along { from, to, steps, end: list.path.len(), inv: pen.mat.inverse(), half: s.half, blur: how.blur, strip, opacity: how.opacity })
 }

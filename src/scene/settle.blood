@@ -273,10 +273,11 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
             let hung: Option<Hung> = .None
             let icon_fits = false
             if r.sign is .Some(s) {
-                let fitted = fits_icon && !r.options.is_empty()
-                let box = if fitted { s.around(r.options[chosen], r.size, d.fit, d.fit_pad) } else { s.box() }
-                // What goes around a text is as large as that asks for.
-                hung = if fitted { hang(Sign { size: 1.0, ..s }, box, w.outside(s, box), a, d) } else { hang(s, box, box, a, d) }
+                if fits_icon && !r.options.is_empty() {
+                    let around = s.fitted(r.options[chosen])
+                    let box = around.around(r.options[chosen], r.size, d.fit, d.fit_pad)
+                    hung = hang(around, box, w.outside(around, box), a, d)
+                } else { hung = hang(s, s.box(), s.box(), a, d) }
                 if hung is .Some(h) { icon_fits = taken.is_free(h.room, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
             }
             // Both parts must fit, unless the one that does not is optional.
@@ -288,7 +289,7 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
             if icon_shown {
                 if hung is .Some(h) {
                     if !d.icon.quiet { taken.add(h.room, d.icon_over) }
-                    if r.sign is .Some(s) { w.paint_sign(if fits_icon && has_text { Sign { size: 1.0, ..s } } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
+                    if r.sign is .Some(s) { w.paint_sign(if fits_icon && has_text { s.fitted(r.options[chosen]) } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
                 }
             }
             if text_shown {

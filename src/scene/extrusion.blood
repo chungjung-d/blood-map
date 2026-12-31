@@ -227,8 +227,8 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
     let feature = src.features[f]
     if !feature.bounds.meets(fit.clip) { return }
     let metre = shot.stage.metre
-    let top_m = how.top.at(cam.zoom, f, src)
-    let base_m = how.base.at(cam.zoom, f, src)
+    let top_m = std.f64.max(how.top.at(cam.zoom, f, src), 0.0)
+    let base_m = std.f64.max(how.base.at(cam.zoom, f, src), 0.0)
     if top_m < base_m { return }
     let hilly = shot.is_hilly()
     let color: Option<bloodmap.color.Rgba> = .None

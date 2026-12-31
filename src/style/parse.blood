@@ -471,6 +471,14 @@ priv fn legacy_key(key: str) -> Expr {
     }
 }
 
+priv fn legacy_has(key: str) -> Expr {
+    match key {
+        "$$type" => .Lit(.Bool(true))
+        "$$id" => call2(.Ne, .Id, .Lit(.Null))
+        _ => .Has(key.clone())
+    }
+}
+
 priv fn legacy(j: std.json.Value) -> Expr fails { Unsupported } {
     if is_expression(j) { return build(j, .Any, [])? }
     if j.len() == 0 { return .Lit(.Bool(true)) }
@@ -482,8 +490,8 @@ priv fn legacy(j: std.json.Value) -> Expr fails { Unsupported } {
             let op: Op = if name == "all" { .All } else if name == "any" { .Any } else { .None }
             .Call { op, args: move args }
         }
-        "has" => .Has(name_at(j, 1)?)
-        "!has" => call1(.Not, .Has(name_at(j, 1)?))
+        "has" => legacy_has(name_at(j, 1)?)
+        "!has" => call1(.Not, legacy_has(name_at(j, 1)?))
         "in" | "!in" => {
             let set: Vec<bloodmap.Value> = []
             for i in 2..j.len() { set.push(bloodmap.Value.from_json(item(j, i)?)) }
