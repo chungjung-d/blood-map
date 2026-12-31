@@ -548,6 +548,13 @@ priv fn matched(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) 
     outcome(j, at, want, scope)?
 }
 
+/// Whether `j` may give a list of colours: anything that is worked out, and lists of strings.
+priv fn may_be_colors(j: std.json.Value) -> bool {
+    if head_of(j) != "literal" { return j.is_array() }
+    let .Some(v) = j.at_view(1) else { return false }
+    kind_of_literal(v).each != .Number
+}
+
 priv fn between(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) -> Kind fails { Flaw } {
     let name = head_of(j)
     let n = j.len()
@@ -566,7 +573,7 @@ priv fn between(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) 
     let at = stops(j, 3)?
     let colors = name != "interpolate"
     // A list of colours is mixed one by one.
-    let lists = colors && want == .Some(ANY) && at.all({ i => if j.at_view(i) is .Some(v) { v.is_array() && !(kind_of_literal(v.at_view(1) ?? v).each == .Number) } else { false } })
+    let lists = colors && want == .Some(ANY) && at.all({ i => if j.at_view(i) is .Some(v) { may_be_colors(v) } else { false } })
     let kind = outcome(j, at, if lists { want } else if colors { .Some(Kind { base: .Color }) } else { want }, scope)?
     let mixes = match kind.base {
         .Number | .Color | .Any => true
