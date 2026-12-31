@@ -239,7 +239,7 @@ priv fn usual(x: f64) -> bloodmap.color.Rgba {
         (0.0, bloodmap.color.Rgba { r: 0.0, g: 0.0, b: 1.0, a: 0.0 }), (0.1, bloodmap.color.from_hex(0x4169e1)), (0.3, bloodmap.color.from_hex(0x00ffff))
         (0.5, bloodmap.color.from_hex(0x00ff00)), (0.7, bloodmap.color.from_hex(0xffff00)), (1.0, bloodmap.color.from_hex(0xff0000))
     ]
-    for i in 1..stops.len() { if x <= stops[i].0 { return stops[i - 1].1.mix(stops[i].1, (x - stops[i - 1].0) / (stops[i].0 - stops[i - 1].0)) } }
+    for i in 1..stops.len() { if x <= stops[i].0 { return stops[i - 1].1.blend(stops[i].1, (x - stops[i - 1].0) / (stops[i].0 - stops[i - 1].0), .Rgb) } }
     stops[stops.len() - 1].1
 }
 

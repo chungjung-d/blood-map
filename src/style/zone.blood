@@ -92,6 +92,9 @@ priv fn runs_in(src: bloodmap.tile.Layer, f: u64) -> Vec<Vec<bloodmap.tile.Pt>> 
     out
 }
 
+/// Longitudes that are the same place.
+const AROUND: [f64; 3] = [0.0, 360.0, -360.0]
+
 /// Whether feature `f` lies wholly inside. Polygons never do, as the spec has it.
 pub fn Zone.holds(z: Zone, src: bloodmap.tile.Layer, f: u64) -> bool {
     if f >= src.features.len() { return false }
@@ -100,9 +103,14 @@ pub fn Zone.holds(z: Zone, src: bloodmap.tile.Layer, f: u64) -> bool {
     let runs = runs_in(src, f)
     for run in runs {
         if kind is .Point {
-            for p in run { if !z.areas.any({ area => encloses(area, p) }) { return false } }
-        } else if !z.areas.any({ area => threads(area, run) }) {
-            return false
+            for p in run { if !AROUND.any({ by => z.areas.any({ area => encloses(area, bloodmap.tile.Pt { x: p.x + by, y: p.y }) }) }) { return false } }
+        } else {
+            let found = false
+            for by in AROUND {
+                let line = [bloodmap.tile.Pt { x: p.x + by, y: p.y } for p in run]
+                if z.areas.any({ area => threads(area, line) }) { found = true }
+            }
+            if !found { return false }
         }
     }
     !runs.is_empty()

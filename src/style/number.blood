@@ -104,7 +104,17 @@ pub fn write_number(x: f64, s: NumberStyle) -> str {
     let usual = if !s.currency.is_empty() { least } else { 3.0 }
     let most = std.f64.clamp(s.most ?? std.f64.max(usual, least), 0.0, 20.0)
     least = std.f64.clamp(least, 0.0, most)
+    // No more digits than tell the number from its neighbours, and then zeros.
     let fixed = std.text.fmt_f64_fixed(std.f64.abs(x), most.to_u64())
+    let short = "${std.f64.abs(x)}"
+    if !short.contains("e") {
+        let at = std.text.split(short, ".")
+        let given = if at.len() > 1 { at[1].len() } else { 0 }
+        if given.to_f64() < most {
+            fixed = if at.len() > 1 { short } else { "$short." }
+            for _ in given..most.to_u64() { fixed.push("0") }
+        }
+    }
     let parts = std.text.split(fixed, ".")
     let fraction = if parts.len() > 1 { parts[1].clone() } else { "" }
     while fraction.len().to_f64() > least && fraction.ends_with("0") { fraction = fraction[0..fraction.len() - 1].clone() }
@@ -126,6 +136,7 @@ test "numbers follow the locale" {
     assert write_number(1234567.0, NumberStyle { locale: "en-IN" }) == "12,34,567"
     assert write_number(-0.5, NumberStyle { most: .Some(0.0) }) == "-1" || write_number(-0.5, NumberStyle { most: .Some(0.0) }) == "-0"
     assert write_number(12.0, NumberStyle { least: .Some(2.0) }) == "12.00"
+    assert write_number(987654321.234567, NumberStyle { least: .Some(15.0), most: .Some(20.0) }) == "987,654,321.234567000000000"
 }
 
 test "money and measures" {

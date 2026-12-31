@@ -5,10 +5,19 @@ namespace bloodmap.color
 @derive(Copy, Eq, Show)
 pub enum Space { Rgb, Lab, Hcl, Oklab, Oklch }
 
-priv fn linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+// Colours that sRGB does not have keep channels outside 0 to 1, so that mixing them gives what CSS
+// says. `Rgba.shown` cuts them off.
+
+priv fn linear(x: f64) -> f64 {
+    let a = std.f64.abs(x)
+    let y = if a <= 0.04045 { a / 12.92 } else { std.f64.pow((a + 0.055) / 1.055, 2.4) }
+    if x < 0.0 { -y } else { y }
+}
 
 priv fn encoded(x: f64) -> f64 {
-    std.f64.clamp(if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }, 0.0, 1.0)
+    let a = std.f64.abs(x)
+    let y = if a <= 0.0031308 { a * 12.92 } else { 1.055 * std.f64.pow(a, 1.0 / 2.4) - 0.055 }
+    if x < 0.0 { -y } else { y }
 }
 
 priv fn lab_curve(t: f64) -> f64 { if t > 216.0 / 24389.0 { std.f64.cbrt(t) } else { t * 841.0 / 108.0 + 4.0 / 29.0 } }
@@ -85,13 +94,22 @@ priv fn hue_between(a: Option<f64>, b: Option<f64>, t: f64) -> f64 {
 
 priv fn between(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
 
+/// The nearest colour that screens have, channel by channel.
+pub fn Rgba.shown(c: Rgba) -> Rgba {
+    Rgba { r: std.f64.clamp(c.r, 0.0, 1.0), g: std.f64.clamp(c.g, 0.0, 1.0), b: std.f64.clamp(c.b, 0.0, 1.0), a: std.f64.clamp(c.a, 0.0, 1.0) }
+}
+
 /// Mixes `a` and `b` in `space`, `t` of the way.
 pub fn Rgba.blend(a: Rgba, b: Rgba, t: f64, space: Space) -> Rgba {
-    if t <= 0.0 { return a }
-    if t >= 1.0 { return b }
+    if t <= 0.0 { return a.shown() }
+    if t >= 1.0 { return b.shown() }
+    a.between_in(b, t, space).shown()
+}
+
+priv fn Rgba.between_in(a: Rgba, b: Rgba, t: f64, space: Space) -> Rgba {
     let alpha = between(a.a, b.a, t)
     match space {
-        .Rgb => a.mix(b, t)
+        .Rgb => Rgba { r: between(a.r, b.r, t), g: between(a.g, b.g, t), b: between(a.b, b.b, t), a: alpha }
         .Lab => {
             let (l0, a0, b0) = a.lab()
             let (l1, a1, b1) = b.lab()
@@ -103,9 +121,9 @@ pub fn Rgba.blend(a: Rgba, b: Rgba, t: f64, space: Space) -> Rgba {
             let (c0, h0) = polar(a0, b0, 1.0e-4)
             let (c1, h1) = polar(a1, b1, 1.0e-4)
             let h = hue_between(h0, h1, t)
-            // Black and white have no chroma of their own to fade to.
-            let from = if h0.is_none() && (l0 <= 0.0 || l0 >= 100.0) { c1 } else { c0 }
-            let to = if h1.is_none() && (l1 <= 0.0 || l1 >= 100.0) { c0 } else { c1 }
+            // Black has no chroma of its own to fade to.
+            let from = if h0.is_none() && l0 <= 0.0 { c1 } else { c0 }
+            let to = if h1.is_none() && l1 <= 0.0 { c0 } else { c1 }
             let c = between(from, to, t)
             from_lab(between(l0, l1, t), c * std.f64.cos(h), c * std.f64.sin(h), alpha)
         }
@@ -128,11 +146,11 @@ pub fn Rgba.blend(a: Rgba, b: Rgba, t: f64, space: Space) -> Rgba {
 pub fn from_notation(name: str, x: f64, y: f64, z: f64, a: f64) -> Option<Rgba> {
     let turn = z * std.f64.PI / 180.0
     match name {
-        "lab" => .Some(from_lab(x, y, z, a))
-        "lch" => .Some(from_lab(x, y * std.f64.cos(turn), y * std.f64.sin(turn), a))
-        "oklab" => .Some(from_oklab(x, y, z, a))
-        "oklch" => .Some(from_oklab(x, y * std.f64.cos(turn), y * std.f64.sin(turn), a))
-        "srgb" => .Some(Rgba { r: std.f64.clamp(x, 0.0, 1.0), g: std.f64.clamp(y, 0.0, 1.0), b: std.f64.clamp(z, 0.0, 1.0), a })
+        "lab" => .Some(from_lab(std.f64.clamp(x, 0.0, 100.0), y, z, a))
+        "lch" => .Some(from_lab(std.f64.clamp(x, 0.0, 100.0), std.f64.max(y, 0.0) * std.f64.cos(turn), std.f64.max(y, 0.0) * std.f64.sin(turn), a))
+        "oklab" => .Some(from_oklab(std.f64.clamp(x, 0.0, 1.0), y, z, a))
+        "oklch" => .Some(from_oklab(std.f64.clamp(x, 0.0, 1.0), std.f64.max(y, 0.0) * std.f64.cos(turn), std.f64.max(y, 0.0) * std.f64.sin(turn), a))
+        "srgb" => .Some(Rgba { r: x, g: y, b: z, a })
         "srgb-linear" => .Some(Rgba { r: encoded(x), g: encoded(y), b: encoded(z), a })
         "display-p3" => {
             let r = linear(x)
@@ -170,9 +188,10 @@ test "conversions undo each other" {
 
 test "CSS colour 4 notations" {
     let .Some(red) = parse("oklch(62.8% 0.2577 29.23)") else { fail std.Malformed { at: 0 } }
-    assert red.r > 0.99 && red.g < 0.03 && red.b < 0.03
+    assert red.r > 0.99 && red.g < 0.03 && red.b < 0.03 && parse("oklch(62.8% 0.2577 28.648gon)").is_none()
+    assert if parse("oklch(62.8% 0.2577 0.0811944444turn)") is .Some(c) { c.shown().r > 0.99 } else { false }
     let .Some(green) = parse("color(display-p3 0 1 0 / 50%)") else { fail std.Malformed { at: 0 } }
-    assert green.g == 1.0 && green.r == 0.0 && green.a == 0.5
+    assert green.shown().g == 1.0 && green.shown().r == 0.0 && green.a == 0.5
     let .Some(grey) = parse("lab(50 0 0)") else { fail std.Malformed { at: 0 } }
     assert std.f64.abs(grey.r - 0.4663) < 0.002
     let .Some(teal) = parse("hwb(180 0% 50%)") else { fail std.Malformed { at: 0 } }

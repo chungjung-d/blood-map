@@ -38,7 +38,7 @@ pub fn Props.text(p: Props, key: str, fallback: str, f: u64, src: bloodmap.tile.
 
 pub fn Props.color(p: Props, key: str, fallback: bloodmap.color.Rgba, f: u64, src: bloodmap.tile.Layer) -> bloodmap.color.Rgba {
     let .Some(v) = p.value(key, f, src) else { return fallback }
-    bloodmap.style.color_of(v) ?? fallback
+    if bloodmap.style.color_of(v) is .Some(c) { c.shown() } else { fallback }
 }
 
 /// A list of numbers; `[]` when unset.
@@ -107,7 +107,7 @@ pub struct Tint { pub fixed: bloodmap.color.Rgba, priv by: Option<bloodmap.style
 pub fn Props.tint(p: Props, key: str, fallback: bloodmap.color.Rgba) -> Tint {
     let .Some(e) = p.map.get_view(key) else { return Tint { fixed: fallback, by: .None } }
     match e {
-        .Lit(v) => Tint { fixed: bloodmap.style.color_of(v) ?? fallback, by: .None }
+        .Lit(v) => Tint { fixed: (bloodmap.style.color_of(v) ?? fallback).shown(), by: .None }
         _ => Tint { fixed: fallback, by: .Some(e.to_owned()) }
     }
 }
@@ -119,7 +119,7 @@ pub fn Tint.along(t: Tint, zoom: f64, f: u64, src: bloodmap.tile.Layer, input: f
     let .Some(e) = t.by else { return t.fixed }
     let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f, input }, src)
     let .Some(got) = v else { return t.fixed }
-    bloodmap.style.color_of(got) ?? t.fixed
+    (bloodmap.style.color_of(got) ?? t.fixed).shown()
 }
 
 /// The same for names, such as the shape of a line's ends.
