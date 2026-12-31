@@ -96,8 +96,9 @@ priv fn background(w: World, props: Props, shot: Shot, mut list: bloodmap.gfx.Li
     list.fill(from, color)
 }
 
-pub fn keep_of(w: World, l: bloodmap.style.Layer, shot: Shot) -> Option<bloodmap.style.Expr> {
-    if l.filter is .Some(e) { .Some(e.during(w.moment(shot.cam), w.nowhere)) } else { .None }
+/// The filter of `l`. Zoom counts in whole levels there.
+pub fn keep_of(w: World, l: bloodmap.style.Layer, cam: Camera) -> Option<bloodmap.style.Expr> {
+    if l.filter is .Some(e) { .Some(e.during(bloodmap.style.Moment { zoom: std.f64.floor(cam.zoom), ..w.moment(cam) }, w.nowhere)) } else { .None }
 }
 
 /// One share of a frame's work.

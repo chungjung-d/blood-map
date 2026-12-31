@@ -253,7 +253,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
     let cols = (shot.width / STEP).to_u64() + 1
     let rows = (shot.height / STEP).to_u64() + 1
     let zoom = shot.cam.zoom
-    let keep = keep_of(w, l, shot)
+    let keep = keep_of(w, l, shot.cam)
     let bumps: Vec<Bump> = []
     let sticks: Vec<Stick> = []
     let patches: Vec<Patch> = []

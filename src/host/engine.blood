@@ -36,18 +36,19 @@ priv fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { Lo
 }
 
 /// Opens the style at `url` (an address or a file path) with its sources and sprites.
-pub fn Engine.open(url: str) -> Engine needs { Files } fails { LoadError } {
+/// Icons are taken from the sheet that suits `scale` device pixels to a CSS pixel.
+pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails { LoadError } {
     let bytes = load_one(url, .Current)?
     let style = bloodmap.style.read(bytes) catch { e => fail LoadError { url: url.clone(), why: e.message() } }
-    Engine.with_style(url, move style)?
+    Engine.with_style(url, move style, scale)?
 }
 
 /// An engine for `style` with its sources and sprites opened. Addresses in it are relative to `base`.
-pub fn Engine.with_style(base: str, move style: bloodmap.style.Style) -> Engine needs { Files } fails { LoadError } {
+pub fn Engine.with_style(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine needs { Files } fails { LoadError } {
     let e = Engine.around(base, move style)
     for i in 0..e.world.style.sources.len() { e.open_source(i)? }
     for (prefix, address) in e.world.style.sprites.clone() {
-        let loaded: Option<()> = try e.load_sprite(prefix, absolute(base, address))
+        let loaded: Option<()> = try e.load_sprite(prefix, absolute(base, address), scale > 1.0)
         if loaded.is_none() { e.notes.push("a sprite could not be loaded, so icons are missing") }
     }
     e
@@ -141,9 +142,9 @@ pub fn texture(bytes: [u8]) -> Option<bloodmap.gfx.Texture> {
     }
 }
 
-priv fn Engine.load_sprite(mut e: Engine, prefix: str, base: str) needs { Files } fails { LoadError } {
-    // The sharper sheet suits every scale: icons are drawn by their own pixel ratio.
-    let urls: Vec<str> = ["$base@2x.json", "$base@2x.png", "$base.json", "$base.png"]
+/// The sheet for `fine` screens or the other one, or whichever there is.
+priv fn Engine.load_sprite(mut e: Engine, prefix: str, base: str, fine: bool) needs { Files } fails { LoadError } {
+    let urls: Vec<str> = if fine { ["$base@2x.json", "$base@2x.png", "$base.json", "$base.png"] } else { ["$base.json", "$base.png", "$base@2x.json", "$base@2x.png"] }
     let got = Files.load(urls, .Fixed)
     for i in 0..2 {
         if got[i * 2] is .Ok(index) && got[i * 2 + 1] is .Ok(sheet) {
@@ -396,7 +397,11 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
                 }
             }
         }
-        .Absent => { let _ = e.failed.insert(n.key.clone()) }
+        .Absent => {
+            let _ = e.failed.insert(n.key.clone())
+            // A text can do without some of its characters.
+            if n.what is .Glyphs(r) { e.world.fonts.insert(r.stack.clone(), e.world.fonts.take_or(r.stack, Map.new())) }
+        }
         .Unreachable(why) => {
             if e.flaky.is_empty() { e.notes.push(why) }
             e.failed.insert(n.key.clone())

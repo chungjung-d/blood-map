@@ -224,7 +224,8 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
 @derive(Copy)
 pub struct Hung { base: bloodmap.gfx.Mat3, grain: f64, box: bloodmap.gfx.Bounds, room: bloodmap.gfx.Bounds }
 
-pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hung> {
+/// The icon goes on `box`; the room it takes is `outer`.
+pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hung> {
     let how = d.icon
     let turn = s.turn
     let road: Option<Road> = if how.lies { a.flat.clone() } else { a.seen.clone() }
@@ -241,7 +242,9 @@ pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hun
         if !how.lies { turn += d.cam.bearing * std.f64.PI / 180.0 }
     } }
     let (base, grain) = d.base(a, how, turn, s.size)
-    let .Some(b) = bounds_of(shift(base, box.x0, box.y0), box.x1 - box.x0, box.y1 - box.y0) else { return .None }
+    // Along a line the room is that of an icon that is not turned with it.
+    let (level, _) = if how.lies { (base, grain) } else { d.base(a, how, s.turn, s.size) }
+    let .Some(b) = bounds_of(shift(level, outer.x0, outer.y0), outer.x1 - outer.x0, outer.y1 - outer.y0) else { return .None }
     .Some(Hung { base, grain, box, room: bloodmap.gfx.Bounds { x0: b.x0 - s.pad.3, y0: b.y0 - s.pad.0, x1: b.x1 + s.pad.1, y1: b.y1 + s.pad.2 } })
 }
 
@@ -270,8 +273,10 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
             let hung: Option<Hung> = .None
             let icon_fits = false
             if r.sign is .Some(s) {
-                let box = if fits_icon && !r.options.is_empty() { s.around(r.options[chosen], r.size, d.fit, d.fit_pad) } else { s.box() }
-                hung = hang(s, box, a, d)
+                let fitted = fits_icon && !r.options.is_empty()
+                let box = if fitted { s.around(r.options[chosen], r.size, d.fit, d.fit_pad) } else { s.box() }
+                // What goes around a text is as large as that asks for.
+                hung = if fitted { hang(Sign { size: 1.0, ..s }, box, w.outside(s, box), a, d) } else { hang(s, box, box, a, d) }
                 if hung is .Some(h) { icon_fits = taken.is_free(h.room, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
             }
             // Both parts must fit, unless the one that does not is optional.
@@ -283,7 +288,7 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
             if icon_shown {
                 if hung is .Some(h) {
                     if !d.icon.quiet { taken.add(h.room, d.icon_over) }
-                    if r.sign is .Some(s) { w.paint_sign(s, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
+                    if r.sign is .Some(s) { w.paint_sign(if fits_icon && has_text { Sign { size: 1.0, ..s } } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
                 }
             }
             if text_shown {
@@ -317,6 +322,8 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
     }
     let pieces: Vec<Patch9> = if stretched { w.pieces(s, h.box) } else { [Patch9 { src: i.src, to: h.box }] }
     let out: Vec<bloodmap.gfx.Cmd> = []
+    // Texels that are as large as pixels are shown as they are.
+    let sharp = flat && s.size == 1.0 && s.turn == 0.0 && std.f64.abs(h.grain - i.ratio) < 1.0e-6
     // Distance fields are painted twice: the halo, then the shape itself.
     let k = h.grain / s.size / i.ratio
     let coats: Vec<(bloodmap.color.Rgba, f64, f64)> = if i.sdf { [(s.halo_ink, s.halo * k, s.blur * k), (s.ink, 0.0, 0.0)] } else { [(bloodmap.color.CLEAR, 0.0, 0.0)] }
@@ -335,6 +342,7 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
                 bounds: pad(b, 1.0),
                 opacity,
                 tiled: pieces.len() > 1,
+                sharp: sharp && !i.sdf,
                 ink: if i.sdf { bloodmap.gfx.packed(color) } else { 0 },
                 edge: bloodmap.gfx.Edge { scale: h.grain * std.f64.sqrt(sx * sy), grow, blur },
             })

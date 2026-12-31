@@ -145,6 +145,13 @@ pub fn World.pieces(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> Vec<Patch9> 
     out
 }
 
+/// The room an icon takes when its content is to fill `box`.
+pub fn World.outside(w: World, s: Sign, box: bloodmap.gfx.Bounds) -> bloodmap.gfx.Bounds {
+    let out = box
+    for p in w.pieces(s, box) { out = bloodmap.gfx.Bounds { x0: std.f64.min(out.x0, p.to.x0), y0: std.f64.min(out.y0, p.to.y0), x1: std.f64.max(out.x1, p.to.x1), y1: std.f64.max(out.y1, p.to.y1) } }
+    out
+}
+
 test "only the middle of an icon stretches" {
     // 40 texels at 2 to a pixel, of which 10 to 30 stretch, around a text 50 pixels wide.
     let c = cuts([(10.0, 30.0)], 40.0, 5.0, 35.0, 0.0, 50.0, 2.0)

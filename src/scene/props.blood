@@ -3,7 +3,29 @@ namespace bloodmap.scene
 
 pub struct Props { pub map: Map<str, bloodmap.style.Expr>, pub zoom: f64 }
 
-pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props { Props { map: l.during(m, nowhere), zoom: m.zoom } }
+/// The properties of `l` at `m`. How things are laid out goes by the last whole zoom level, as it is
+/// worked out once for every tile; how they look, and their sizes, change all the way.
+pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props {
+    let map = l.during(m, nowhere)
+    let whole = std.f64.floor(m.zoom)
+    if whole != m.zoom && map.keys().any({ k => is_layout(k) }) {
+        let settled = l.during(bloodmap.style.Moment { zoom: whole, ..m.clone() }, nowhere)
+        for k in settled.keys() { if is_layout(k) { map.insert(k.clone(), settled.get_cloned(k) ?? .Invalid) } }
+    }
+    Props { map, zoom: m.zoom }
+}
+
+/// Whether property `key` says how something is laid out.
+priv fn is_layout(key: str) -> bool {
+    match key {
+        "line-cap" | "line-join" | "line-miter-limit" | "line-round-limit" => return true
+        "icon-size" | "text-size" | "icon-color" | "text-color" | "icon-opacity" | "text-opacity" => return false
+        _ => ()
+    }
+    if key.ends_with("-sort-key") || key.starts_with("symbol-") { return true }
+    if !key.starts_with("icon-") && !key.starts_with("text-") { return false }
+    !key.contains("-halo-") && !key.contains("-translate")
+}
 
 pub fn Props.of(all: Map<str, bloodmap.style.Expr>, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props {
     let map: Map<str, bloodmap.style.Expr> = Map.with_capacity(all.len())

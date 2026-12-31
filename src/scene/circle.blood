@@ -42,7 +42,7 @@ pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     let look = Look.of(props, w.nowhere)
     let cam = shot.cam
     let s = cam.scale
-    let keep = keep_of(w, l, shot)
+    let keep = keep_of(w, l, shot.cam)
     for sheet in w.sheets(l, shot) {
         let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
         let src = tile.layers[sheet.layer]

@@ -98,13 +98,16 @@ pub fn stands_upright(c: u32) -> bool {
     (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffe7) || (c >= 0x1f000 && c <= 0x3ffff) || (c >= 0xa000 && c <= 0xa4cf)
 }
 
+/// Whether character `c` of a text that runs down stands upright: all but those that hang together.
+priv fn stands_down(c: u32) -> bool { !is_blank(c) && !(c >= 0x590 && c < 0x8a0) && !(c >= 0x900 && c < 0x10a0) && !(c >= 0x1780 && c < 0x18b0) && !(c >= 0xfb1d && c < 0xfe00) && !(c >= 0xfe70 && c < 0xff00) }
+
 /// Whether a text of these characters may run down.
 pub fn may_run_down(text: Vec<Item>) -> bool { text.any { i => stands_upright(i.cp) } }
 
 priv fn Item.advance(i: Item, s: Setting) -> f64 {
-    if i.picture > 0 { return i.w + s.spacing }
+    if i.picture > 0 { return (if s.down { i.h } else { i.w }) + s.spacing }
     let .Some(g) = i.glyph else { return 0.0 }
-    (if s.down && stands_upright(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
+    (if s.down && stands_down(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
 }
 
 /// The characters of `text` with their glyphs.
@@ -210,10 +213,10 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
             let room = c.advance(s)
             if c.picture > 0 {
                 any = true
-                spots.push(Spot { sdf: 0, x, y: row - 17.0 * most + (EM * most - c.h) * c.align, w: c.w, h: c.h, mid: x + c.w / 2.0, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: false, extra: 0.0 })
+                spots.push(Spot { sdf: 0, x, y: row - 17.0 * most + (EM * most - c.h) * c.align, w: c.w, h: c.h, mid: x + (if s.down { c.h } else { c.w }) / 2.0, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
             } else if c.glyph is .Some(g) {
                 any = true
-                let stands = stands_upright(c.cp)
+                let stands = if s.down { stands_down(c.cp) } else { stands_upright(c.cp) }
                 // Narrow characters stay in the middle of the room they get.
                 let slack = (room - s.spacing - g.advance * c.scale) / 2.0
                 if c.level % 2 == 1 && g.advance == 0.0 && bloodmap.script.is_mark(c.cp) {

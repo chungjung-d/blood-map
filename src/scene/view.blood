@@ -217,7 +217,7 @@ pub fn World.picked(w: World, s: Sheet, l: bloodmap.style.Layer, shot: Shot, by:
     let .Some(t) = w.tiles.get_view(s.key) else { return [] }
     let found = nearby(t, s.layer, l, s.fit.view.grow(by / s.fit.unit), shot.cam.zoom)
     if found.sifted { return found.ids }
-    let keep = keep_of(w, l, shot)
+    let keep = keep_of(w, l, shot.cam)
     let src = t.layers[s.layer]
     [i for i in found.ids if passes(keep, shot.cam.zoom, i.to_u64(), src)]
 }

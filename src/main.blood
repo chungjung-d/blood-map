@@ -39,7 +39,7 @@ priv fn millis(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1.0e6, 1) 
 
 priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bloodmap.host.BadArgument, bloodmap.host.LoadError, std.sys.IoError, image.Error } {
     let t0 = std.time.Timer.start()
-    let e = bloodmap.host.Engine.open(r.style)?
+    let e = bloodmap.host.Engine.open(r.style, bloodmap.host.number(r.scale, "--scale")?)?
     let cam = camera(r, e.world.style)?
     let t1 = t0.elapsed_ms()
     e.prepare(cam)

@@ -299,9 +299,9 @@ pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, 
     out
 }
 
-/// Every place along the lines of feature `f`, `row` saying how symbols are strung on them. Data
+/// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them. Data
 /// that comes in one piece is looked at in `cells` to a side, as if it were cut into tiles.
-pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64, row: Row, cells: f64) -> Vec<Anchor> {
+pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, fit: Fit, up: f64, row: Row, cells: f64) -> Vec<Anchor> {
     let out: Vec<Anchor> = []
     let feature = src.features[f]
     // The line is only looked at the way it is used.
@@ -310,7 +310,9 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, u
     let boxes: Vec<(u64, bloodmap.tile.Box2)> = []
     if cells <= 1.0 { boxes.push((0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })) } else {
         let side = src.extent / cells
-        let b = feature.bounds.within(fit.view.grow(side / 2.0))
+        let b = feature.bounds
+        if instead is .Some(l) { for q in l { b = b.with(q) } }
+        b = b.within(fit.view.grow(side / 2.0))
         let y = std.f64.floor(b.y0 / side)
         while y <= std.f64.floor(b.y1 / side) {
             let x = std.f64.floor(b.x0 / side)
@@ -322,7 +324,7 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, u
         }
     }
     for part in feature.parts.0..feature.parts.1 {
-        let whole = src.part(part)
+        let whole = if instead is .Some(l) { l.view_of() } else { src.part(part) }
         if whole.len() < 2 { continue }
         for (cell, box) in boxes {
             // What is in the middle of a line may be so of all of it that the tile has.

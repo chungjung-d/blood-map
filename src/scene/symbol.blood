@@ -75,7 +75,7 @@ priv fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { 
     let props = d.props
     let width = cam.width.to_f64() * cam.scale
     let height = cam.height.to_f64() * cam.scale
-    let keep: Option<bloodmap.style.Expr> = if l.filter is .Some(e) { .Some(e.during(w.moment(cam), w.nowhere)) } else { .None }
+    let keep = keep_of(w, l, cam)
     let key = props.dial("symbol-sort-key", 0.0)
     let points = props.text("symbol-placement", "point", 0, w.nowhere) == "point"
     let patch = PATCH * cam.scale
@@ -342,7 +342,7 @@ priv fn options_of(d: Desk, text: Vec<Item>, f: u64, src: bloodmap.tile.Layer) -
     let props = d.props
     let justify = props.text("text-justify", "center", f, src)
     let set = Setting {
-        max: if d.on_line { 0.0 } else { props.num("text-max-width", 10.0, f, src) * EM },
+        max: if d.on_line { std.f64.INFINITY } else { props.num("text-max-width", 10.0, f, src) * EM },
         spacing: props.num("text-letter-spacing", 0.0, f, src) * EM,
         line_height: props.num("text-line-height", 1.2, f, src) * EM,
         by: (0.0, 0.0),
@@ -396,7 +396,7 @@ pub struct Ready {
 }
 
 /// Works out one symbol, or `.None` when it has nothing to show or nowhere to go.
-priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
+priv fn ready(w: World, d: Desk, wish: Wish, line: Option<Vec<bloodmap.tile.Pt>>) -> Option<Ready> {
     let place = d.places[wish.place.to_u64()]
     let .Some(tile) = w.tiles.get_view(place.key) else { return .None }
     let src = tile.layers[wish.layer.to_u64()]
@@ -441,7 +441,7 @@ priv fn ready(w: World, d: Desk, wish: Wish) -> Option<Ready> {
             bend: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0
             middle: d.centred
         }
-        anchors = roads_of(w, d, src, f, fit, up, row, if d.deepest == 0 { std.f64.exp2(std.f64.clamp(level, 0.0, 18.0)) } else { 1.0 })
+        anchors = roads_of(w, d, src, f, line, fit, up, row, if d.deepest == 0 { std.f64.exp2(std.f64.clamp(level, 0.0, 18.0)) } else { 1.0 })
         if anchors.is_empty() { return .None }
     }
     let opacity = props.num("text-opacity", 1.0, f, src)
@@ -522,10 +522,87 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
 }
 
 priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
-    let .Some(h) = hang(s, box, a, d) else { return }
+    let .Some(h) = hang(s, box, box, a, d) else { return }
     if heeded && !d.icon.quiet { taken.boxes.push(Held { box: h.room, strict: d.icon_over is .Never }) }
     w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
     if order is .Down { ink.note(a.y) }
+}
+
+/// Joins lines with the same text where one ends and the next begins: it is better to write along one
+/// long line than along many short ones. Gives the lines that take the place of those of `wanted`,
+/// an empty one where a line has gone into another.
+priv fn World.joined_lines(w: World, d: Desk, wanted: Vec<Wish>) -> Vec<Option<Vec<bloodmap.tile.Pt>>> needs { std.tasks.Tasks } {
+    let out: Vec<Option<Vec<bloodmap.tile.Pt>>> = [.None for _ in wanted]
+    let starts: Vec<u64> = [i * SYMBOLS for i in 0..(wanted.len() + SYMBOLS - 1) / SYMBOLS]
+    let texts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
+        [w.line_text(d, wanted[i]) for i in from..std.num.min(from + SYMBOLS, wanted.len())]
+    })
+    // The line that ends at a point, and the one that starts there, by text.
+    let ending: Map<str, u64> = Map.new()
+    let starting: Map<str, u64> = Map.new()
+    for i in 0..wanted.len() {
+        let text = texts[i / SYMBOLS][i % SYMBOLS]
+        if text.is_empty() { continue }
+        let wish = wanted[i]
+        let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
+        let src = tile.layers[wish.layer.to_u64()]
+        let feature = src.features[wish.feature.to_u64()]
+        let line = src.part(feature.parts.0)
+        let name = "${wish.place}/${wish.layer}/$text"
+        let a = "$name@${line[0].x},${line[0].y}"
+        let b = "$name@${line[line.len() - 1].x},${line[line.len() - 1].y}"
+        let before = ending.get_cloned(a)
+        let after = starting.get_cloned(b)
+        if before is .Some(p) && after is .Some(q) && p != q {
+            let whole = joined_at(std.mem.take(mut out[p]) ?? [], line)
+            let rest = std.mem.take(mut out[q]) ?? []
+            whole = joined_at(whole, rest.view_of())
+            let _ = ending.remove(a)
+            let _ = starting.remove(b)
+            if !rest.is_empty() {
+                let end = rest[rest.len() - 1]
+                ending.insert("$name@${end.x},${end.y}", p)
+            }
+            out[p] = .Some(move whole)
+            out[q] = .Some([])
+            out[i] = .Some([])
+            continue
+        }
+        if before is .Some(p) {
+            out[p] = .Some(joined_at(std.mem.take(mut out[p]) ?? [], line))
+            let _ = ending.remove(a)
+            ending.insert(b, p)
+            out[i] = .Some([])
+            continue
+        }
+        if after is .Some(q) {
+            let rest = std.mem.take(mut out[q]) ?? []
+            out[q] = .Some(joined_at(line.to_vec(), rest.view_of()))
+            let _ = starting.remove(b)
+            starting.insert(a, q)
+            out[i] = .Some([])
+            continue
+        }
+        out[i] = .Some(line.to_vec())
+        starting.insert(a, i)
+        ending.insert(b, i)
+    }
+    out
+}
+
+/// `a` and then `b`, which starts where `a` ends.
+priv fn joined_at(move a: Vec<bloodmap.tile.Pt>, b: [bloodmap.tile.Pt]) -> Vec<bloodmap.tile.Pt> {
+    for i in std.num.min(b.len(), if a.is_empty() { 0 } else { 1 })..b.len() { a.push(b[i]) }
+    a
+}
+
+/// What a line is labelled with, or nothing for what is not a single line.
+priv fn World.line_text(w: World, d: Desk, wish: Wish) -> str {
+    let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { return "" }
+    let src = tile.layers[wish.layer.to_u64()]
+    let feature = src.features[wish.feature.to_u64()]
+    if !(feature.kind is .Line) || feature.parts.1 != feature.parts.0 + 1 || src.part(feature.parts.0).len() < 2 { return "" }
+    if says(d.props, wish.feature.to_u64(), src) is .Some(words) { words.text() } else { "" }
 }
 
 /// Leaves out symbols on lines that are too close to an earlier one with the same text.
@@ -553,6 +630,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
     let wanted = wishes(w, l, d)
     let loose = is_loose(d) && !whole
     let order = order_of(d, w.nowhere)
+    let lines: Vec<Option<Vec<bloodmap.tile.Pt>>> = if d.on_line && !d.centred && d.props.has("text-field") { w.joined_lines(d, wanted) } else { [] }
     let one: Option<Sign> = if loose { w.one_sign(d) } else { .None }
     let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
     let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
@@ -565,7 +643,9 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
             return (out, ink, move taken.boxes)
         }
         for i in from..std.num.min(from + SYMBOLS, wanted.len()) {
-            match move ready(w, d, wanted[i]) {
+            let line: Option<Vec<bloodmap.tile.Pt>> = if lines.is_empty() { .None } else { lines[i].clone() }
+            if line is .Some(l) { if l.is_empty() { continue } }
+            match move ready(w, d, wanted[i], line) {
                 .Some(r) => out.push(move r)
                 .None => ()
             }
