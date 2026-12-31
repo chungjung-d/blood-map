@@ -170,6 +170,9 @@ pub fn Engine.add_image(mut e: Engine, name: str, bytes: [u8], options: std.json
     }
 }
 
+/// Forgets a picture. Whatever is drawn with it goes until there is another one of that name.
+pub fn Engine.remove_image(mut e: Engine, name: str) { let _ = e.world.icons.remove(name) }
+
 /// Replaces the light, given like `light` in a style; null brings back the usual one.
 pub fn Engine.set_light(mut e: Engine, j: std.json.Value) {
     let notes: Vec<str> = []

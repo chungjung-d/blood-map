@@ -83,7 +83,9 @@ priv fn line(
     let zoom = shot.cam.zoom
     let feature = src.features[f]
     let .Some(far) = fit.nearness(pen.mat, feature.bounds, 64.0 * shot.cam.scale, shot.width, shot.height) else { return }
-    pen.scale = fit.unit * shot.cam.scale / far
+    // CSS pixels per tile unit where the line is.
+    let unit = fit.unit * shot.stage.shrunk(fit.to_world.e * (std.f64.max(feature.bounds.y0, fit.view.y0) + std.f64.min(feature.bounds.y1, fit.view.y1)) / 2.0 + fit.to_world.f)
+    pen.scale = unit * shot.cam.scale / far
     let width = look.width.at(zoom, f, src)
     let clear = shot.air.clear(far) * std.f64.min(width * shot.cam.scale / far, 1.0)
     if width <= 0.0 || clear < FAINTEST { return }
@@ -96,7 +98,7 @@ priv fn line(
     if (if picture.is_some() || !look.ramp.is_empty() { opacity } else { color.a }) * clear < FAINTEST { return }
     color = shot.fade(color, far)
     // A dash length counts in line widths.
-    let dash: Vec<f64> = if look.dashed { [d * width / fit.unit for d in props.nums("line-dasharray", f, src)] } else { [] }
+    let dash: Vec<f64> = if look.dashed { [d * width / unit for d in props.nums("line-dasharray", f, src)] } else { [] }
     if dash.len() % 2 == 1 { dash.append_cloned(dash.clone()) }
     let on = 0.0
     let all = 0.0
@@ -110,7 +112,7 @@ priv fn line(
         dash.clear()
     }
     let line = bloodmap.gfx.Stroke {
-        half: width / 2.0 / fit.unit,
+        half: width / 2.0 / unit,
         cap: match look.cap.at(zoom, f, src) {
             "round" => .Round
             "square" => .Square
@@ -137,13 +139,13 @@ priv fn line(
         if picture is .Some(i) {
             // The picture is as high as the line is wide.
             let ink = if i.sdf { bloodmap.gfx.packed(shot.fade(look.color.at(zoom, f, src), far)) } else { 0 }
-            strip = .Picture { texture: w.sprite ?? 0, src: i.src, per: i.src.h / (width / fit.unit), ink }
+            strip = .Picture { texture: w.sprite ?? 0, src: i.src, per: i.src.h / (width / unit), ink }
         } else if !look.ramp.is_empty() {
             strip = .Ramp { lut: list.inks.len(), length: 1.0 }
             list.inks.append_copy(look.ramp)
         }
     }
-    let finish = Finish { strip, blur: blur / fit.unit, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
+    let finish = Finish { strip, blur: blur / unit, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
     let from = list.mark()
     let gap = look.gap.at(zoom, f, src)
     let shift = look.offset.at(zoom, f, src)
@@ -154,10 +156,10 @@ priv fn line(
             continue
         }
         let side = if gap > 0.0 { (gap + width) / 2.0 } else { 0.0 }
-        let right = bloodmap.gfx.offset(pts, (shift + side) / fit.unit)
+        let right = bloodmap.gfx.offset(pts, (shift + side) / unit)
         if clear_line { lay_line(mut wide, mut list, right.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, right.view_of(), line, dash, finish) }
         if side > 0.0 {
-            let left = bloodmap.gfx.offset(pts, (shift - side) / fit.unit)
+            let left = bloodmap.gfx.offset(pts, (shift - side) / unit)
             if clear_line { lay_line(mut wide, mut list, left.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, left.view_of(), line, dash, finish) }
         }
     }

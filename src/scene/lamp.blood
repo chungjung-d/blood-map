@@ -9,6 +9,9 @@ pub struct Lamp {
     /// Light that comes from everywhere.
     pub glow: bloodmap.color.Rgba
     pub ambient: f64
+    /// Whether the style says what that light is like. It then adds to the light instead of
+    /// filling up what is missing of it.
+    pub apart: bool
     /// How dark shadows on the ground are.
     pub shadow: f64
     /// Towards the light: east, south, up.
@@ -31,6 +34,7 @@ pub fn World.lamp(w: World, cam: Camera) -> Lamp {
         color, intensity
         glow: p.color("light-ambient-color", color, 0, w.nowhere)
         ambient: std.f64.clamp(p.num("light-ambient-intensity", 1.0 - intensity, 0, w.nowhere), 0.0, 1.0)
+        apart: p.has("light-ambient-color") || p.has("light-ambient-intensity")
         shadow: std.f64.clamp(p.num("light-shadow-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
         x: ca * sp, y: sa * sp, z: cp
     }
@@ -41,9 +45,14 @@ pub fn World.lamp(w: World, cam: Camera) -> Lamp {
 priv fn Lamp.falls(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> (f64, f64, f64) {
     let facing = std.f64.clamp((nx * l.x + ny * l.y + nz * l.z) * 1.15, 0.0, 1.0)
     let bright = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
-    let low = l.ambient * (1.0 - facing) * shade
-    let high = std.f64.max(1.0 - bright + l.intensity, 1.0) * facing * shade
-    (l.glow.r * low + l.color.r * high, l.glow.g * low + l.color.g * high, l.glow.b * low + l.color.b * high)
+    let low = (if l.apart { l.ambient } else { l.ambient * (1.0 - facing) }) * shade
+    let high = (if l.apart { l.intensity } else { std.f64.max(1.0 - bright + l.intensity, 1.0) }) * facing * shade
+    // Coloured light leaves some of the colours it lacks, so that nothing goes black.
+    (
+        std.f64.max(l.glow.r * low + l.color.r * high, 0.3 * (1.0 - l.color.r)),
+        std.f64.max(l.glow.g * low + l.color.g * high, 0.3 * (1.0 - l.color.g)),
+        std.f64.max(l.glow.b * low + l.color.b * high, 0.3 * (1.0 - l.color.b)),
+    )
 }
 
 pub fn Lamp.lit(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> bloodmap.color.Rgba {

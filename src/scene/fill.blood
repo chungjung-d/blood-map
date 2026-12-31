@@ -34,7 +34,7 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
         if size * fit.unit * shot.cam.scale / far < TINY || shot.air.clear(far) < GONE { continue }
         let opacity = props.num("fill-opacity", 1.0, f, src)
         let pattern = props.names("fill-pattern", f, src)
-        if !pattern.is_empty() {
+        if props.has("fill-pattern") {
             run.flush(mut list)
             let from = list.mark()
             lay_shape(mut pen, mut list, src, f, fit, bend)

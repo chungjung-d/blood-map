@@ -196,7 +196,8 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
         kind,
         source: text_of(j, "source"),
         source_layer: text_of(j, "source-layer"),
-        min_zoom: number_of(j, "minzoom", 0.0),
+        // The camera can go below zoom 0, and layers without a limit come along.
+        min_zoom: number_of(j, "minzoom", -100.0),
         max_zoom: number_of(j, "maxzoom", 24.0),
         filter: keep,
         props,

@@ -142,7 +142,7 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
     let tall = (s.top_m - s.base_m) * device
     let lamp = how.lamp
     let topping = s.color
-    if how.roof_color is .Some(t) { topping = bloodmap.color.Rgba { a: s.color.a, ..t.at(cam.zoom, f, src) } }
+    if how.roof_color is .Some(t) { topping = bloodmap.color.Rgba { a: s.color.a, ..solid(t.at(cam.zoom, f, src)) } }
 
     if how.quick && !how.patterned && s.y1 - s.y0 <= SPECK {
         // Wall below, roof above.

@@ -21,6 +21,9 @@ pub struct Air {
     /// How strong the haze is, and whether there is a sky.
     pub haze: f64
     pub open: bool
+    /// How far below eye level the ground ends, in radians, because it is round; and how round.
+    pub dip: f64 = 0.0
+    pub round: f64 = 0.0
 }
 
 /// How far up to the true horizon the ground is shown: beyond that it is too crowded to look at.
@@ -71,7 +74,9 @@ pub fn World.air(w: World, cam: Camera) -> Air {
     let white = bloodmap.color.from_hex(0xffffff)
     let blue = bloodmap.color.from_hex(0x88c6fc)
     let p = Props.of(w.style.sky, m, w.nowhere)
-    let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true }
+    let round = w.roundness(cam)
+    let dip = if round > 0.0 { std.f64.acos(1.0 / (1.0 + std.f64.max(cam.rise(), 0.0))) } else { 0.0 }
+    let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, dip, round }
     if w.style.sky.is_empty() && !w.dressed { return Air { start: 1.0, haze: 0.0, open: false, ..air } }
     if w.style.sky.is_empty() {
         let base = paper(w, m)
@@ -90,7 +95,7 @@ pub fn World.air(w: World, cam: Camera) -> Air {
         rise: std.f64.clamp(p.num("sky-horizon-blend", air.rise, 0, w.nowhere), 0.0, 1.0),
         // Looking down there is no haze.
         haze: std.f64.clamp((cam.pitch - 60.0) / 10.0, 0.0, 1.0),
-        open: true,
+        open: true, dip, round
     }
 }
 
@@ -109,6 +114,11 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
     let most = count.to_f64() / 2.0
     // Where the sky begins, in pixels above the middle.
     let horizon = std.f64.min(reach / tan * EDGE, reach * std.f64.tan((89.25 - cam.pitch) * std.f64.PI / 180.0))
+    if a.round > 0.0 {
+        // A ball is seen up to its rim.
+        let rim = reach * std.f64.tan((90.0 - cam.pitch) * std.f64.PI / 180.0 - a.dip)
+        horizon += (rim - horizon) * a.round
+    }
     // The top row is the farthest one can see.
     if most / reach * tan <= std.f64.min(a.start, EDGE) && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []

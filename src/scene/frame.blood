@@ -105,7 +105,7 @@ priv fn background(w: World, props: Props, shot: Shot, mut list: bloodmap.gfx.Li
         }
     }
     // A picture that is missing is not made up for by a colour.
-    if !picture.is_empty() || color.a <= 0.0 { return }
+    if props.has("background-pattern") || color.a <= 0.0 { return }
     if color.a >= 1.0 {
         list.cmds.push(.Clear(color))
         return
@@ -316,7 +316,7 @@ priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     if shot.stage.ball is .Some(b) {
         if b.round >= 1.0 {
             let p = Props.of(w.style.sky, w.moment(shot.cam), w.nowhere)
-            let strength = if w.style.sky.is_empty() && !w.dressed { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * (1.0 - sky) }
+            let strength = if w.style.sky.is_empty() && !w.dressed { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * shot.cam.beyond_air() }
             let light = Props.of(w.style.light, w.moment(shot.cam), w.nowhere)
             let at = light.nums("light-position", 0, w.nowhere)
             while at.len() < 3 { at.push([1.15f64, 210.0, 30.0][at.len()]) }

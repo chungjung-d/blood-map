@@ -152,6 +152,9 @@ priv fn build_of(w: World, props: Props, shot: Shot) -> Build {
     }
 }
 
+/// A colour for something that cannot be seen through: what is thin is dark instead.
+pub fn solid(c: bloodmap.color.Rgba) -> bloodmap.color.Rgba { bloodmap.color.Rgba { r: c.r * c.a, g: c.g * c.a, b: c.b * c.a, a: 1.0 } }
+
 /// The picture on feature `f`.
 pub fn World.pattern_of(w: World, how: Build, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> Option<Icon> {
     let .Some(e) = how.pattern else { return .None }
@@ -259,7 +262,7 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
         let size = std.f64.max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0)
         let tall = (top_m - base_m) * metre * cam.scale / far
         if std.f64.max(size * fit.unit * cam.scale / far, tall) < TINY { continue }
-        let tone = color ?? bloodmap.color.Rgba { a: if how.opacity.is_fixed() { 1.0 } else { std.f64.clamp(how.opacity.at(cam.zoom, f, src), 0.0, 1.0) }, ..how.color.along(cam.zoom, f, src, top_m) }
+        let tone = color ?? bloodmap.color.Rgba { a: if how.opacity.is_fixed() { 1.0 } else { std.f64.clamp(how.opacity.at(cam.zoom, f, src), 0.0, 1.0) }, ..solid(how.color.along(cam.zoom, f, src, top_m)) }
         color = .Some(tone)
         if tone.a <= 0.0 { return }
         let seen = Seen {

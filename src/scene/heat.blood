@@ -289,8 +289,6 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
                         }
                         let q = pts[i]
                         if !(q.x >= fit.clip.x0 && q.x < fit.clip.x1 && q.y >= fit.clip.y0 && q.y < fit.clip.y1) { continue }
-                        // A ring ends where it began; that corner counts once.
-                        if feature.kind is .Polygon && i + 1 == pts.len() { continue }
                         if bump_at(fit.mat, q, r, value * PEAK) is .Some(b) {
                             if b.x + b.wide > 0.0 && b.x - b.wide < cols.to_f64() && b.y + b.tall > 0.0 && b.y - b.tall < rows.to_f64() { out.bumps.push(b) }
                         }

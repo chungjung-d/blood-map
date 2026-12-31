@@ -128,7 +128,8 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
     s.read_tilejson(j)
     if j is .Object { keys, .. } { for i in 0..keys.len() { s.own.push(keys.get(i).clone()) } }
     s.volatile = flag_of(j, "volatile")
-    s.sparse = flag_of(j, "sparse")
+    // Pictures and heights show what is coarser where a tile is missing, as if they all said so.
+    s.sparse = flag_of(j, "sparse") || kind is .Raster || kind is .Dem
     if j.get_view("promoteId") is .Some(p) {
         s.promote = p.as_str() ?? ""
         if p is .Object { keys, values } { for i in 0..keys.len() { s.promotes.insert(keys.get(i).clone(), values.get(i).as_str() ?? "") } }
