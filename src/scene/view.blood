@@ -51,7 +51,7 @@ pub fn resolve(source: str, t: TileId, has: str -> bool) -> Option<Place> {
 }
 
 /// Loaded tiles inside `t`, up to `depth` levels down: what is left on screen after zooming out.
-priv fn inside(source: str, t: TileId, depth: u64, has: str -> bool, mut out: Vec<Place>) {
+pub fn inside(source: str, t: TileId, depth: u64, has: str -> bool, mut out: Vec<Place>) {
     for i in 0..4i64 {
         let id = TileId { z: t.z + 1, x: t.x * 2 + i % 2, y: t.y * 2 + i / 2 }
         let key = tile_key(source, id)

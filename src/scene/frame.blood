@@ -315,9 +315,9 @@ priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let sky = w.skyward(shot.cam)
     if shot.stage.ball is .Some(b) {
         if b.round >= 1.0 {
-            let p = Props.of(w.style.sky, w.moment(shot.cam), w.nowhere)
+            let p = Props.of(w.style.sky, w.style.sky_fades, w.moment(shot.cam), w.nowhere)
             let strength = if w.style.sky.is_empty() && !w.dressed { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * shot.cam.beyond_air() }
-            let light = Props.of(w.style.light, w.moment(shot.cam), w.nowhere)
+            let light = Props.of(w.style.light, w.style.light_fades, w.moment(shot.cam), w.nowhere)
             let at = light.nums("light-position", 0, w.nowhere)
             while at.len() < 3 { at.push([1.15f64, 210.0, 30.0][at.len()]) }
             list.glows.push(b.glow(strength, (at[1], at[2]), light.text("light-anchor", "viewport", 0, w.nowhere) == "map", shot.width, shot.height))

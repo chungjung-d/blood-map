@@ -52,6 +52,9 @@ pub struct Style {
     pub terrain: Option<(str, f64)>
     /// The `sky` properties; empty when the style has none.
     pub sky: Map<str, Expr>
+    /// Changes of the light and the sky under way.
+    pub light_fades: Map<str, Fade>
+    pub sky_fades: Map<str, Fade>
     /// How changes happen unless a layer says otherwise: duration and delay in milliseconds.
     pub glide: (f64, f64)
     /// Defaults of the global state.
@@ -139,11 +142,14 @@ pub fn Layer.set(mut l: Layer, key: str, move to: Expr, usual: (f64, f64), now: 
 }
 
 /// The properties of `l` at moment `m`, with changes under way mixed in.
-pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
-    let out: Map<str, Expr> = Map.with_capacity(l.props.len())
-    l.props.for_each { k, e =>
+pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> { all_during(l.props, l.fades, m, nowhere) }
+
+/// `props` at moment `m`, with the changes `fades` under way mixed in.
+pub fn all_during(props: Map<str, Expr>, fades: Map<str, Fade>, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
+    let out: Map<str, Expr> = Map.with_capacity(props.len())
+    props.for_each { k, e =>
         let now: Expr = e.during(m, nowhere)
-        if l.fades.get_view(k) is .Some(f) {
+        if fades.get_view(k) is .Some(f) {
             let t = (m.now - f.start) / f.span
             if t < 1.0 {
                 let both: Vec<Expr> = [.Lit(.Num(std.f64.max(t, 0.0))), f.from.clone(), now]
@@ -153,6 +159,57 @@ pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<st
         out.insert(k.clone(), now)
     }
     out
+}
+
+/// What a property of the light or the sky is when the style does not say.
+priv fn usual_of(key: str) -> Option<Expr> {
+    match key {
+        "light-color" | "horizon-color" | "fog-color" => .Some(.Lit(.Str("#ffffff")))
+        "sky-color" => .Some(.Lit(.Str("#88c6fc")))
+        "light-intensity" | "fog-ground-blend" => .Some(.Lit(.Num(0.5)))
+        "light-position" => .Some(.Lit(.List([.Num(1.15), .Num(210.0), .Num(30.0)])))
+        "horizon-fog-blend" | "sky-horizon-blend" | "atmosphere-blend" => .Some(.Lit(.Num(0.8)))
+        _ => .None
+    }
+}
+
+/// Makes `next` the properties `now` drawn out over `glide`, and says which are changing.
+priv fn drift(old: Map<str, Expr>, mut next: Map<str, Expr>, glide: (f64, f64), now: f64) -> Map<str, Fade> {
+    let out: Map<str, Fade> = Map.new()
+    if glide.0 <= 0.0 { return out }
+    for key in old.keys() { if !next.contains(key) { if usual_of(key) is .Some(e) { next.insert(key.clone(), e) } } }
+    for key in next.keys() {
+        let .Some(usual) = usual_of(key) else { continue }
+        let from = if old.get_view(key) is .Some(e) { e.to_owned() } else { usual }
+        out.insert(key.clone(), Fade { from, start: now + glide.1, span: glide.0 })
+    }
+    out
+}
+
+/// Changes the light, gradually from `now` on.
+pub fn Style.relight(mut s: Style, move next: Map<str, Expr>, now: f64) {
+    s.light_fades = drift(s.light, mut next, s.glide, now)
+    s.light = move next
+}
+
+/// Changes the sky the same way, unless it comes or goes altogether.
+pub fn Style.recolor_sky(mut s: Style, move next: Map<str, Expr>, now: f64) {
+    s.sky_fades = if s.sky.is_empty() || next.is_empty() { Map.new() } else { drift(s.sky, mut next, s.glide, now) }
+    s.sky = move next
+}
+
+/// Whether the light or the sky is still changing at `now`.
+pub fn Style.is_fading(s: Style, now: f64) -> bool {
+    let out = false
+    s.light_fades.for_each { _, f => if now < f.start + f.span { out = true } }
+    s.sky_fades.for_each { _, f => if now < f.start + f.span { out = true } }
+    out
+}
+
+/// How long changes of property `key` take from now on, given like `KEY-transition` in a style; null
+/// for as long as those of other properties.
+pub fn Layer.set_glide(mut l: Layer, key: str, j: std.json.Value, usual: (f64, f64)) {
+    if j.is_null() { let _ = l.glides.remove(key) } else { l.glides.insert(key.clone(), glide_of(j, usual)) }
 }
 
 /// Whether any change is still under way at `now`.
@@ -385,6 +442,8 @@ pub fn read(bytes: [u8]) -> Style fails { Error } {
         sky,
         glide: if j.get_view("transition") is .Some(t) { glide_of(t, (300.0, 0.0)) } else { (300.0, 0.0) },
         state,
+        light_fades: Map.new(),
+        sky_fades: Map.new(),
         warnings,
     }
 }

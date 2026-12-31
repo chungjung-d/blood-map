@@ -21,7 +21,7 @@ pub struct Lamp {
 }
 
 pub fn World.lamp(w: World, cam: Camera) -> Lamp {
-    let p = Props.of(w.style.light, w.moment(cam), w.nowhere)
+    let p = Props.of(w.style.light, w.style.light_fades, w.moment(cam), w.nowhere)
     let color = p.color("light-color", bloodmap.color.from_hex(0xffffff), 0, w.nowhere)
     let intensity = std.f64.clamp(p.num("light-intensity", 0.5, 0, w.nowhere), 0.0, 1.0)
     let at = p.nums("light-position", 0, w.nowhere)

@@ -78,7 +78,12 @@ pub fn raster_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     let span = props.num("raster-fade-duration", 300.0, 0, w.nowhere)
     for p in w.places(l.source, shot.stage) {
         let grown = w.grown(p.key, span)
-        if grown < 1.0 { if w.behind(l.source, p) is .Some(under) { lay_tile(w, under, shot, opacity, tone, sharp, mut list) } }
+        if grown < 1.0 { if w.behind(l.source, p) is .Some(under) { lay_tile(w, under, shot, opacity, tone, sharp, mut list) } else {
+                // After zooming out the finer ones are still there.
+                let finer: Vec<Place> = []
+                inside(l.source, p.id, 2, { key => w.holds(.Raster, key) }, mut finer)
+                for q in finer { lay_tile(w, q, shot, opacity, tone, sharp, mut list) }
+            } }
         lay_tile(w, p, shot, opacity * grown, tone, sharp, mut list)
     }
 }

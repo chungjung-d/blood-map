@@ -118,6 +118,10 @@ pub fn Engine.set_filter(mut e: Engine, id: str, j: std.json.Value) fails { Cont
 /// `transition` says, by the clock in `Engine.tick`.
 pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) fails { ControlError } {
     let i = e.layer_at(id)?
+    if key.ends_with("-transition") {
+        e.world.style.layers[i].set_glide(key.replace("-transition", ""), j, e.world.style.glide)
+        return
+    }
     if j.is_null() {
         let _ = e.world.style.layers[i].props.remove(key)
         let _ = e.world.style.layers[i].fades.remove(key)
@@ -176,14 +180,14 @@ pub fn Engine.remove_image(mut e: Engine, name: str) { let _ = e.world.icons.rem
 /// Replaces the light, given like `light` in a style; null brings back the usual one.
 pub fn Engine.set_light(mut e: Engine, j: std.json.Value) {
     let notes: Vec<str> = []
-    e.world.style.light = bloodmap.style.read_light(.Some(j), mut notes)
+    e.world.style.relight(bloodmap.style.read_light(.Some(j), mut notes), e.world.now)
     e.notes.append_move(notes)
 }
 
 /// Replaces the sky.
 pub fn Engine.set_sky(mut e: Engine, j: std.json.Value) {
     let notes: Vec<str> = []
-    e.world.style.sky = bloodmap.style.read_sky(.Some(j), mut notes)
+    e.world.style.recolor_sky(bloodmap.style.read_sky(.Some(j), mut notes), e.world.now)
     e.notes.append_move(notes)
 }
 

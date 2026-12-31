@@ -73,7 +73,7 @@ pub fn World.air(w: World, cam: Camera) -> Air {
     let m = w.moment(cam)
     let white = bloodmap.color.from_hex(0xffffff)
     let blue = bloodmap.color.from_hex(0x88c6fc)
-    let p = Props.of(w.style.sky, m, w.nowhere)
+    let p = Props.of(w.style.sky, w.style.sky_fades, m, w.nowhere)
     let round = w.roundness(cam)
     let dip = if round > 0.0 { std.f64.acos(1.0 / (1.0 + std.f64.max(cam.rise(), 0.0))) } else { 0.0 }
     let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, dip, round }
