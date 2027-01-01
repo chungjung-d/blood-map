@@ -84,12 +84,9 @@ export class BloodMap extends EventTarget {
     if (this.gone) return this
     const open = new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
     this.#begin()
-    this.watch = new ResizeObserver(() => {
-      const size = this.#measure()
-      if (this.cam) this.#aim([...this.cam.slice(0, 6), size.width, size.height])
-      this.worker.postMessage({ kind: 'size', ...size })
-    })
+    this.watch = new ResizeObserver(() => this.#fit())
     this.watch.observe(this.box)
+    this.#sharpen()
     this.#listen()
     return open
   }
@@ -139,6 +136,24 @@ export class BloodMap extends EventTarget {
     }
     console.error(`blood-map broke down and starts over: ${why}`)
     this.#begin()
+  }
+
+  /** Has the map be as large as its place in the page. */
+  #fit() {
+    const size = this.#measure()
+    if (this.cam) this.#aim([...this.cam.slice(0, 6), size.width, size.height])
+    this.worker.postMessage({ kind: 'size', ...size })
+  }
+
+  /** Does so again once there are more or fewer pixels to the same place, as when the window goes to another screen. */
+  #sharpen() {
+    const now = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    now.onchange = () => {
+      now.onchange = null
+      this.#fit()
+      this.#sharpen()
+    }
+    this.density = now
   }
 
   #measure() {
@@ -437,6 +452,7 @@ export class BloodMap extends EventTarget {
     clearTimeout(this.rest)
     cancelAnimationFrame(this.told)
     this.watch?.disconnect()
+    if (this.density) this.density.onchange = null
     this.worker?.postMessage({ kind: 'close' })
     this.box.remove()
   }
