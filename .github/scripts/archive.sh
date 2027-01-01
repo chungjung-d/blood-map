@@ -24,6 +24,7 @@ blood build --release bloodmap.app.main -o "$made/$name/blood-map-window$ending"
 cp LICENSE THIRD-PARTY.md "$made/$name"
 # What the compiler puts in comes with licenses of its own.
 blood=$(dirname "$(command -v blood)")
+test -f "$blood/LICENSE" || blood=$blood/..
 for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     cp "$blood/$file" "$made/$name/licenses/blood-$file"
 done
