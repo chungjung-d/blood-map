@@ -32,15 +32,14 @@ const BGRA_PIXELS: u32 = 0x42475241
 @derive(Copy)
 struct Pane { surface: u64, width: i32, height: i32, on: Sheet }
 
-/// Somewhere to draw that no window belongs to.
+/// A painter, and a context for it that no window belongs to. Any thread may use it, but only one at a time.
 pub struct Stage {
     context: u64
-    card: Card
+    painter: Painter
     panes: Vec<Pane>
 }
 
-/// A place to draw with `samples` to a pixel. It can be used from any thread, by one at a time. A `real` one does not do
-/// without a graphics card.
+/// With so many `samples` to a pixel, 0 for hard edges. A `real` one does not do without a graphics card, which is slow.
 pub fn Stage.new(samples: i32, real: bool) -> Stage needs { Gl, Mac } fails { Trouble } {
     if !(std.os.target() is .MacOs) { fail Trouble { what: "this is only there on a Mac so far" } }
     let format: u64 = 0
@@ -53,21 +52,35 @@ pub fn Stage.new(samples: i32, real: bool) -> Stage needs { Gl, Mac } fails { Tr
     let status = Mac.create(format, 0, mut context)
     if status != 0 { fail Trouble { what: "no context of OpenGL: $status" } }
     let _ = Mac.enter(context)
-    Stage { context, card: Card.new(false, samples), panes: [] }
+    Stage { context, painter: Painter.new(false, samples), panes: [] }
 }
 
-/// Draws a picture, and keeps it until the next one.
-pub fn Stage.draw(mut s: Stage, o: bloodmap.card.Orders, width: u64, height: u64) needs { Gl, Mac } fails { Trouble } {
+/// Draws `w` as `cam` sees it, on `paper` where there is nothing, and keeps that until the next time.
+pub fn Stage.draw(mut s: Stage, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) needs { std.tasks.Tasks, Gl, Mac } fails { Trouble } {
     if !(std.os.target() is .MacOs) { return }
     let _ = Mac.enter(s.context)
-    let _ = s.card.draw(o, width, height)?
+    s.painter.draw(w, cam, paper) { _ => }?
 }
 
-/// The picture as pixels like those of `bloodmap.gfx.Frame`, which takes a while: the card has to be done with it.
+/// Carries out `o`, which makes a picture of `width` by `height` pixels.
+pub fn Stage.carry_out(mut s: Stage, o: bloodmap.card.Orders, width: u64, height: u64) needs { Gl, Mac } fails { Trouble } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    s.painter.card.draw(o, width, height) { _ => }?
+}
+
+/// Forgets what it knows of the world it drew, so that it can draw another.
+pub fn Stage.turn_over(mut s: Stage) needs { Gl, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    s.painter.turn_over()
+}
+
+/// The last picture as pixels like those of `bloodmap.gfx.Frame`, which takes a while: the card has to be done with it.
 pub fn Stage.pixels(s: Stage) -> Vec<u32> needs { Gl, Mac } {
     if !(std.os.target() is .MacOs) { return [] }
     let _ = Mac.enter(s.context)
-    s.card.pixels()
+    s.painter.pixels()
 }
 
 /// The last picture as an `IOSurface`, once the card is done with it. Nothing else is drawn on that before whoever shows
@@ -75,7 +88,7 @@ pub fn Stage.pixels(s: Stage) -> Vec<u32> needs { Gl, Mac } {
 pub fn Stage.surface(mut s: Stage) -> u64 needs { Gl, Mac } fails { Trouble } {
     if !(std.os.target() is .MacOs) { fail Trouble { what: "" } }
     let _ = Mac.enter(s.context)
-    let .Some(from) = s.card.surfaces.get_cloned(0) else { fail Trouble { what: "nothing was drawn yet" } }
+    let .Some(from) = s.painter.card.surfaces.get_cloned(0) else { fail Trouble { what: "nothing was drawn yet" } }
     let free: Option<Pane> = .None
     let rest: Vec<Pane> = []
     for p in s.panes {
@@ -84,10 +97,8 @@ pub fn Stage.surface(mut s: Stage) -> u64 needs { Gl, Mac } fails { Trouble } {
     s.panes = rest
     let p = if free is .Some(have) { have } else { Pane.new(s.context, from.width, from.height)? }
     s.panes.push(p)
-    Gl.bind_frame(READ_FRAME, from.drawn.frame)
-    Gl.bind_frame(DRAW_FRAME, p.on.frame)
     // Here the first row is at the top.
-    Gl.blit(0, 0, p.width, p.height, 0, p.height, p.width, 0, COLOR_BIT, NEAREST)
+    s.painter.card.copy_to(p.on.frame, true)
     Gl.finish()
     Mac.hold(p.surface)
     p.surface
@@ -95,6 +106,16 @@ pub fn Stage.surface(mut s: Stage) -> u64 needs { Gl, Mac } fails { Trouble } {
 
 /// Tells that a surface is in use by whoever shows it, or not needed.
 pub fn seen(surface: u64) needs { Mac } { if std.os.target() is .MacOs { Mac.let_go(surface) } }
+
+/// Gives everything back.
+pub fn Stage.free(mut s: Stage) needs { Gl, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    for p in s.panes { p.drop() }
+    s.painter.free()
+    let _ = Mac.enter(0)
+    let _ = Mac.forget(s.context)
+}
 
 fn Pane.new(context: u64, width: i32, height: i32) -> Pane needs { Gl, Mac } fails { Trouble } {
     let facts = "<plist version=\"1.0\"><dict><key>IOSurfaceWidth</key><integer>$width</integer><key>IOSurfaceHeight</key><integer>$height</integer><key>IOSurfaceBytesPerElement</key><integer>4</integer><key>IOSurfacePixelFormat</key><integer>$BGRA_PIXELS</integer></dict></plist>"
@@ -126,21 +147,4 @@ fn Pane.drop(p: Pane) needs { Gl, Mac } {
     Gl.delete_frames(1, [p.on.frame])
     Gl.delete_textures(1, [p.on.texture])
     Mac.release(p.surface)
-}
-
-/// Forgets every shape, table and picture, for orders that know nothing of the last ones.
-pub fn Stage.forget(mut s: Stage) needs { Gl, Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    let _ = Mac.enter(s.context)
-    s.card.clear()
-}
-
-/// Gives everything back.
-pub fn Stage.free(mut s: Stage) needs { Gl, Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    let _ = Mac.enter(s.context)
-    for p in s.panes { p.drop() }
-    s.card.free()
-    let _ = Mac.enter(0)
-    let _ = Mac.forget(s.context)
 }

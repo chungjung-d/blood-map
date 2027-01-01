@@ -6,6 +6,7 @@ final class Screen: UIViewController {
 
     override func loadView() {
         map.start = .init(center: (126.978, 37.5665), zoom: 14, pitch: ProcessInfo.processInfo.arguments.contains("--tilted") ? 60 : 0)
+        for (flag, uses) in [("--gpu", true), ("--cpu", false)] where ProcessInfo.processInfo.arguments.contains(flag) { map.usesGPU = uses }
         view = map
         let keys = UIStackView(arrangedSubviews: [key("plus") { $0.zoom(by: 1) }, key("minus") { $0.zoom(by: -1) }, key("location.north") { $0.turn(bearing: 0, pitch: 0) }, key("cube") { $0.turn(bearing: 0, pitch: $0.pitch > 1 ? 0 : 60) }])
         keys.axis = .vertical

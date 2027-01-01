@@ -141,6 +141,7 @@ const FRAME: u32 = 0x8d40
 const FRAME_COMPLETE: u32 = 0x8cd5
 const STORE: u32 = 0x8d41
 const COLOR_POINT: u32 = 0x8ce0
+const DEPTH_POINT: u32 = 0x8d00
 const STENCIL_POINT: u32 = 0x8d20
 const DEPTH_STENCIL_POINT: u32 = 0x821a
 const MAX_SAMPLES: u32 = 0x8d57

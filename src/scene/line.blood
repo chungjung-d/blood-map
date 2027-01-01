@@ -122,7 +122,8 @@ priv fn line(
         half: width / 2.0 / unit,
         cap: match look.cap.at(zoom, f, src) {
             "round" => .Round
-            "square" => .Square
+            // Dashes stay as long as they are asked to be.
+            "square" if dash.is_empty() => .Square
             _ => .Butt
         },
         join: match look.join.at(zoom, f, src) {
@@ -235,4 +236,15 @@ pub fn lay_line(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, pts: [bl
     let strip = how.strip
     if strip is .Ramp { lut, start, length } { strip = .Ramp { lut, start: start * d, length: std.f64.max(length * d, 1.0e-9) } }
     list.cmds.push(.Along { from, to, steps, end: list.path.len(), inv: pen.mat.inverse(), half: s.half, blur: how.blur, strip, opacity: how.opacity })
+}
+
+test "square ends make dashes no longer" {
+    let reach: Vec<Vec<f32>> = []
+    for cap in ["butt", "square"] {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"line","source":"g","layout":{"line-cap":"CAP"},"paint":{"line-width":10,"line-dasharray":[1,1]}}]}"##.replace("CAP", cap)))?
+        let w = World.new(move style)
+        w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"LineString","coordinates":[[-0.01,0],[0.01,0]]}"#)?))
+        provide { std.tasks.Tasks.Deterministic } { reach.push([p.x for p in w.compose(Camera { lng: 0.0, lat: 0.0, zoom: 13.0, width: 400, height: 100 }).pts]) }
+    }
+    assert reach[0].len() > 40 && reach[0] == reach[1]
 }

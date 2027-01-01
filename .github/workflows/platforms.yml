@@ -88,18 +88,26 @@ jobs:
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device"
           xcrun simctl install "$device" ios/BloodMap.app
-          xcrun simctl launch "$device" org.bloodmap.example
-          sleep 45
+          xcrun simctl launch "$device" org.bloodmap.example --gpu
+          sleep 60
           xcrun simctl io "$device" screenshot ios-flat.png
           xcrun simctl terminate "$device" org.bloodmap.example
-          xcrun simctl launch "$device" org.bloodmap.example --tilted
-          sleep 30
+          xcrun simctl launch "$device" org.bloodmap.example --gpu --tilted
+          sleep 75
           xcrun simctl io "$device" screenshot ios-tilted.png
+          xcrun simctl terminate "$device" org.bloodmap.example
+          xcrun simctl launch "$device" org.bloodmap.example --tilted
+          sleep 20
+          xcrun simctl io "$device" screenshot ios-cores.png
+          xcrun simctl spawn "$device" log show --last 15m --style compact --predicate 'subsystem == "org.bloodmap"' >ios-log.txt
+          if [ "$(grep -c "the graphics card draws" ios-log.txt)" != 2 ] || grep "failed" ios-log.txt; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ios
-          path: ios-*.png
+          path: |
+            ios-*.png
+            ios-*.txt
 
   android:
     runs-on: ubuntu-latest

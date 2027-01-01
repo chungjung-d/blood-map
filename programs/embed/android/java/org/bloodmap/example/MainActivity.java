@@ -21,6 +21,7 @@ public final class MainActivity extends Activity {
         map = new BloodMapView(this, "https://tiles.openfreemap.org/styles/liberty");
         String[] at = Objects.requireNonNullElse(getIntent().getStringExtra("at"), "126.978,37.5665").split(",");
         map.startAt(Double.parseDouble(at[0]), Double.parseDouble(at[1]), 14, 0, getIntent().getBooleanExtra("tilted", false) ? 60 : 0);
+        if (getIntent().hasExtra("gpu")) map.setUsesGpu(getIntent().getBooleanExtra("gpu", true));
         LinearLayout keys = new LinearLayout(this);
         keys.setOrientation(LinearLayout.VERTICAL);
         key(keys, "+", () -> map.zoomBy(1));

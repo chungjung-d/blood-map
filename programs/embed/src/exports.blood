@@ -157,12 +157,34 @@ pub fn map_order(h: u64, now: f64, margin: u32, mut sizes: [u32]) {
     back(h, move p)
 }
 
+/// What OpenGL ES has and the OpenGL of a Mac, for which this is built too, does not.
+priv shareable extern service Es { @indirect fn invalidate(at: u64, what: u32, n: i32, @ptr parts: [u32]) }
+
+priv const READ_FRAME: u32 = 0x8ca8
+
+/// The same as `map_draw` with a graphics card: into frame `into` of the context of OpenGL ES 3 that is current on this
+/// thread, its highest row first. It has to be the same context every time. `waste` is the address of
+/// `glInvalidateFramebuffer`, or 0. The answer is empty, or what is wrong. Web pages have to carry out the orders of
+/// `map_order` themselves.
+@export("map_paint")
+pub fn map_paint(h: u64, now: f64, margin: u32, into: u32, waste: u64) -> u32 {
+    if std.os.target() is .Wasm { return 0 }
+    let .Some(p) = held(h) else { return 0 }
+    let wrong = provide { std.Unsafe, std.tasks.PoolTasks, bloodmap.gl.Gl, Es } {
+        p.paint(now, margin.to_u64(), into) { parts => if waste != 0 { Es.invalidate(waste, READ_FRAME, parts.len().to_i32(), parts) } }
+    }
+    let n = p.say(move wrong)
+    back(h, move p)
+    n
+}
+
 /// Forgets what the graphics card has, as it is another one, or there is none any more.
 @export("map_forget")
 pub fn map_forget(h: u64) {
     let .Some(p) = held(h) else { return }
     p.stock = bloodmap.scene.Stock.new()
     p.orders = bloodmap.card.Orders.new()
+    p.cards.clear()
     back(h, move p)
 }
 

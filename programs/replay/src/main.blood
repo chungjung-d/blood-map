@@ -51,7 +51,7 @@ priv fn replay(r: Replay) needs { std.sys.Fs, std.sys.Stdio, bloodmap.gl.Gl, blo
     let drawn: u64 = 0
     for n in names {
         let (o, width, height) = orders_in(std.sys.Fs.read("${r.dir}/$n")?)
-        let did: Result<(), bloodmap.gl.Trouble> = try stage.draw(o, width, height)
+        let did: Result<(), bloodmap.gl.Trouble> = try stage.carry_out(o, width, height)
         if did is .Err(t) {
             std.sys.Stdio.write_out("$n: ${t.what}\n")?
             continue
@@ -60,7 +60,7 @@ priv fn replay(r: Replay) needs { std.sys.Fs, std.sys.Stdio, bloodmap.gl.Gl, blo
         for p in stage.pixels() { out.push_u32_le(p) }
         std.sys.Fs.write("${r.dir}/${n[0..n.len() - 7]}.rgba", out.into_vec())?
         // Every file counts its shapes from 1.
-        stage.forget()
+        stage.turn_over()
         drawn += 1
     }
     std.sys.Stdio.write_out("$drawn of ${names.len()} drawn\n")?
