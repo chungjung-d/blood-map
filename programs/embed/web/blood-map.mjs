@@ -48,7 +48,7 @@ const BESIDE = 60
 /** How much of a flight goes by in a second. */
 const PACE = 1.2
 /** Whether somebody has asked for less to move on the screen. */
-const STILL = matchMedia('(prefers-reduced-motion: reduce)')
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export class BloodMap extends EventTarget {
   /**
@@ -400,7 +400,7 @@ export class BloodMap extends EventTarget {
    * move. */
   easeTo(target, ms = 400) {
     const from = this.cam
-    if (!from || STILL.matches) return this.jumpTo(target)
+    if (!from || still()) return this.jumpTo(target)
     const to = [target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4]]
     to[3] = from[3] + ((((to[3] - from[3]) % 360) + 540) % 360) - 180
     this.#run(t => {
@@ -415,7 +415,7 @@ export class BloodMap extends EventTarget {
    * pleasant for how far it is. */
   flyTo(target, ms) {
     const from = this.cam
-    if (!from || ms === 0 || STILL.matches) return this.jumpTo(target)
+    if (!from || ms === 0 || still()) return this.jumpTo(target)
     const to = this.#within([target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4], ...from.slice(5)])
     ms ??= (this.core.fly(from, to, 0).length / PACE) * 1000
     this.#run(t => {
