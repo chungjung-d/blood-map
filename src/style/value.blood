@@ -1,6 +1,7 @@
 /// Runtime values shared by feature properties and style expressions.
 namespace bloodmap
 
+@derive(Eq)
 pub enum Value {
     Null
     Bool(bool)
@@ -16,6 +17,7 @@ pub enum Value {
 }
 
 /// One part of a `Rich` value. What is unset comes from the layer.
+@derive(Eq)
 pub struct Section {
     pub text: str
     /// Icon names in order of preference; empty for text.

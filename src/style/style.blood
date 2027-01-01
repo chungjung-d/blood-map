@@ -22,6 +22,15 @@ pub struct Layer {
     pub fades: Map<str, Fade>
 }
 
+/// Whether symbol layers `a` and `b` have the same symbols in the same places, however these look.
+pub fn Layer.places_like(a: Layer, b: Layer) -> bool {
+    if a.source != b.source || a.source_layer != b.source_layer || a.min_zoom != b.min_zoom || a.max_zoom != b.max_zoom || a.filter != b.filter { return false }
+    a.props.keys().all({ k => is_look(k) || a.props.get_view(k) == b.props.get_view(k) }) && b.props.keys().all({ k => is_look(k) || a.props.contains(k) })
+}
+
+/// Whether the property `key` of a symbol layer is one of its `paint`.
+priv fn is_look(key: str) -> bool { ["-color", "-opacity", "-halo-", "-translate"].any({ part => key.contains(part) }) }
+
 /// A property on its way from an earlier value to the one in `Layer.props`.
 pub struct Fade { pub from: Expr, pub start: f64, pub span: f64 }
 
@@ -462,4 +471,9 @@ test "font files and the characters they are for" {
     let j = std.json.Value.parse(r#"{"font-faces":{"A":"a.ttf","B":[{"url":"k.ttf","unicode-range":["U+1780-17FF","U+4??","nope"]}]}}"#)?
     let f = read_fonts(j, mut w)
     assert f.get("A")?[0].ranges == [(0, 0x10ffff)] && f.get("B")?[0].ranges == [(0x1780, 0x17ff), (0x400, 0x4ff)] && w.len() == 1
+}
+
+test "layers that differ in looks only place their symbols alike" {
+    let s = read(std.bytes.of_str(r#"{"version":8,"sources":{"a":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}},"layers":[{"id":"1","type":"symbol","source":"a","layout":{"text-field":["get","n"]},"paint":{"text-color":"red"}},{"id":"2","type":"symbol","source":"a","layout":{"text-field":["get","n"]},"paint":{"text-halo-width":2}},{"id":"3","type":"symbol","source":"a","layout":{"text-field":["get","n"],"text-size":9}}]}"#))?
+    assert s.layers[0].places_like(s.layers[1]) && !s.layers[0].places_like(s.layers[2]) && !s.layers[2].places_like(s.layers[0])
 }

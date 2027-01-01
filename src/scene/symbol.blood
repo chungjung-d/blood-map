@@ -387,7 +387,7 @@ priv fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> De
         on_line,
         top_size: Props.new(l, bloodmap.style.Moment { zoom: 18.0, ..w.moment(cam) }, w.nowhere).dial("text-size", 16.0),
         deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
-        finest: if w.source(l.source) is .Some(s) { s.finest.to_f64() } else { 0.0 },
+        finest: if w.source(l.source) is .Some(s) { std.num.max(s.finest, if s.kind is .GeoJson { 0 } else { s.max_zoom }).to_f64() } else { 0.0 },
         margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 },
         centred: placement == "line-center",
         fenced: props.flag("symbol-avoid-edges", false, 0, w.nowhere),
@@ -631,8 +631,9 @@ priv fn ready(w: World, d: Desk, wish: Wish, line: Option<Vec<bloodmap.tile.Pt>>
             window: if options.is_empty() { 0.0 } else { 0.6 * top / unit }
             bend: props.num("text-max-angle", 45.0, f, src) * std.f64.PI / 180.0
             middle: d.centred
+            over: std.f64.exp2(std.f64.max(level - d.finest, 0.0))
         }
-        anchors = roads_of(w, d, src, f, line, fit, up, row, if d.deepest == 0 { std.f64.exp2(std.f64.clamp(level, 0.0, d.finest)) } else { 1.0 })
+        anchors = roads_of(w, d, src, f, line, fit, up, row, std.f64.exp2(std.f64.max(std.f64.min(level, d.finest) - place.id.z.to_f64(), 0.0)))
         if anchors.is_empty() { return .None }
     }
     let opacity = props.num("text-opacity", 1.0, f, src)
@@ -675,8 +676,9 @@ priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
     let how = d.props.text("symbol-z-order", "auto", 0, src)
     let sorted = d.props.has("symbol-sort-key")
     if how == "viewport-y" || (how == "auto" && !sorted) { return .Down }
-    // Icons usually go below all texts; a layer with an order of its own keeps each pair together.
-    if sorted && d.props.has("icon-image") && d.props.has("text-field") { .Woven } else { .Placed }
+    // Icons usually go below all halos, and these below all texts; a layer with an order of its own keeps what
+    // belongs to one symbol together.
+    if sorted && d.props.has("text-field") { .Woven } else { .Placed }
 }
 
 /// The one icon that all symbols of the layer are, when nothing about them differs from feature to
@@ -848,7 +850,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
         let ink = Inked.new()
         let taken = Taken.new(1.0, 1.0, 1.0e9)
         if loose {
-            settle(w, out, d, order, mut taken, mut ink)
+            settle(w, out, d, order, mut Rulings.new(false), mut taken, mut ink)
             out = []
         }
         (out, ink, move taken.spaces)
@@ -864,7 +866,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
         ink.append(more)
         boxes.append_copy(held)
     }
-    if d.on_line { spread_out(mut all) }
+    if d.on_line && !d.centred { spread_out(mut all) }
     // Asked for by name, this order is also that of placing them, tile by tile.
     if !loose && d.props.text("symbol-z-order", "auto", 0, w.nowhere) == "viewport-y" {
         all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b).cmp(depth_down(a)) } }
@@ -876,11 +878,25 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
     .Waiting { all, desk: d, order }
 }
 
+/// For each of `layers`, by its place in there, the last of those that place their symbols alike: that one
+/// finds the places for all of them.
+priv fn World.twins(w: World, layers: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..layers.len() {
+        let last = i
+        for j in i + 1..layers.len() { if w.style.layers[layers[i]].places_like(w.style.layers[layers[j]]) { last = j } }
+        out.push(last)
+    }
+    out
+}
+
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
     let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, w.marks.rooms, i == layers[0]) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
+    let twins = w.twins(layers)
+    let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
     taken.tracing = w.marks.rooms
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
@@ -888,7 +904,8 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
         match move std.mem.replace(mut all[i], .Nothing) {
             .Waiting { all: some, desk, order } => {
                 let ink = Inked.new()
-                settle(w, some, desk, order, mut taken, mut ink)
+                settle(w, some, desk, order, mut past[twins[i]], mut taken, mut ink)
+                past[twins[i]].followed = true
                 ink.tried = std.mem.take(mut taken.tried)
                 out.insert(layers[i], if order is .Down { ink.downwards(shot.height) } else { ink })
             }
@@ -907,6 +924,8 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
 pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
     let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true, false) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
+    let twins = w.twins(layers)
+    let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
     taken.watched = true
     let out: Map<u64, Vec<Note>> = Map.new()
     for k in 0..layers.len() {
@@ -914,7 +933,8 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
         match move std.mem.replace(mut all[i], .Nothing) {
             .Waiting { all: some, desk, order } => {
                 let ink = Inked.new()
-                settle(w, some, desk, order, mut taken, mut ink)
+                settle(w, some, desk, order, mut past[twins[i]], mut taken, mut ink)
+                past[twins[i]].followed = true
                 out.insert(layers[i], std.mem.take(mut taken.notes))
             }
             _ => ()
