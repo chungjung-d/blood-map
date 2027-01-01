@@ -65,7 +65,7 @@
 ### 웹 페이지
 
 ```sh
-npm install https://github.com/chungjung-d/blood-map/releases/download/v0.4.0/blood-map-web.tgz
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.5.0/blood-map-web.tgz
 ```
 
 ```js
@@ -89,7 +89,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 [mise](https://mise.jdx.dev)로 설치합니다. macOS(Apple Silicon), Linux(x64, arm64), Windows(x64)에서 됩니다.
 
 ```sh
-mise use -g github:chungjung-d/blood-map@0.4.0
+mise use -g github:chungjung-d/blood-map@0.5.0
 ```
 
 ```sh
@@ -113,7 +113,7 @@ blood-map-window --cpu                       # GPU 없이
 ### Blood 프로그램
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.4.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.5.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 

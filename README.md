@@ -65,7 +65,7 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 ### In a web page
 
 ```sh
-npm install https://github.com/chungjung-d/blood-map/releases/download/v0.4.0/blood-map-web.tgz
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.5.0/blood-map-web.tgz
 ```
 
 ```js
@@ -89,7 +89,7 @@ rest: changing the map, events, and what a Content Security Policy has to allow.
 With [mise](https://mise.jdx.dev), on macOS (Apple silicon), Linux (x64, arm64) and Windows (x64):
 
 ```sh
-mise use -g github:chungjung-d/blood-map@0.4.0
+mise use -g github:chungjung-d/blood-map@0.5.0
 ```
 
 ```sh
@@ -113,7 +113,7 @@ of a MapLibre style, also one on a tile server of your own (`--style http://loca
 ### In a Blood program
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.4.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.5.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
