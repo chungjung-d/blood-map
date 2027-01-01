@@ -3,6 +3,9 @@ import { load } from './map.mjs'
 
 let drawer
 
+// Nobody else hears of what goes wrong in what is waited for.
+addEventListener('unhandledrejection', ({ reason }) => postMessage({ broken: reason?.message ?? String(reason) }))
+
 onmessage = async ({ data }) => {
   if (data.module) {
     drawer = load(data.module).then(core => core.drawer(data.part, data.of))

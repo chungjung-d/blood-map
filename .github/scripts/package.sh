@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Packs the web view for npm into the directory $1, and tries the package in an empty project.
+# programs/embed/web/blood-map.wasm has to be built before.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+made=$(mktemp -d)
+trap 'rm -rf "$made"' EXIT
+
+cp -R programs/embed/web "$made/package"
+cp LICENSE THIRD-PARTY.md "$made/package"
+chmod 644 "$made/package/blood-map.wasm"
+tgz=$(cd "$made/package" && npm pack --silent --pack-destination "$out")
+
+mkdir "$made/try"
+cd "$made/try"
+echo '{ "type": "module" }' > package.json
+npm install --silent --no-audit --no-fund --ignore-scripts --registry https://registry.npmjs.org "$out/$tgz" typescript@5.9
+node -e "import('blood-map').then(m => { if (!m.BloodMap) process.exit(1) })"
+node --input-type=module -e "
+import { load } from 'blood-map/map.mjs'
+import { readFile } from 'node:fs/promises'
+await load(await readFile(new URL(import.meta.resolve('blood-map/blood-map.wasm'))))"
+cat > try.ts <<'TS'
+import { BloodMap, type View } from 'blood-map'
+const map = new BloodMap(document.body, { style: 'style.json', center: [1, 2], gpu: false })
+map.addEventListener('picture', ({ detail }) => detail.took.toFixed())
+map.addEventListener('used', e => e.detail.threads + 1)
+const view: View = (await map.ready).view
+map.easeTo({ zoom: view.zoom + 1 })
+await map.change({ do: 'set_property', layer: 'a', key: 'fill-color', value: 'red' })
+// @ts-expect-error there is no such change
+await map.change({ do: 'nothing' })
+TS
+npx --no-install tsc --noEmit --strict --target esnext --module nodenext --lib esnext,dom try.ts
+echo "$tgz"

@@ -88,6 +88,7 @@ const actions = {
     try {
       map.change(what)
     } catch (e) {
+      if (fatal(e)) throw e
       wrong = e.message
     }
     postMessage({ kind: 'changed', id, wrong })
@@ -104,6 +105,17 @@ const actions = {
     close()
   },
 }
+
+/** Whether `e` came out of the middle of the map, which is then good for nothing any more. */
+const fatal = e => !map || e instanceof WebAssembly.RuntimeError || e instanceof RangeError
+/** Has the page start another map if that is so. */
+function caught(event, e) {
+  if (!fatal(e)) return
+  event.preventDefault()
+  postMessage({ kind: 'broken', what: e?.message ?? String(e) })
+}
+addEventListener('error', e => caught(e, e.error))
+addEventListener('unhandledrejection', e => caught(e, e.reason))
 
 onmessage = ({ data }) => {
   if (data.kind === 'open' || map) actions[data.kind](data)
@@ -192,10 +204,11 @@ function fetchMore() {
         const bytes = new Uint8Array(await r.arrayBuffer())
         used.bytes += bytes.length
         used.files++
-        map.give(url, bytes, r.status)
+        return [bytes, r.status]
       })
-      .catch(() => map.give(url, new Uint8Array(), 0))
-      .finally(() => {
+      .catch(() => [new Uint8Array(), 0])
+      .then(([bytes, status]) => {
+        map.give(url, bytes, status)
         flying--
         fetchMore()
         soon()
@@ -315,6 +328,7 @@ function paint(margin) {
       return Promise.resolve(canvas.transferToImageBitmap())
     } catch (e) {
       if (card.gl.isContextLost()) return
+      if (fatal(e)) throw e // That was not the card, but the map.
       fire(e)
     }
   }

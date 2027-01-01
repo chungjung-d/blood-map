@@ -1,0 +1,61 @@
+# blood-map
+
+An interactive map for web pages that reads [MapLibre styles](https://maplibre.org/maplibre-style-spec/). It draws with
+the graphics card through WebGL 2, and with the processor, on several threads, where there is none. Either way it
+happens off the main thread, so a busy page does not hold up the map, nor the map the page.
+
+**[Try it](https://chungjung-d.github.io/blood-map/map/)** · [Repository](https://github.com/chungjung-d/blood-map)
+
+```js
+import { BloodMap } from 'blood-map'
+
+const map = new BloodMap(document.querySelector('#map'), {
+  style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: [126.978, 37.5665],
+  zoom: 14,
+  pitch: 45,
+})
+
+await map.ready
+map.easeTo({ zoom: 16 })
+map.addEventListener('click', async ({ detail }) => console.log(await map.featuresAt(detail.x, detail.y)))
+```
+
+The element needs a height. There is no CSS to load and nothing else to install.
+
+It is young: version numbers below 1.0 may change what is here. What of the style specification it covers is in the
+[README of the repository](https://github.com/chungjung-d/blood-map#what-it-covers).
+
+## Changing the map
+
+`map.change` takes what is in the [types](blood-map.d.ts), with values as in the style specification:
+
+```js
+map.addEventListener('open', () => {
+  map.change({ do: 'add_source', source: 'stops', value: { type: 'geojson', data: 'stops.json' } })
+  map.change({ do: 'add_layer', value: { id: 'stops', type: 'circle', source: 'stops', paint: { 'circle-radius': 5 } } })
+  map.change({ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' })
+})
+```
+
+`open` comes when the style is there. It comes again if the map should ever break down: it then starts over by itself,
+where it was, and changes made in `open` are made again.
+
+## With a bundler
+
+Vite and webpack 5 find the threads and the WebAssembly by themselves. Only the development server of Vite 7 and older
+has to be told to leave the package as it is:
+
+```js
+// vite.config.js
+export default { optimizeDeps: { exclude: ['blood-map'] } }
+```
+
+## Content Security Policy
+
+`script-src` needs `'wasm-unsafe-eval'`, and `connect-src` the servers of the style, its tiles, fonts and icons. If the
+package itself comes from another server than the page, `worker-src` needs `blob:`.
+
+## License
+
+MIT. `THIRD-PARTY.md` has what comes from others. This project is not affiliated with MapLibre.

@@ -1,21 +1,22 @@
 /// `bloodmap`: renders MapLibre styles to pictures and serves an interactive map.
 namespace bloodmap.render
 
-/// Draw maps from MapLibre styles.
+/// Draw a map from a MapLibre style.
 @derive(cli.Command)
+@cli.Command(name: "blood-map", version: "blood-map 0.2.2")
 pub struct Render {
     @cli.Command(help: "MapLibre style: an address or a file", default: "https://tiles.openfreemap.org/styles/liberty")
     style: str
-    @cli.Command(help: "Longitude and latitude of the centre, as LNG,LAT; by default where the style starts", default: "", allow_hyphen_values: true)
-    center: str
-    @cli.Command(short: "z", help: "Zoom level, 0 to 22", default: "")
-    zoom: str
-    @cli.Command(help: "Degrees clockwise from north", default: "", allow_hyphen_values: true)
-    bearing: str
-    @cli.Command(help: "Tilt in degrees, 0 to 85", default: "")
-    pitch: str
-    @cli.Command(help: "Degrees the camera is turned around its own axis", default: "", allow_hyphen_values: true)
-    roll: str
+    @cli.Command(help: "Longitude and latitude of the centre, as LNG,LAT; by default where the style starts", allow_hyphen_values: true)
+    center: Option<str>
+    @cli.Command(short: "z", help: "Zoom level, 0 to 22")
+    zoom: Option<str>
+    @cli.Command(help: "Degrees clockwise from north", allow_hyphen_values: true)
+    bearing: Option<str>
+    @cli.Command(help: "Tilt in degrees, 0 to 85")
+    pitch: Option<str>
+    @cli.Command(help: "Degrees the camera is turned around its own axis", allow_hyphen_values: true)
+    roll: Option<str>
     @cli.Command(help: "Picture size in CSS pixels, as WxH", default: "1024x768")
     size: str
     @cli.Command(help: "Device pixels per CSS pixel", default: "2")
@@ -33,7 +34,7 @@ pub struct Render {
 priv fn camera(r: Render, style: bloodmap.style.Style) -> bloodmap.scene.Camera fails { bloodmap.host.BadArgument } {
     let (w, h) = bloodmap.host.two(r.size, "x", "--size")?
     if w < 1.0 || h < 1.0 { fail bloodmap.host.BadArgument { what: "--size must be at least 1x1" } }
-    let look = bloodmap.host.Look { center: r.center.clone(), zoom: r.zoom.clone(), bearing: r.bearing.clone(), pitch: r.pitch.clone(), roll: r.roll.clone() }
+    let look = bloodmap.host.Look { center: r.center.clone() ?? "", zoom: r.zoom.clone() ?? "", bearing: r.bearing.clone() ?? "", pitch: r.pitch.clone() ?? "", roll: r.roll.clone() ?? "" }
     look.camera(style, w.to_u64(), h.to_u64(), bloodmap.host.number(r.scale, "--scale")?)?
 }
 
@@ -137,6 +138,6 @@ pub fn main() -> u8 {
 }
 
 priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodmap: $what")
+    std.sys.Stdio.eprintln("blood-map: $what")
     1
 }

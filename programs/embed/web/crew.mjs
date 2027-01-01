@@ -1,6 +1,7 @@
 // Several threads that draw one map. They share no memory, as few pages are allowed to: all of them are told the same,
 // and each draws some bands of the picture.
 import { whole } from './map.mjs'
+import { thread } from './thread.mjs'
 
 /** More do not help: the map itself is worked out by one thread. */
 const MOST = 4
@@ -22,12 +23,16 @@ class Crew {
     this.memories = Array(size).fill(0)
     this.worked = 0 // milliseconds, all of them together
     this.threads = Array.from({ length: size }, (_, part) => {
-      const t = new Worker(new URL('drawer.mjs', import.meta.url), { type: 'module' })
-      t.onmessage = ({ data }) => this.#heard(part, data)
+      const t = thread('./drawer.mjs', () => new Worker(new URL('./drawer.mjs', import.meta.url), { type: 'module' }))
+      const fails = why => {
+        if (this.gone) return
+        this.close()
+        lost(why)
+      }
+      t.onmessage = ({ data }) => (data.broken ? fails(data.broken) : this.#heard(part, data))
       t.onerror = e => {
         e.preventDefault?.()
-        this.close()
-        lost(e.message ?? 'the others could not be started')
+        fails(e.message ?? 'the others could not be started')
       }
       t.postMessage({ module, part, of: size })
       return t
@@ -70,6 +75,7 @@ class Crew {
   }
 
   close() {
+    this.gone = true
     for (const t of this.threads) t.terminate()
   }
 }
