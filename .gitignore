@@ -11,10 +11,7 @@
 .DS_Store
 /map.png
 /demo-*.png
-<<<<<<< HEAD
 programs/embed/web/blood-map.wasm
 programs/embed/*/build/
-=======
 node_modules/
 /bench/
->>>>>>> origin/main
