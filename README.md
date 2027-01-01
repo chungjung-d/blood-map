@@ -78,7 +78,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 })
 ```
 
-To try it without installing anything, import it from `'https://chungjung-d.github.io/blood-map/blood-map.mjs'`, which is
+To try it without installing anything, import it from `'https://chungjung.is-an.ai/blood-map/blood-map.mjs'`, which is
 always the newest.
 
 It comes with types, and Vite and webpack find all of its parts. [Its own README](programs/embed/web#readme) has the
@@ -89,7 +89,7 @@ rest: changing the map, events, and what a Content Security Policy has to allow.
 With [mise](https://mise.jdx.dev), on macOS (Apple silicon), Linux (x64, arm64) and Windows (x64):
 
 ```sh
-mise use -g github:chungjung-d/blood-map
+mise use -g github:chungjung-d/blood-map@0.3.0
 ```
 
 ```sh

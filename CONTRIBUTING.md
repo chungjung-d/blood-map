@@ -62,7 +62,7 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 the notes of the release in its message does the rest:
 
 ```sh
-git tag -a v1.2.3 -m v1.2.3 -m 'What is new'
+git tag -a v1.2.3 --cleanup=whitespace -F notes.md    # the first line is the title; without the option # headings go
 git push origin v1.2.3
 ```
 

@@ -2,14 +2,19 @@
 namespace bloodmap.style
 
 /// Whom the data of all sources comes from, without markup.
-pub fn Style.credits(style: Style) -> str {
-    let out = ""
-    for s in style.sources {
-        let text = plain(s.attribution)
-        if text.is_empty() || out.contains(text) { continue }
-        out = if out.is_empty() { text } else { "$out  $text" }
+pub fn Style.credits(style: Style) -> str { together([plain(s.attribution) for s in style.sources]) }
+
+/// All of `names`, but each only once: many a source names those of another one as well.
+priv fn together(names: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        let name = names[i]
+        if name.is_empty() { continue }
+        let told = false
+        for k in 0..names.len() { if k != i && names[k].contains(name) && (names[k] != name || k < i) { told = true } }
+        if !told { out.push(name.clone()) }
     }
-    out
+    std.text.join(out, "  ")
 }
 
 /// Attribution text without its HTML tags.
@@ -25,4 +30,9 @@ priv fn plain(html: str) -> str {
 
 test "attribution loses its markup" {
     assert plain("<a href=\"https://x.org\">&copy; OpenMapTiles</a> Data") == "© OpenMapTiles Data"
+}
+
+test "nobody is named twice" {
+    assert together(["© A", "", "© A · B", "C", "© A"]) == "© A · B  C"
+    assert together(["© A", "© A"]) == "© A"
 }
