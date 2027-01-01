@@ -9,11 +9,17 @@ const AT_ONCE = 16
 const TURN = 12
 /** A picture that takes longer than this is drawn with fewer pixels while the map moves. */
 const SLOW = 60
+/** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
+ * for more than pictures of half a map. */
+const PATIENCE = 3
 
 let map
 let view // { cam, width, height, scale }
 let moving = false
 let dirty = true
+let news = false // something arrived since the last picture
+let drawn = 0 // when that was done
+let later
 let shown // the camera and the scale of the last picture
 let cost = 0 // what a picture with every pixel takes
 let speed = [0, 0] // degrees of longitude and latitude a millisecond
@@ -110,7 +116,7 @@ function turn() {
   const start = performance.now()
   let more = false
   while (map.take()) {
-    dirty = true
+    news = true
     if (performance.now() - start > TURN) {
       more = true
       break
@@ -134,7 +140,10 @@ function turn() {
   const cam = [...view.cam.slice(0, 6), view.width, view.height]
   const still = !moving && !more
   const full = shown && same(shown.cam, cam) && shown.scale === view.scale && shown.margin === 0
-  if (dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full)) draw(cam, still, state)
+  const rest = more || state.waiting ? drawn + cost * PATIENCE - performance.now() : 0
+  clearTimeout(later)
+  if (dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)) draw(cam, still, state)
+  else if (news && !more) later = setTimeout(soon, rest)
   if (more || state.moving) soon()
   else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
 }
@@ -160,9 +169,10 @@ function draw(cam0, still, state) {
   const { width, height, data } = map.draw(now(), margin, view.width, view.height)
   if (scale === view.scale) cost = performance.now() - start
   else map.size(view.width, view.height, view.scale)
-  dirty = false
+  dirty = news = false
   shown = { cam, scale, margin }
-  const took = performance.now() - start
+  drawn = performance.now()
+  const took = drawn - start
   createImageBitmap(new ImageData(data, width, height)).then(picture =>
     postMessage({ kind: 'picture', picture, cam, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture]))
 }

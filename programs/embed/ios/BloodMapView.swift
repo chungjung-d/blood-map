@@ -59,6 +59,9 @@ private final class Painter {
     private var cam: [Double]?
     private var moving = false
     private var dirty = true
+    /// Something arrived since the last picture, and when that was done.
+    private var news = false
+    private var drawn = 0.0
     private var seen: (cam: [Double], scale: Double, margin: Double)?
     private var cost = 0.0
     private var waiting: [String] = []
@@ -69,6 +72,9 @@ private final class Painter {
     private static let margin = 64.0
     private static let atOnce = 16
     private static let slow = 0.045
+    /// While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
+    /// for more than pictures of half a map.
+    private static let patience = 3.0
 
     deinit { map_free(map) }
 
@@ -174,7 +180,7 @@ private final class Painter {
         let start = CACurrentMediaTime()
         var more = false
         while map_take(map) == 1 {
-            dirty = true
+            news = true
             if CACurrentMediaTime() - start > 0.012 { more = true; break }
         }
         let asks = answer(map_asks(map, now)).split(separator: "\n").map(String.init)
@@ -197,8 +203,12 @@ private final class Painter {
         let still = !moving && !more
         let animated = state["moving"] as? Bool ?? false
         let full = seen.map { $0.cam == view && $0.scale == size.scale && $0.margin == 0 } ?? false
-        if dirty || animated || seen?.cam != view || (still && !full) { draw(view, still, state) }
-        if more || animated { soon() } else if (state["waiting"] as? Int ?? 0) > 0, flying == 0 {
+        let lacking = state["waiting"] as? Int ?? 0
+        let rest = more || lacking > 0 ? drawn + cost * Self.patience - CACurrentMediaTime() : 0
+        if dirty || animated || seen?.cam != view || (still && !full) || (news && rest <= 0) { draw(view, still, state) }
+        if more || animated { soon() } else if news {
+            queue.asyncAfter(deadline: .now() + rest) { [weak self] in self?.soon() }
+        } else if lacking > 0, flying == 0 {
             // The network failed; the map knows when to ask again.
             queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.soon() }
         }
@@ -216,6 +226,8 @@ private final class Painter {
         pixels.withUnsafeMutableBytes { map_draw(map, now, UInt32(margin), $0.bindMemory(to: UInt8.self).baseAddress!, w * h * 4) }
         if scale == size.scale { cost = CACurrentMediaTime() - start } else { resize() }
         dirty = false
+        news = false
+        drawn = CACurrentMediaTime()
         seen = (view, scale, margin)
         guard let from = CGDataProvider(data: pixels as CFData),
               let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
