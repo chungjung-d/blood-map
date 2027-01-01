@@ -31,6 +31,16 @@ enum Core {
         return cam
     }
 
+    static func place(_ cam: [Double], _ round: Double, _ p: CGPoint) -> (longitude: Double, latitude: Double)? {
+        var out = [0.0, 0.0]
+        return view_place(cam, cam.count, round, p.x, p.y, &out, 2) == 1 ? (out[0], out[1]) : nil
+    }
+
+    static func spot(_ cam: [Double], _ round: Double, _ place: (longitude: Double, latitude: Double)) -> CGPoint? {
+        var out = [0.0, 0.0]
+        return view_spot(cam, cam.count, round, place.longitude, place.latitude, &out, 2) == 1 ? CGPoint(x: out[0], y: out[1]) : nil
+    }
+
     /// Lays the picture of `seen`, drawn `margin` points larger all around, into `cam`.
     static func over(_ cam: [Double], _ seen: [Double], _ margin: Double, _ round: Double) -> CATransform3D {
         var m = [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
@@ -163,6 +173,8 @@ private struct Shot {
     var when: Double
     var credit: String
     var waiting: Int
+    /// Where the pins are in it, by number, without the margin. Those that cannot be seen are missing.
+    var spots: [Int: CGPoint]
 }
 
 /// The half that owns the map. Everything happens on `queue`.
@@ -171,6 +183,8 @@ private final class Painter {
     var opened: (([Double]) -> Void)?
     var drew: ((Shot) -> Void)?
     var failed: ((String) -> Void)?
+    /// Hears where the pins are in the last picture after they have changed.
+    var pinned: (([Int: CGPoint]) -> Void)?
 
     private var map: UInt64 = 0
     private var size = (width: 1.0, height: 1.0, scale: 1.0)
@@ -197,6 +211,8 @@ private final class Painter {
     private let pen = Pen()
     /// Those that are not drawn yet.
     private var letters: [String] = []
+    /// What stands on the map: numbers, and longitudes and latitudes.
+    private var pins: (names: [Int], places: [Double]) = ([], [])
     private var queued = false
     private var later: DispatchWorkItem?
     private let started = CACurrentMediaTime()
@@ -267,6 +283,25 @@ private final class Painter {
             self.moving = moving
             soon()
         }
+    }
+
+    func pin(_ names: [Int], _ places: [Double]) {
+        queue.async { [self] in
+            pins = (names, places)
+            guard let seen else { return }
+            let spots = spots(seen.cam)
+            DispatchQueue.main.async { [pinned] in pinned?(spots) }
+        }
+    }
+
+    private func spots(_ cam: [Double]) -> [Int: CGPoint] {
+        let n = pins.names.count
+        if n == 0 { return [:] }
+        var out = [Double](repeating: 0, count: n * 3)
+        map_spots(map, cam, cam.count, pins.places, pins.places.count, &out, out.count)
+        var spots: [Int: CGPoint] = [:]
+        for (i, name) in pins.names.enumerated() where out[i * 3 + 2] == 1 { spots[name] = CGPoint(x: out[i * 3], y: out[i * 3 + 1]) }
+        return spots
     }
 
     /// Changes the style as `map_change` says. The answer comes on the main queue, empty if all went well.
@@ -419,7 +454,7 @@ private final class Painter {
         drawn = CACurrentMediaTime()
         seen = (view, scale, margin)
         guard let image else { return }
-        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0)
+        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0, spots: spots(view))
         DispatchQueue.main.async { [drew] in drew?(shot) }
     }
 
@@ -434,6 +469,29 @@ private final class Painter {
 }
 
 public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
+    /// A view that stands on the map, until it is removed.
+    public final class Pin {
+        fileprivate let view: UIView
+        fileprivate let anchor: CGPoint
+        fileprivate var place: (longitude: Double, latitude: Double)
+        fileprivate var spot: CGPoint?
+        fileprivate weak var map: BloodMapView?
+
+        fileprivate init(_ view: UIView, _ place: (longitude: Double, latitude: Double), _ anchor: CGPoint, _ map: BloodMapView) { (self.view, self.place, self.anchor, self.map) = (view, place, anchor, map) }
+
+        public func move(to place: (longitude: Double, latitude: Double)) {
+            self.place = place
+            map?.tellPins()
+        }
+
+        public func remove() {
+            guard let map, let n = map.pins.first(where: { $0.value === self })?.key else { return }
+            map.pins[n] = nil
+            view.removeFromSuperview()
+            map.tellPins()
+        }
+    }
+
     /// Where the map begins. What is left out is as the style says.
     public struct Start {
         public var center: (longitude: Double, latitude: Double)?
@@ -468,6 +526,8 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     private var behind: Double?
     private static let late = 0.1
     private var held: (Double, Double)?
+    private var pins: [Int: Pin] = [:]
+    private var lastPin = 0
     private var opened = false
     private var rest: DispatchWorkItem?
     private var glide: CADisplayLink?
@@ -490,6 +550,10 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         addSubview(credit)
         painter.opened = { [weak self] in self?.cam = $0 }
         painter.drew = { [weak self] in self?.show($0) }
+        painter.pinned = { [weak self] in
+            self?.stand($0)
+            self?.place()
+        }
         painter.failed = { [weak self] in
             self?.credit.text = $0
             self?.setNeedsLayout()
@@ -545,6 +609,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         picture.contents = shot.image
         picture.transform = CATransform3DIdentity
         picture.frame = CGRect(x: 0, y: 0, width: shot.cam[6] + shot.margin * 2, height: shot.cam[7] + shot.margin * 2)
+        stand(shot.spots)
         place()
         CATransaction.commit()
         // The system counts for itself as long as it shows a surface.
@@ -560,8 +625,51 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         guard let cam, let seen else { return }
         // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
         let waits = seen.plain && seen.cam[6...] == cam[6...] && behind.map { CACurrentMediaTime() - $0 < Self.late } ?? true
-        picture.transform = waits ? CATransform3DMakeTranslation(-seen.margin, -seen.margin, 0) : Core.over(cam, seen.cam, seen.margin, seen.round)
+        let t = waits ? CATransform3DMakeTranslation(-seen.margin, -seen.margin, 0) : Core.over(cam, seen.cam, seen.margin, seen.round)
+        picture.transform = t
+        // What stands on the map goes along. At rest it does so on whole pixels, to be sharp.
+        let fine: CGFloat = behind == nil ? window?.screen.scale ?? 1 : 0
+        for pin in pins.values {
+            guard let spot = pin.spot else { pin.view.isHidden = true; continue }
+            let (x, y) = (spot.x + seen.margin, spot.y + seen.margin)
+            let w = t.m14 * x + t.m24 * y + t.m44
+            pin.view.isHidden = w <= 0
+            if w <= 0 { continue }
+            let size = pin.view.bounds.size
+            var left: CGFloat = (t.m11 * x + t.m21 * y + t.m41) / w - pin.anchor.x * size.width
+            var top: CGFloat = (t.m12 * x + t.m22 * y + t.m42) / w - pin.anchor.y * size.height
+            if fine > 0 { (left, top) = ((left * fine).rounded() / fine, (top * fine).rounded() / fine) }
+            pin.view.center = CGPoint(x: left + size.width / 2, y: top + size.height / 2)
+        }
     }
+
+    private func stand(_ spots: [Int: CGPoint]) { for (n, pin) in pins { pin.spot = spots[n] } }
+
+    private func tellPins() {
+        let all = pins.sorted { $0.key < $1.key }
+        painter.pin(all.map(\.key), all.flatMap { [$0.value.place.longitude, $0.value.place.latitude] })
+    }
+
+    /// Has `view` stand on the map, with the point of it there that `anchor` says: by default the middle of its lower edge,
+    /// of a width and height of 1. It is hidden while the place cannot be seen, behind the globe or a hill.
+    @discardableResult
+    public func pin(_ view: UIView, at place: (longitude: Double, latitude: Double), anchor: CGPoint = CGPoint(x: 0.5, y: 1)) -> Pin {
+        let pin = Pin(view, place, anchor, self)
+        if view.bounds.isEmpty { view.sizeToFit() }
+        view.isHidden = true
+        insertSubview(view, belowSubview: credit)
+        lastPin += 1
+        pins[lastPin] = pin
+        tellPins()
+        return pin
+    }
+
+    /// Where a place on the ground is in the view, or nil if that is behind the globe or the camera. Hills are not taken into
+    /// account: what should stand on them is for `pin`.
+    public func project(_ place: (longitude: Double, latitude: Double)) -> CGPoint? { cam.flatMap { Core.spot($0, round, place) } }
+
+    /// What is at a point of the view. Hills are not taken into account here either.
+    public func unproject(_ point: CGPoint) -> (longitude: Double, latitude: Double)? { cam.flatMap { Core.place($0, round, point) } }
 
     /// Shows `new`. The map counts as moving until nothing has come for a moment.
     private func aim(_ new: [Double]) {

@@ -61,6 +61,11 @@ assert.ok(Math.hypot(place[0] - again[0], place[1] - again[1]) < 1e-9)
 const [a, b, c, d, e, f, g, h, i] = core.over(moved, cam, 0, 0)
 const w = g * 300 + h * 400 + i
 assert.ok(Math.hypot((a * 300 + b * 400 + c) / w - 500, (d * 300 + e * 400 + f) / w - 250) < 1e-6)
+// Places are found again, one by one and all at once, but not on the far side of the globe.
+const [lng, lat] = core.place(cam, 0, 300, 400)
+for (const [x, y] of [core.spot(cam, 0, [lng, lat]), map.spots([...cam.slice(0, 6), 800, 600], [[0, 0], [lng, lat]])[1]]) assert.ok(Math.hypot(x - 300, y - 400) < 1e-3)
+const globe = [126.978, 37.5665, 2, 0, 0, 0, 800, 600]
+assert.ok(core.spot(globe, 1, [lng, lat]) && !core.spot(globe, 1, [lng - 180, -lat]))
 // What stands on the ground is not drawn out when the view is laid flat.
 const flat = core.over([...cam.slice(0, 4), 0, 0, 800, 600], cam, 0, 0)
 assert.ok(flat.every((v, i) => Math.abs(v / flat[8] - (i % 4 ? 0 : 1)) < 1e-9))

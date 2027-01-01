@@ -293,14 +293,23 @@ one, or leave it as it is where that would bend buildings and the next is not fa
 Web pages use the graphics card through WebGL 2, the apps through OpenGL ES 3; on Android that takes version 10. Where
 there is none several threads draw the map together, which takes no special headers from a web server.
 
+Buttons, popups and whatever else a page or an app is made of can stand on the map. `pin` has them go along with every
+move, and hides them while their place is behind the globe or a hill.
+
+```js
+map.pin(element, [126.977, 37.5796])
+```
+
 ```swift
 let map = BloodMapView(style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
 map.start = .init(center: (126.978, 37.5665), zoom: 14)
+map.pin(button, at: (126.977, 37.5796))
 ```
 
 ```java
 BloodMapView map = new BloodMapView(context, "https://tiles.openfreemap.org/styles/liberty");
 map.startAt(126.978, 37.5665, 14, 0, 0);
+map.pin(button, 126.977, 37.5796);
 ```
 
 ```sh

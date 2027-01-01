@@ -519,6 +519,28 @@ pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
     false
 }
 
+/// Where `p` is in the view, `height` metres above sea level, in CSS pixels. Nowhere if that is behind the camera or on
+/// the far side of the ball. Of a world that repeats, it is the one closest to the middle.
+pub fn Stage.spot(s: Stage, p: bloodmap.tile.Pt, height: f64) -> Option<(f64, f64)> {
+    let c = s.cam
+    let at = bloodmap.tile.place(c.chart, c.lng, c.lat)
+    let here = if c.chart.repeats() { bloodmap.tile.Pt { x: p.x + std.f64.round(at.x - p.x), y: p.y } } else { p }
+    if s.ball is .Some(b) { if b.hides(here, (height - s.base) * s.metre) { return .None } }
+    let (x, y, far) = s.put(here, height)
+    if far < 0.05 { .None } else { .Some((x / far / c.scale, y / far / c.scale)) }
+}
+
+/// Where places on the ground are in the view of `cam`, given as longitude and latitude. Nowhere if they cannot be seen.
+pub fn World.spots(w: World, cam: Camera, places: Vec<(f64, f64)>) -> Vec<Option<(f64, f64)>> {
+    let s = w.stage(cam)
+    let out: Vec<Option<(f64, f64)>> = []
+    for (lng, lat) in places {
+        let p = bloodmap.tile.place(s.cam.chart, lng, lat)
+        out.push(if s.hides(w, p, 0.0) { .None } else { s.spot(p, s.height(w, p)) })
+    }
+    out
+}
+
 /// The world position under device pixel `(x, y)`.
 pub fn Stage.under(s: Stage, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
     if s.ball is .Some(b) { if b.round >= 1.0 { return b.under(x, y) } }

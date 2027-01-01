@@ -41,6 +41,23 @@ map.addEventListener('open', () => {
 `open` comes when the style is there. It comes again if the map should ever break down: it then starts over by itself,
 where it was, and changes made in `open` are made again.
 
+## Markers and popups
+
+`map.pin` has any element stand on the map. It goes along with every move, and is hidden while its place is behind the
+globe or a hill.
+
+```js
+const stop = document.createElement('button')
+stop.textContent = '🚏'
+stop.onclick = () => alert('Line 7')
+const pin = map.pin(stop, [126.978, 37.5665]) // the middle of its lower edge is there
+pin.moveTo([126.98, 37.567])
+pin.remove()
+```
+
+Thousands of things are better off in a source of their own with a `symbol` or `circle` layer, which the map draws
+itself.
+
 ## In React
 
 ```jsx

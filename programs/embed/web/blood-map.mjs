@@ -35,6 +35,9 @@ function sheet() {
   return it
 }
 
+/** How far an element is moved by its own size to have that side of it at a place. */
+const SIDES = { middle: ['-50%', '-50%'], bottom: ['-50%', '-100%'], top: ['-50%', '0%'], left: ['0%', '-50%'], right: ['-100%', '-50%'] }
+
 /** How fast a throw fades: the share of its speed that is left after a second. */
 const FADE = 0.02
 /** A wheel that turns by more levels than this at once has the map follow within so many milliseconds or a few times that. */
@@ -50,7 +53,7 @@ export class BloodMap extends EventTarget {
    * `gpu` is `false`. Without one several threads do, as many as there are cores for. Chinese,
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
    * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded.
-   * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
+   * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `lngLat`), `trouble`, and `used`, what the map has
    * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
    * Should the map break down it starts over where it was, with the style as it is at its address. Then `open` comes once
@@ -67,7 +70,11 @@ export class BloodMap extends EventTarget {
     this.ink = this.canvas.getContext('bitmaprenderer')
     this.credit = document.createElement('div')
     this.credit.style.cssText = 'position:absolute;right:0;bottom:0;padding:2px 6px;font:11px system-ui,sans-serif;background:#ffffffcc;color:#333'
-    this.box.append(this.canvas, this.credit)
+    // Everything that stands on the map. It is of no height, for the map to be heard between.
+    this.stand = document.createElement('div')
+    this.stand.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:0'
+    this.pins = new Map()
+    this.box.append(this.canvas, this.stand, this.credit)
     container.append(this.box)
     this.round = 0
     this.calls = new Map()
@@ -172,6 +179,7 @@ export class BloodMap extends EventTarget {
       this.cam = data.cam
       if (this.early) this.jumpTo(this.early)
       this.early = undefined
+      if (this.pins.size) this.#tellPins()
       this.dispatchEvent(new Event('open'))
     } else if (data.kind === 'picture') {
       this.seen = data
@@ -193,8 +201,12 @@ export class BloodMap extends EventTarget {
       this.canvas.style.width = `${data.cam[6] + margin * 2}px`
       this.canvas.style.height = `${data.cam[7] + margin * 2}px`
       if (this.credit.textContent !== data.credit) this.credit.textContent = data.credit
+      this.#spots(data.spots)
       this.#place()
       this.dispatchEvent(new CustomEvent('picture', { detail: { took: data.took, waiting: data.waiting, notes: data.notes } }))
+    } else if (data.kind === 'pins') {
+      this.#spots(data.spots)
+      if (this.seen) this.#place()
     } else if (data.kind === 'used') {
       const { kind, ...used } = data
       this.dispatchEvent(new CustomEvent('used', { detail: used }))
@@ -222,6 +234,67 @@ export class BloodMap extends EventTarget {
     const m = (!waits && this.core.over(this.cam, cam, margin, this.round)) || [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
     const [a, b, c, d, e, f, g, h, i] = m.map(v => v / m[8])
     this.canvas.style.transform = `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join()})`
+    // What stands on the map goes along. At rest it does so on whole pixels, to be sharp.
+    const fine = this.behind === undefined ? window.devicePixelRatio || 1 : 0
+    for (const { element, side, spot } of this.pins.values()) {
+      const [x, y] = spot ? [spot[0] + margin, spot[1] + margin] : [0, 0]
+      const w = g * x + h * y + i
+      const [right, down] = [(a * x + b * y + c) / w, (d * x + e * y + f) / w].map(v => (fine ? Math.round(v * fine) / fine : v))
+      element.style.visibility = spot && w > 0 ? '' : 'hidden'
+      element.style.translate = `calc(${right}px + ${side[0]}) calc(${down}px + ${side[1]})`
+    }
+  }
+
+  /** Hears where the pins are in the last picture. */
+  #spots(all) {
+    for (const [n, spot] of all) if (this.pins.has(n)) this.pins.get(n).spot = spot
+  }
+
+  /** Says where the pins are, once for all that changes at a time. */
+  #tellPins() {
+    if (this.telling) return
+    this.telling = true
+    queueMicrotask(() => {
+      this.telling = false
+      if (!this.gone && this.cam) this.worker.postMessage({ kind: 'pins', all: [...this.pins].map(([n, { place }]) => [n, place]) })
+    })
+  }
+
+  /**
+   * Has `element` stand on the map at `[longitude, latitude]`, with its `side` there: `bottom`, `middle`, `top`, `left`
+   * or `right`. It keeps its size, and is hidden while the place cannot be seen. What comes back moves it, with
+   * `moveTo([longitude, latitude])`, or takes it away, with `remove()`.
+   */
+  pin(element, place, side = 'bottom') {
+    if (!SIDES[side]) throw new Error(`\`${side}\` is no side`)
+    const n = (this.pinned = (this.pinned ?? 0) + 1)
+    const pin = { element, place: place.map(Number), side: SIDES[side] }
+    Object.assign(element.style, { position: 'absolute', left: 0, top: 0, visibility: 'hidden' })
+    this.pins.set(n, pin)
+    this.stand.append(element)
+    this.#tellPins()
+    return {
+      moveTo: place => {
+        pin.place = place.map(Number)
+        this.#tellPins()
+      },
+      remove: () => {
+        if (!this.pins.delete(n)) return
+        element.remove()
+        this.#tellPins()
+      },
+    }
+  }
+
+  /** Where the ground at `[longitude, latitude]` is in the view, `[x, y]`, or undefined if that is behind the globe or the
+   * camera, or the map is not open yet. Hills are not taken into account. */
+  project(place) {
+    return this.cam && this.core.spot(this.cam, this.round, place)
+  }
+
+  /** What is at a point of the view, `[longitude, latitude]`, or undefined where that is sky. The same goes for hills. */
+  unproject([x, y]) {
+    return this.cam && this.core.place(this.cam, this.round, x, y)
   }
 
   /** Shows `cam`. The map counts as moving until nothing has come for a moment. */
@@ -420,7 +493,7 @@ export class BloodMap extends EventTarget {
         }
       }
       turn = pinch = grab = undefined
-      if (click) this.dispatchEvent(new CustomEvent('click', { detail: { x: p[0], y: p[1], place: this.core.grip(this.cam, this.round, ...p) } }))
+      if (click) this.dispatchEvent(new CustomEvent('click', { detail: { x: p[0], y: p[1], lngLat: this.unproject(p), place: this.core.grip(this.cam, this.round, ...p) } }))
     }
     on('pointerup', up)
     on('pointercancel', up)

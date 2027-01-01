@@ -58,6 +58,7 @@ let waiting = [] // addresses nobody fetches yet
 let pen // what draws letters
 let letters = [] // those that it has not drawn yet
 let flying = 0
+let pins = [] // [number, [longitude, latitude]] of everything that the page has stand on the map
 let queued = false
 const used = { busy: 0, bytes: 0, files: 0 } // milliseconds of work on this thread, and what was fetched
 let telling
@@ -122,6 +123,10 @@ const actions = {
   find({ x, y, id }) {
     map.look(view.cam)
     postMessage({ kind: 'found', id, found: map.find(x, y) })
+  },
+  pins({ all }) {
+    pins = all
+    if (shown) postMessage({ kind: 'pins', spots: spots(shown.cam) })
   },
   close() {
     crews?.close()
@@ -375,8 +380,14 @@ function draw(cam0, still, state) {
       if (scale === view.scale) spend(took)
       soon()
     }
-    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, picture ? [picture] : [])
+    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes, spots: spots(cam) }, picture ? [picture] : [])
   })
+}
+
+/** Where the pins are in the view of `cam`. */
+function spots(cam) {
+  const found = pins.length ? map.spots(cam, pins.map(([, place]) => place)) : []
+  return pins.map(([n], i) => [n, found[i]])
 }
 
 /** How many samples a card takes of a pixel. Pixels of a fine screen are so small that two do, for half the memory. */

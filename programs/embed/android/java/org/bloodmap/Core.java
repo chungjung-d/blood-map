@@ -33,6 +33,11 @@ final class Core {
     /** The same as `draw` with that, on a buffer that is as large as the picture. Says what went wrong, null if nothing did. */
     static native byte[] paint(long card, long map, double now, int margin, HardwareBuffer buffer);
 
+    /** How far right and down places are, and whether they can be seen, three numbers for each longitude and latitude. */
+    static native double[] spots(long map, double[] cam, double[] places);
+
+    static native boolean place(double[] cam, double round, double x, double y, double[] place);
+    static native boolean spot(double[] cam, double round, double longitude, double latitude, double[] point);
     static native boolean grip(double[] cam, double round, double x, double y, double[] place);
     static native void drag(double[] cam, double round, double[] place, double x, double y);
     static native void zoom(double[] cam, double round, double by, double x, double y);

@@ -11,12 +11,14 @@ import android.view.Choreographer;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Arrays;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.DoublePredicate;
 
@@ -31,7 +33,37 @@ import java.util.function.DoublePredicate;
  * The map is drawn on a thread of its own. Until a new picture is there, the view moves, turns and tilts the last one.
  * The app needs the permission android.permission.INTERNET.
  */
-public final class BloodMapView extends View implements Painter.Listener {
+public final class BloodMapView extends FrameLayout implements Painter.Listener {
+    /** A view that stands on the map, until it is removed. */
+    public final class Pin {
+        private final int number;
+        private final View view;
+        private final float right;
+        private final float down;
+        private double[] place;
+        /** Where that is in the last picture, or null if it cannot be seen. */
+        private double[] spot;
+
+        private Pin(int number, View view, double[] place, float right, float down) {
+            this.number = number;
+            this.view = view;
+            this.place = place;
+            this.right = right;
+            this.down = down;
+        }
+
+        public void moveTo(double longitude, double latitude) {
+            place = new double[] {longitude, latitude};
+            tellPins();
+        }
+
+        public void remove() {
+            if (pins.remove(number) == null) return;
+            removeView(view);
+            tellPins();
+        }
+    }
+
     private final String style;
     private final JSONObject start = new JSONObject();
     private final Painter painter = new Painter(this);
@@ -55,12 +87,17 @@ public final class BloodMapView extends View implements Painter.Listener {
     private Consumer<JSONArray> onTap;
     private DoublePredicate step;
     private long began;
+    private final TreeMap<Integer, Pin> pins = new TreeMap<>();
+    private int lastPin;
+    /** How the last picture lies in the view, as nine numbers, both in density-independent pixels. */
+    private double[] laid;
 
     public BloodMapView(Context context, String style) {
         super(context);
         this.style = style;
         density = getResources().getDisplayMetrics().density;
         setBackgroundColor(Color.rgb(235, 235, 230));
+        setWillNotDraw(false);
         setContentDescription("Map");
         words.setTextSize((float) (10 * density));
         words.setColor(Color.DKGRAY);
@@ -125,6 +162,73 @@ public final class BloodMapView extends View implements Painter.Listener {
         painter.change(what, done);
     }
 
+    /** The same as below for the middle of the lower edge of `view`. */
+    public Pin pin(View view, double longitude, double latitude) {
+        return pin(view, longitude, latitude, 0.5f, 1);
+    }
+
+    /**
+     * Has `view` stand on the map, with the point of it there that is as far `right` and `down` in it, in shares of its
+     * width and height. It is hidden while the place cannot be seen, behind the globe or a hill.
+     */
+    public Pin pin(View view, double longitude, double latitude, float right, float down) {
+        Pin pin = new Pin(++lastPin, view, new double[] {longitude, latitude}, right, down);
+        view.setVisibility(INVISIBLE);
+        // How large it is shows later.
+        view.addOnLayoutChangeListener((v, l, t, r, b, l0, t0, r0, b0) -> stand(pin));
+        addView(view, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        pins.put(pin.number, pin);
+        tellPins();
+        return pin;
+    }
+
+    private void tellPins() {
+        int[] numbers = new int[pins.size()];
+        double[] places = new double[numbers.length * 2];
+        int i = 0;
+        for (Pin pin : pins.values()) {
+            numbers[i] = pin.number;
+            System.arraycopy(pin.place, 0, places, i++ * 2, 2);
+        }
+        painter.pin(numbers, places);
+    }
+
+    @Override
+    public void pinned(int[] numbers, double[] spots) {
+        for (int i = 0; i < numbers.length; i++) {
+            Pin pin = pins.get(numbers[i]);
+            if (pin != null) pin.spot = spots[i * 3 + 2] == 1 ? new double[] {spots[i * 3], spots[i * 3 + 1]} : null;
+        }
+        for (Pin pin : pins.values()) stand(pin);
+    }
+
+    /** Puts a pin where it belongs by now. At rest that is on whole pixels, to be sharp. */
+    private void stand(Pin pin) {
+        double[] m = laid;
+        double x = m == null || pin.spot == null ? 0 : pin.spot[0] + seen.margin;
+        double y = m == null || pin.spot == null ? 0 : pin.spot[1] + seen.margin;
+        double w = m == null || pin.spot == null ? 0 : m[6] * x + m[7] * y + m[8];
+        pin.view.setVisibility(w > 0 ? VISIBLE : INVISIBLE);
+        if (w <= 0) return;
+        double left = (m[0] * x + m[1] * y + m[2]) / w * density - pin.right * pin.view.getWidth();
+        double top = (m[3] * x + m[4] * y + m[5]) / w * density - pin.down * pin.view.getHeight();
+        pin.view.setTranslationX((float) (behind == 0 ? Math.round(left) : left));
+        pin.view.setTranslationY((float) (behind == 0 ? Math.round(top) : top));
+    }
+
+    /** Where a place on the ground is in the view, in its pixels, or null if that is behind the globe or the camera. Hills are
+     * not taken into account: what should stand on them is for `pin`. */
+    public double[] project(double longitude, double latitude) {
+        double[] p = new double[2];
+        return cam != null && Core.spot(cam, round(), longitude, latitude, p) ? new double[] {p[0] * density, p[1] * density} : null;
+    }
+
+    /** The longitude and latitude at a point of the view, or null where that is sky. Hills are not taken into account here either. */
+    public double[] unproject(double x, double y) {
+        double[] p = new double[2];
+        return cam != null && Core.place(cam, round(), x / density, y / density, p) ? p : null;
+    }
+
     /** Frees the map. The view cannot be used any more. */
     public void close() {
         step = null;
@@ -164,7 +268,20 @@ public final class BloodMapView extends View implements Painter.Listener {
         if (old != null && old.buffer != null) postOnAnimation(() -> postOnAnimation(() -> postOnAnimation(() -> painter.done(old))));
         behind = Arrays.equals(shot.cam, cam) ? 0 : shot.when;
         credit = shot.credit;
+        place();
+        pinned(shot.pins, shot.spots);
         invalidate();
+    }
+
+    /** Lays the last picture where it belongs in the view as it is now. */
+    private void place() {
+        if (seen == null || cam == null) return;
+        double[] m = {1, 0, -seen.margin, 0, 1, -seen.margin, 0, 0, 1};
+        // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
+        boolean waits = seen.plain && seen.cam[6] == cam[6] && seen.cam[7] == cam[7] && (behind == 0 || SystemClock.uptimeMillis() - behind < LATE);
+        if (!waits) Core.over(cam, seen.cam, seen.margin, seen.round, m);
+        laid = m;
+        for (Pin pin : pins.values()) stand(pin);
     }
 
     @Override
@@ -175,11 +292,8 @@ public final class BloodMapView extends View implements Painter.Listener {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (seen != null && cam != null) {
-            double[] m = {1, 0, -seen.margin, 0, 1, -seen.margin, 0, 0, 1};
-            // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
-            boolean waits = seen.plain && seen.cam[6] == cam[6] && seen.cam[7] == cam[7] && (behind == 0 || SystemClock.uptimeMillis() - behind < LATE);
-            if (!waits) Core.over(cam, seen.cam, seen.margin, seen.round, m);
+        if (laid != null) {
+            double[] m = laid;
             // From the picture's pixels to those of the screen.
             float[] v = new float[9];
             for (int i = 0; i < 9; i++) v[i] = (float) (m[i] / m[8] * (i % 3 < 2 ? 1 / seen.scale : 1) * (i < 6 ? density : 1));
@@ -201,6 +315,7 @@ public final class BloodMapView extends View implements Painter.Listener {
         cam = next;
         if (behind == 0) behind = SystemClock.uptimeMillis();
         painter.look(next, true);
+        place();
         removeCallbacks(rest);
         postDelayed(rest, 90);
         invalidate();
