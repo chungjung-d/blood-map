@@ -216,6 +216,7 @@ pub fn draw_loop(
         let wide = if moving && level { c.grown(MARGIN) } else { c }
         let view = bloodmap.scene.Camera { scale: c.scale * part, ..wide }
         e.trim(view)
+        e.world.rehearse(view)
         std.tasks.par_for_chunks_mut(mut halves.view_of_mut(), 1, { i, mut half =>
             if i == 0 { e.world.recompose(view, mut half[0].list) } else { half[0].needs = e.wants(view) }
         })

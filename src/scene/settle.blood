@@ -159,9 +159,22 @@ priv fn upright_marks(s: Shaped, base: bloodmap.gfx.Mat3, grain: f64) -> Vec<Mar
     out
 }
 
-/// Sets glyphs along a line around `road.at`; `.None` when they do not fit. `plane` takes the plane of the line to the screen, `k` is its units to a glyph unit, and `still` the
-/// directions of characters that do not turn with the line.
-priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f64, how: Stance, turn: f64, still: bloodmap.gfx.Mat3) -> Option<Vec<Mark>> {
+/// How a text goes along a line: on `moved`, if that is not the line itself, around `middle`, `sign` being the units of
+/// the line to a glyph unit, backwards when it is negative.
+priv struct Walk {
+    moved: Option<Path>
+    middle: f64
+    sign: f64
+    /// Whether the characters that can stand upright, and how much longer the text gets by that.
+    down: bool
+    more: f64
+    /// How much of the distance to the line has been seen to.
+    drop: f64
+}
+
+/// Sees whether `s` fits on a line around `road.at`; `.None` when it does not. `plane` takes the plane of the line to the
+/// screen, and `k` is its units to a glyph unit.
+priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, how: Stance) -> Option<Walk> {
     let path = road.path
     let middle = road.at
     let total = path.at[path.at.len() - 1]
@@ -179,31 +192,38 @@ priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f
     let more = 0.0
     if down { for g in s.spots { if g.stands { more += g.extra } } }
     if from - more * k / 2.0 < 0.0 || to + more * k / 2.0 > total { return .None }
-    // A text beside its line goes around corners beside it too, not with each letter turned aside by itself.
-    let moved: Option<Road> = if s.drop == 0.0 || how.steps || down { .None } else { path.beside(if flip { -s.drop * k } else { s.drop * k }, middle) }
-    let drop = if moved.is_some() { s.drop } else { 0.0 }
-    if moved is .Some(r) { middle = r.at }
-    let way = if moved is .Some(r) { r.path.clone() } else { path.clone() }
     let sign = if flip { -k } else { k }
-    if moved.is_some() {
-        let (a, b) = (middle + s.x0 * sign, middle + s.x1 * sign)
-        if std.f64.min(a, b) < 0.0 || std.f64.max(a, b) > way.at[way.at.len() - 1] { return .None }
+    // A text beside its line goes around corners beside it too, not with each letter turned aside by itself.
+    if s.drop != 0.0 && !how.steps && !down {
+        if path.beside(s.drop * sign, middle) is .Some(r) {
+            let (a, b) = (r.at + s.x0 * sign, r.at + s.x1 * sign)
+            if std.f64.min(a, b) < 0.0 || std.f64.max(a, b) > r.path.at[r.path.at.len() - 1] { return .None }
+            return .Some(Walk { middle: r.at, moved: .Some(r.path), sign, down, more, drop: s.drop })
+        }
     }
-    let slid = -more / 2.0
+    .Some(Walk { moved: .None, middle, sign, down, more, drop: 0.0 })
+}
+
+/// The glyphs of a text that goes along `path` as `walk` says, `turn` further turned by itself; `still` has the directions
+/// of characters that do not turn with the line.
+priv fn Walk.marks(walk: Walk, s: Shaped, path: Path, plane: bloodmap.gfx.Mat3, grain: f64, how: Stance, turn: f64, still: bloodmap.gfx.Mat3) -> Vec<Mark> {
+    let way = if walk.moved is .Some(p) { p } else { path }
+    let k = std.f64.abs(walk.sign)
+    let slid = -walk.more / 2.0
     let out: Vec<Mark> = []
     for i in 0..s.spots.len() {
         let g = s.spots[i]
         let mid = g.mid
-        if down {
+        if walk.down {
             mid += slid + g.extra / 2.0
             slid += g.extra
         }
-        let (x, y, dir) = way.point(middle + mid * sign)
-        let angle = if flip { dir + std.f64.PI } else { dir }
+        let (x, y, dir) = way.point(walk.middle + mid * walk.sign)
+        let angle = if walk.sign < 0.0 { dir + std.f64.PI } else { dir }
         let at = if how.steps { plane.after(bloodmap.gfx.place(x, y, 0.0, 1.0)).after(still).after(bloodmap.gfx.place(0.0, 0.0, turn, k)) } else { plane.after(bloodmap.gfx.place(x, y, angle + turn, k)) }
-        if down && g.stands { mark_of(g, i, at.after(bloodmap.gfx.place(0.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out) } else { mark_of(g, i, at, g.x - g.mid, g.y - drop, grain, mut out) }
+        if walk.down && g.stands { mark_of(g, i, at.after(bloodmap.gfx.place(0.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out) } else { mark_of(g, i, at, g.x - g.mid, g.y - walk.drop, grain, mut out) }
     }
-    .Some(out)
+    out
 }
 
 /// Whether all of `b` is inside the fence.
@@ -217,16 +237,26 @@ priv fn kept_in(fence: (bloodmap.gfx.Mat3, bloodmap.tile.Box2), b: bloodmap.gfx.
     true
 }
 
-/// Where a text is, and the room it takes.
-pub struct Laid { marks: Vec<Mark>, spaces: Vec<Space> }
+/// Where a text is, and the room it takes: at `base`, or along the line of its anchor. `grain` is how many device pixels a
+/// unit of it comes to.
+pub struct Laid { spaces: Vec<Space>, base: bloodmap.gfx.Mat3, grain: f64, walk: Option<Walk> }
+
+/// What `s`, laid out like that for `r` at `a`, consists of.
+priv fn Laid.marks(l: Laid, r: Ready, s: Shaped, a: Anchor, d: Desk) -> Vec<Mark> {
+    let .Some(walk) = l.walk else { return upright_marks(s, l.base, l.grain) }
+    let .Some(road) = a.road(d.text) else { return [] }
+    walk.marks(s, road.path, l.base, l.grain, d.text, r.turn, if d.text.lies { d.cam.aligned() } else { bloodmap.gfx.IDENTITY })
+}
 
 /// How many pixels off the screen a symbol still counts.
 pub const AROUND: f64 = 100.0
 
-/// The room of a text that follows `road` from `from` to `to`, where the middles of its first and last
-/// character are: circles of radius `r` side by side, as far as they are on a `width` by `height`
-/// screen or close to it.
-priv fn beads(road: Road, plane: bloodmap.gfx.Mat3, from: f64, to: f64, r: f64, width: f64, height: f64, mut out: Vec<Space>) {
+/// The room of text `s`, which follows `road` from the middle of its first character to that of its last, `k` being the
+/// units of `plane` to a glyph unit: circles of radius `r` side by side, as far as they are on the screen or close to it.
+priv fn beads(road: Road, s: Shaped, plane: bloodmap.gfx.Mat3, k: f64, r: f64, cam: Camera, mut out: Vec<Space>) {
+    let (a, b) = (road.at + s.spots[0].mid * k, road.at + s.spots[s.spots.len() - 1].mid * k)
+    let (from, to) = (std.f64.min(a, b), std.f64.max(a, b))
+    let (width, height) = (cam.width.to_f64() * cam.scale, cam.height.to_f64() * cam.scale)
     let pts: Vec<bloodmap.tile.Pt> = []
     let path = road.path
     let (x0, y0, _) = path.point(from)
@@ -262,8 +292,9 @@ priv fn beads(road: Road, plane: bloodmap.gfx.Mat3, from: f64, to: f64, r: f64, 
     }
 }
 
-/// Lays option `s` of the text of `r` out at `a`; `.None` when it cannot go there.
-priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
+/// Lays `s`, the text of `r` or one of the shapes it may take when it is `free`, out at `a`; `.None` when it cannot go
+/// there.
+priv fn lay_text(r: Ready, s: Shaped, free: bool, a: Anchor, d: Desk) -> Option<Laid> {
     let how = d.text
     if a.flat.is_some() || a.seen.is_some() {
         if how.turns || how.steps {
@@ -271,29 +302,28 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
             // Lengths along the line shrink with distance on screen, but not on the ground.
             let k = if how.lies { grain * a.text.far / d.cam.scale / a.unit } else { grain }
             let plane = if how.lies { a.text.mat } else { bloodmap.gfx.IDENTITY }
-            let .Some(road) = (if how.lies { a.flat } else { a.seen }) else { return .None }
-            let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, if how.lies { d.cam.aligned() } else { bloodmap.gfx.IDENTITY }) else { return .None }
+            let .Some(road) = a.road(how) else { return .None }
+            let .Some(walk) = follow(s, road, plane, k, how) else { return .None }
             let spaces: Vec<Space> = []
-            if !marks.is_empty() {
+            if !s.spots.is_empty() {
                 // Like in the reference, the room is that of the text before it is turned to be read.
                 let aside: Option<Road> = if s.drop == 0.0 || how.steps { .None } else { road.path.beside(s.drop * k, road.at) }
-                let way = if aside is .Some(r) { r } else { road }
-                let (a, b) = (way.at + s.spots[0].mid * k, way.at + s.spots[s.spots.len() - 1].mid * k)
-                beads(way, plane, std.f64.min(a, b), std.f64.max(a, b), std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain + r.text_pad, d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale, mut spaces)
+                let wide = std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain + r.text_pad
+                if aside is .Some(way) { beads(way, s, plane, k, wide, d.cam, mut spaces) } else { beads(road, s, plane, k, wide, d.cam, mut spaces) }
             }
-            return .Some(Laid { spaces, marks })
+            return .Some(Laid { spaces, base: plane, grain, walk: .Some(walk) })
         }
     }
     let (base, grain) = d.base(a, how, if s.down { r.turn + QUARTER } else { r.turn }, r.size)
-    let k = if how.lies && r.options.len() > 1 { 1.0 / grown(a.pose(how)) } else { 1.0 }
+    let k = if how.lies && free { 1.0 / grown(a.pose(how)) } else { 1.0 }
     // What lies on the map has its padding there as well.
     let more = if how.lies { r.text_pad / r.size / d.cam.scale } else { 0.0 }
     let .Some(room) = bounds_of(shift(base, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
-    if how.lies && r.options.len() > 1 {
+    if how.lies && free {
         // On which side of its anchor a text goes by the ground, unlike how large it is.
         base = shift(base, (s.x0 + s.x1) / 2.0 * (k - 1.0), (s.y0 + s.y1) / 2.0 * (k - 1.0))
     }
-    .Some(Laid { marks: upright_marks(s, base, grain), spaces: [Space { box: if how.lies { room } else { pad(room, r.text_pad) } }] })
+    .Some(Laid { spaces: [Space { box: if how.lies { room } else { pad(room, r.text_pad) } }], base, grain, walk: .None })
 }
 
 /// The least height of a text, in glyph units, as far as its room is concerned.
@@ -307,8 +337,7 @@ pub struct Hung { base: bloodmap.gfx.Mat3, grain: f64, box: bloodmap.gfx.Bounds,
 pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: Anchor, d: Desk) -> Option<Hung> {
     let how = d.icon
     let turn = s.turn
-    let road: Option<Road> = if how.lies { a.flat.clone() } else { a.seen.clone() }
-    if how.turns { if road is .Some(way) {
+    if how.turns { if a.road(how) is .Some(way) {
         let (_, _, angle) = way.path.point(way.at)
         // Seen from the screen, does the line run to the left?
         let screen = if how.lies {
@@ -332,10 +361,10 @@ pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: An
     .Some(Hung { base, grain, box, room: bloodmap.gfx.Bounds { x0: b.x0 - s.pad.3, y0: b.y0 - s.pad.0, x1: b.x1 + s.pad.1, y1: b.y1 + s.pad.2 } })
 }
 
-/// The icon `s` around option `i` of the text of `r`.
-priv fn World.hang_around(w: World, s: Sign, r: Ready, i: u64, a: Anchor, d: Desk) -> Option<Hung> {
-    let around = s.fitted(r.options[i])
-    let box = around.around(r.options[i], r.size, d.fit, d.fit_pad)
+/// The icon `s` around `text`, which is that of `r`.
+priv fn World.hang_around(w: World, s: Sign, r: Ready, text: Shaped, a: Anchor, d: Desk) -> Option<Hung> {
+    let around = s.fitted(text)
+    let box = around.around(text, r.size, d.fit, d.fit_pad)
     hang(around, box, w.outside(around, box), a, d)
 }
 
@@ -350,10 +379,12 @@ pub struct Rulings { kept: bool, followed: bool, of: Map<(u32, u32, u32, u32), R
 pub fn Rulings.new(kept: bool) -> Rulings { Rulings { kept, followed: false, of: Map.new() } }
 
 /// Gives the symbols of one layer their places, first come first served. Boxes in `taken` are
-/// respected and extended. Where there are rulings already, those count.
-priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut past: Rulings, mut taken: Taken, mut ink: Inked) {
+/// respected and extended. Where there are rulings already, those count. Phrases that are not in the book are `aside`.
+priv fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, mut past: Rulings, mut taken: Taken, mut ink: Inked) {
     let fits_icon = d.fit != "none"
     for r in all {
+        let said = w.phrase_at(r.phrase, aside)
+        let options = said.options
         for nth in 0..r.anchors.len() {
             let a = r.anchors[nth]
             let key = (r.origin.0, r.origin.1, r.origin.2, nth.to_u32())
@@ -363,18 +394,18 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut past: Rulin
             let laid: Option<Laid> = .None
             let chosen: u64 = 0
             let fits = false
-            let some = r.options.len()
+            let some = options.len()
             let twice = some > 1 && !(d.text_over is .Never)
             // An icon around the text has a say in which side it goes to.
             let both = some > 1 && fits_icon && d.icon_over is .Never
             if told is .Some(t) {
                 chosen = t.option.to_u64()
-                if t.text { laid = lay_text(r, r.options[chosen], a, d) }
+                if t.text { laid = lay_text(r, options[chosen], some > 1, a, d) }
             }
             for turn in 0..if past.followed { 0 } else if twice { some * 2 } else { some } {
                 let i = turn % some
                 let over: Overlap = if twice && turn < some { .Never } else { d.text_over }
-                match move lay_text(r, r.options[i], a, d) {
+                match move lay_text(r, options[i], some > 1, a, d) {
                     .Some(l) => {
                         fits = l.spaces.all({ b => taken.is_free(b, over) }) && (if r.fence is .Some(f) { l.spaces.all { b => kept_in(f, b.box) } } else { true })
                         laid = .Some(move l)
@@ -382,18 +413,18 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut past: Rulin
                     }
                     .None => ()
                 }
-                if fits && both { if r.sign is .Some(s) { if w.hang_around(s, r, i, a, d) is .Some(h) { fits = taken.is_free(Space { box: h.room }, .Never) } } }
+                if fits && both { if r.sign is .Some(s) { if w.hang_around(s, r, options[i], a, d) is .Some(h) { fits = taken.is_free(Space { box: h.room }, .Never) } } }
                 if fits { break }
             }
             // Icon.
             let hung: Option<Hung> = .None
             let icon_fits = false
             if r.sign is .Some(s) {
-                hung = if fits_icon && !r.options.is_empty() { w.hang_around(s, r, chosen, a, d) } else { hang(s, s.box(), s.box(), a, d) }
+                hung = if fits_icon && !options.is_empty() { w.hang_around(s, r, options[chosen], a, d) } else { hang(s, s.box(), s.box(), a, d) }
                 if !past.followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
             }
             // Both parts must fit, unless the one that does not is optional.
-            let has_text = !r.options.is_empty()
+            let has_text = !options.is_empty()
             let has_icon = r.sign.is_some()
             let text_shown = has_text && fits && (!has_icon || icon_fits || d.icon.optional)
             let icon_shown = has_icon && icon_fits && (!has_text || fits || d.text.optional)
@@ -410,13 +441,13 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut past: Rulin
             if icon_shown {
                 if hung is .Some(h) {
                     if !d.icon.quiet && !past.followed { taken.add(Space { box: h.room }, d.icon_over) }
-                    if r.sign is .Some(s) && !r.homeless { w.paint_sign(if fits_icon && has_text { s.fitted(r.options[chosen]) } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
+                    if r.sign is .Some(s) && !r.homeless { w.paint_sign(if fits_icon && has_text { s.fitted(options[chosen]) } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
                 }
             }
             if text_shown {
                 if laid is .Some(l) {
                     if !d.text.quiet && !past.followed { for b in l.spaces { taken.add(b, d.text_over) } }
-                    w.paint_text(r, r.options[chosen], l.marks, d, a.clear, order is .Woven, mut ink)
+                    w.paint_text(r, said, options[chosen], l.marks(r, options[chosen], a, d), d, a.clear, order is .Woven, mut ink)
                 }
             }
             if taken.watched {
@@ -476,8 +507,8 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
     if woven { ink.texts.append_copy(out) } else { ink.plates.append_copy(out) }
 }
 
-/// Paints `marks`, the characters and pictures of option `s` of the text of `r`.
-priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Desk, clear: f64, woven: bool, mut ink: Inked) {
+/// Paints `marks`, the characters and pictures of `s`, which is how `said` is laid out for `r`.
+priv fn World.paint_text(w: World, r: Ready, said: Phrase, s: Shaped, marks: Vec<Mark>, d: Desk, clear: f64, woven: bool, mut ink: Inked) {
     let halo = faded(r.halo_ink, clear)
     let soft = if d.text.lies { std.f64.cos(d.cam.pitch * std.f64.PI / 180.0) } else { 1.0 }
     if r.halo > 0.0 && halo.a > 0.0 {
@@ -491,14 +522,14 @@ priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Des
     }
     for m in marks {
         let g = s.spots[m.spot.to_u64()]
-        let color = if g.tint > 0 { faded(r.tints[g.tint.to_u64() - 1], r.ink.a) } else { r.ink }
+        let color = if g.tint > 0 { faded(said.tints[g.tint.to_u64() - 1], r.ink.a) } else { r.ink }
         color = faded(color, clear)
         if g.picture == 0 {
             if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain * soft, grow: 0.0, blur: 0.0, hollow: false }) }
             continue
         }
         let .Some(texture) = w.sprite else { continue }
-        let i = r.pictures[g.picture.to_u64() - 1]
+        let i = said.pictures[g.picture.to_u64() - 1]
         let mat = m.mat.after(bloodmap.gfx.Mat3 { a: g.w / i.src.w, e: g.h / i.src.h, ..bloodmap.gfx.IDENTITY })
         ink.texts.push(.Image {
             texture,

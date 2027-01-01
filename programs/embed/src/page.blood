@@ -184,6 +184,7 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.
     let cam = p.cam.grown(margin)
     e.trim(cam)
     e.tick(now + 1.0)
+    e.world.rehearse(cam)
     e.world.recompose(cam, mut p.list)
     let f = bloodmap.soft.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
     if f.px.len() * 4 == out.len() { f.lay(beyond(e.world.roundness(cam)), mut out) }
@@ -197,6 +198,7 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
     let cam = p.cam.grown(margin)
     e.trim(cam)
     e.tick(now + 1.0)
+    e.world.rehearse(cam)
     let (r, g, b) = beyond(e.world.roundness(cam))
     e.world.order(cam, bloodmap.color.Rgba { r: r.to_f64() / 255.0, g: g.to_f64() / 255.0, b: b.to_f64() / 255.0, a: 1.0 }, mut p.stock, mut p.orders)
     // What the card cannot draw is drawn here.
