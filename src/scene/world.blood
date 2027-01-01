@@ -198,6 +198,11 @@ pub fn World.shown(w: World, cam: Camera) -> Vec<u64> {
     [i for i in 0..w.style.layers.len() if cam.zoom >= w.style.layers[i].min_zoom && cam.zoom < w.style.layers[i].max_zoom && !w.is_hidden(w.style.layers[i], m)]
 }
 
+/// Whether `cam` sees more than level ground from straight above, which looks the same from wherever it is seen.
+pub fn World.is_deep(w: World, cam: Camera) -> bool {
+    cam.pitch > 0.0 || w.style.terrain.is_some() || w.roundness(cam) > 0.0 || w.shown(cam).any { i => w.style.layers[i].kind is .Extrusion }
+}
+
 priv fn World.is_hidden(w: World, l: bloodmap.style.Layer, m: bloodmap.style.Moment) -> bool {
     let .Some(e) = l.props.get_view("visibility") else { return false }
     e.during(m, w.nowhere) is .Lit(.Str(s)) && s == "none"

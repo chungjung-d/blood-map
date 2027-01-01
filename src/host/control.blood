@@ -325,3 +325,14 @@ priv fn laid_over(o: bloodmap.card.Orders) -> Option<(u32, u32)> {
     for i in 3..o.words.len() { if o.words[i - 3] == bloodmap.card.ORDER_ASIDE && o.words[i - 2] == bloodmap.card.CLOTH { return .Some((o.words[i - 1], o.words[i])) } }
     .None
 }
+
+test "only a picture of level ground from above looks the same from another place" {
+    let bytes = std.bytes.of_str(r##"{"version":8,"sources":{"p":{"type":"geojson","data":{"type":"Point","coordinates":[3,3]}}},"layers":[{"id":"towers","type":"fill-extrusion","source":"p","minzoom":14}]}"##)
+    let style = bloodmap.style.read(bytes) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 12.0, width: 64, height: 64, scale: 1.0 }
+    assert !e.world.is_deep(cam)
+    assert e.world.is_deep(bloodmap.scene.Camera { pitch: 1.0, ..cam }) && e.world.is_deep(bloodmap.scene.Camera { zoom: 14.0, ..cam })
+    e.set_projection(std.json.Value.parse(r#"{"type":"globe"}"#)?)
+    assert e.world.is_deep(bloodmap.scene.Camera { zoom: 2.0, ..cam })
+}

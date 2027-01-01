@@ -286,7 +286,8 @@ responsive, `Engine.wants` says what a view still lacks and `Engine.accept` take
 ## In web pages and in apps
 
 [`programs/embed`](programs/embed) is the same map as a library for other languages, with a view for each place it
-goes to. All of them draw on a thread of their own and move, turn and tilt the last picture until the next is there.
+goes to. All of them draw on a thread of their own. Until the next picture is there they move, turn and tilt the last
+one, or leave it as it is where that would bend buildings and the next is not far.
 Web pages use the graphics card through WebGL 2 where there is one. Where there is none, several threads draw the map
 together; that takes no special headers from the server.
 

@@ -32,6 +32,9 @@ final class Painter {
         double margin;
         double scale;
         double round;
+        /** Whether it is shown as it is, and when the view was there. */
+        boolean plain;
+        long when;
         String credit;
         int waiting;
     }
@@ -47,6 +50,9 @@ final class Painter {
     private static final int AT_ONCE = 16;
     /** Milliseconds after which a picture counts as slow, and is drawn with fewer pixels while the map turns. */
     private static final long SLOW = 45;
+    /** If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to
+     * where the view has come to: that would bend buildings. */
+    private static final long QUICK = 30;
     /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
      * for more than pictures of half a map. */
     private static final long PATIENCE = 3;
@@ -70,6 +76,8 @@ final class Painter {
     private double height;
     private double scale;
     private double[] cam;
+    /** When it was there. */
+    private long when;
     private boolean moving;
     private boolean dirty = true;
     /** Something arrived since the last picture, and when that was done. */
@@ -77,6 +85,9 @@ final class Painter {
     private long drawn;
     private Shot last;
     private long cost;
+    /** The same for the last few pictures, and whether that is less than QUICK. */
+    private final ArrayDeque<Long> costs = new ArrayDeque<>();
+    private boolean quick;
     private int flying;
     private ByteBuffer pixels;
 
@@ -120,8 +131,10 @@ final class Painter {
     }
 
     void look(double[] cam, boolean moving) {
+        long when = SystemClock.uptimeMillis();
         work.post(() -> {
             this.cam = cam;
+            this.when = when;
             this.moving = moving;
             soon();
         });
@@ -265,6 +278,17 @@ final class Painter {
         else if (lacking > 0 && flying == 0) work.postDelayed(turn, 1000);
     }
 
+    /** Notes what a picture took. */
+    private void spend(long time) {
+        cost = time;
+        costs.add(time);
+        if (costs.size() > 5) costs.remove();
+        // One that took long by way of exception changes nothing.
+        Long[] all = costs.toArray(new Long[0]);
+        Arrays.sort(all);
+        quick = all[all.length / 2] < (quick ? QUICK * 3 / 2 : QUICK);
+    }
+
     private void draw(double[] view, boolean still, JSONObject state) {
         double margin = still ? 0 : MARGIN;
         boolean pans = last == null || (last.cam[2] == view[2] && last.cam[3] == view[3] && last.cam[4] == view[4]);
@@ -276,7 +300,7 @@ final class Painter {
         if (pixels == null || pixels.capacity() < size) pixels = ByteBuffer.allocateDirect(size);
         long start = SystemClock.uptimeMillis();
         Core.draw(map, now(), (int) margin, pixels, size);
-        if (fine == scale) cost = SystemClock.uptimeMillis() - start;
+        if (fine == scale) spend(SystemClock.uptimeMillis() - start);
         else Core.size(map, (int) width, (int) height, scale);
         dirty = news = false;
         drawn = SystemClock.uptimeMillis();
@@ -290,6 +314,8 @@ final class Painter {
         shot.margin = margin;
         shot.scale = fine;
         shot.round = state.optDouble("round");
+        shot.plain = quick && state.optBoolean("deep");
+        shot.when = when;
         shot.credit = state.optString("credit");
         shot.waiting = state.optInt("waiting");
         last = shot;

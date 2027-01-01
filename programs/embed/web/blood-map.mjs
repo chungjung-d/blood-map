@@ -3,7 +3,8 @@
 //   import { BloodMap } from 'blood-map' // or from where this file is
 //   const map = new BloodMap(document.querySelector('#map'), { style: 'https://tiles.openfreemap.org/styles/liberty' })
 //
-// The map is drawn on a thread of its own. Until a new picture is there, the page moves, turns and tilts the last one.
+// The map is drawn on a thread of its own. Until a new picture is there, the page moves, turns and tilts the last one, or
+// shows it as it is where that would bend what stands on the ground and the next is not far.
 import { load } from './map.mjs'
 import { thread } from './thread.mjs'
 
@@ -20,6 +21,9 @@ async function compile() {
 
 /** A map that breaks down this many milliseconds after it began, or sooner, would only do so again. */
 const SOON = 10000
+/** How many milliseconds the last picture may be behind the view before it is moved there, if it is not flat. */
+const LATE = 100
+
 /** How fast a throw fades: the share of its speed that is left after a second. */
 const FADE = 0.02
 
@@ -123,6 +127,7 @@ export class BloodMap extends EventTarget {
       this.seen = data
       this.round = data.round
       const { picture, margin } = data
+      this.behind = data.cam.every((v, i) => v === this.cam[i]) ? undefined : data.when
       this.canvas.width = picture.width
       this.canvas.height = picture.height
       this.canvas.style.width = `${data.cam[6] + margin * 2}px`
@@ -149,8 +154,10 @@ export class BloodMap extends EventTarget {
 
   /** Lays the last picture where it belongs in the view as it is now. */
   #place() {
-    const { cam, margin } = this.seen
-    const m = this.core.over(this.cam, cam, margin, this.round) ?? [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
+    const { cam, margin, plain } = this.seen
+    // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
+    const waits = plain && cam[6] === this.cam[6] && cam[7] === this.cam[7] && !(performance.now() - this.behind > LATE)
+    const m = (!waits && this.core.over(this.cam, cam, margin, this.round)) || [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
     const [a, b, c, d, e, f, g, h, i] = m.map(v => v / m[8])
     this.canvas.style.transform = `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join()})`
   }
@@ -158,17 +165,23 @@ export class BloodMap extends EventTarget {
   /** Shows `cam`. The map counts as moving until nothing has come for a moment. */
   #aim(cam) {
     this.cam = cam
+    this.behind ??= performance.now()
     if (this.seen) this.#place()
     clearTimeout(this.rest)
     this.rest = setTimeout(() => this.worker.postMessage({ kind: 'look', cam: this.cam, moves: false, when: performance.now() }), 90)
-    if (!this.told) {
-      // Once for every picture on screen is enough.
-      this.told = requestAnimationFrame(() => {
-        this.told = 0
-        this.worker.postMessage({ kind: 'look', cam: this.cam, moves: true, when: performance.now() })
-      })
-    }
+    this.#tell()
     this.dispatchEvent(new Event('move'))
+  }
+
+  /** Says where the view is, at once, but no more than once for every picture on screen. */
+  #tell() {
+    if (this.told) return
+    const cam = this.cam
+    this.worker.postMessage({ kind: 'look', cam, moves: true, when: performance.now() })
+    this.told = requestAnimationFrame(() => {
+      this.told = 0
+      if (this.cam !== cam) this.#tell()
+    })
   }
 
   /** Where the map is: `{ center, zoom, bearing, pitch }`. */

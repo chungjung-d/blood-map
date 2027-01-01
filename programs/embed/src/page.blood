@@ -286,6 +286,8 @@ pub struct State {
     roll: f64
     /// How much of a ball the world is.
     round: f64
+    /// Whether a picture of it cannot be moved to where another view has it without bending what it shows.
+    deep: bool
     /// Whether the style is here, how much is still missing, and whether the picture changes by itself.
     open: bool
     waiting: u64
@@ -297,10 +299,11 @@ pub struct State {
 
 pub fn Page.state(p: Page) -> State {
     let c = p.cam
-    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, open: false, waiting: p.todo.len(), moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
+    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: p.todo.len(), moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
     if p.engine is .Some(e) {
         s.open = true
         s.round = e.world.roundness(c)
+        s.deep = e.world.is_deep(c)
         s.moving = e.world.is_restless() || e.next_picture().is_some()
         s.credit = e.world.style.credits()
         s.notes = e.notes.clone()

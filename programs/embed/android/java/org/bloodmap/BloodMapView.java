@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
@@ -14,6 +15,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Arrays;
 import java.util.function.Consumer;
 import java.util.function.DoublePredicate;
 
@@ -41,6 +43,9 @@ public final class BloodMapView extends View implements Painter.Listener {
     /** Longitude, latitude, zoom, bearing, pitch, roll, width and height; the size in density-independent pixels. */
     private double[] cam;
     private Painter.Shot seen;
+    /** Since when the picture is behind the view, 0 if it is not, and how many milliseconds it may be before it is moved there, if it is not flat. */
+    private long behind;
+    private static final long LATE = 100;
     private boolean opened;
     private boolean drawsIdeographs = true;
     private String credit = "";
@@ -143,6 +148,7 @@ public final class BloodMapView extends View implements Painter.Listener {
     @Override
     public void drew(Painter.Shot shot) {
         seen = shot;
+        behind = Arrays.equals(shot.cam, cam) ? 0 : shot.when;
         credit = shot.credit;
         invalidate();
     }
@@ -157,7 +163,9 @@ public final class BloodMapView extends View implements Painter.Listener {
     protected void onDraw(Canvas canvas) {
         if (seen != null && cam != null) {
             double[] m = {1, 0, -seen.margin, 0, 1, -seen.margin, 0, 0, 1};
-            Core.over(cam, seen.cam, seen.margin, seen.round, m);
+            // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
+            boolean waits = seen.plain && seen.cam[6] == cam[6] && seen.cam[7] == cam[7] && (behind == 0 || SystemClock.uptimeMillis() - behind < LATE);
+            if (!waits) Core.over(cam, seen.cam, seen.margin, seen.round, m);
             // From the picture's pixels to those of the screen.
             float[] v = new float[9];
             for (int i = 0; i < 9; i++) v[i] = (float) (m[i] / m[8] * (i % 3 < 2 ? 1 / seen.scale : 1) * (i < 6 ? density : 1));
@@ -175,6 +183,7 @@ public final class BloodMapView extends View implements Painter.Listener {
     /** Shows `next`. The map counts as moving until nothing has come for a moment. */
     private void aim(double[] next) {
         cam = next;
+        if (behind == 0) behind = SystemClock.uptimeMillis();
         painter.look(next, true);
         removeCallbacks(rest);
         postDelayed(rest, 90);
