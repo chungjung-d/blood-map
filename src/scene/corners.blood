@@ -11,7 +11,7 @@ pub fn Fit.per_metre(fit: Fit, b: bloodmap.tile.Box2) -> f64 {
 priv fn mid(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, t: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
 
 /// `ring` with the last `by` units before and after every corner bent into a curve, never more than
-/// half a side. Corners outside a tile of `extent`, where shapes are cut off, stay. `px` is device
+/// a quarter of a side. Corners outside a tile of `extent`, where shapes are cut off, stay. `px` is device
 /// pixels per unit.
 pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<bloodmap.tile.Pt> {
     let n = ring.len()
@@ -24,7 +24,7 @@ pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<b
         let c = ring[if i + 1 < n { i + 1 } else { 0 }]
         let before = std.f64.hypot(b.x - a.x, b.y - a.y)
         let after = std.f64.hypot(c.x - b.x, c.y - b.y)
-        let r = std.f64.min(by, std.f64.min(before, after) / 2.0)
+        let r = std.f64.min(by, std.f64.min(before, after) / 4.0)
         let turn = if before > 0.0 && after > 0.0 { std.f64.abs((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)) / before / after } else { 0.0 }
         if turn < 0.05 || b.x <= 0.0 || b.y <= 0.0 || b.x >= extent || b.y >= extent {
             out.push(b)

@@ -13,9 +13,18 @@ pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool 
     }
 }
 
+/// How much larger on screen tiles of heights are when they shape the ground than when they are looked at: a quarter of
+/// a sample to a pixel is enough, and half of one on a globe.
+priv fn coarse(on: Stage) -> f64 { if on.ball.is_some() { 2.0 } else { 4.0 } }
+
 /// The tiles of `s` that cover what `on` shows, nearest first, without those outside its bounds.
-pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> {
-    let all = on.cover(s.tile_size, s.min_zoom, s.max_zoom, s.kind is .Raster || s.kind is .Dem)
+pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size, s.min_zoom, s.max_zoom, s.kind is .Raster || s.kind is .Dem)) }
+
+/// The same for heights that shape the ground.
+pub fn covered_land(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size * coarse(on), s.min_zoom, s.max_zoom, false)) }
+
+/// Those of `all` that the source has anything to say about.
+priv fn within(s: bloodmap.style.Source, move all: Vec<TileId>) -> Vec<TileId> {
     if !s.chart.repeats() { all.retain({ t => t.x >= 0 && t.x.to_f64() < std.f64.exp2(t.z.to_f64()) }) }
     let .Some((west, south, east, north)) = s.bounds else { return all }
     let a = bloodmap.tile.place(s.chart, west, north)
@@ -68,9 +77,14 @@ pub fn inside(source: str, t: TileId, depth: u64, has: str -> bool, mut out: Vec
 pub fn World.places(w: World, name: str, on: Stage) -> Vec<Place> {
     if on.laid_out(name) is .Some(all) { return all.to_owned() }
     let .Some(s) = w.source(name) else { return [] }
-    let kind = s.kind
+    w.found(s, covered(s, on))
+}
+
+/// What there is to draw in place of the tiles `all` of `s`.
+pub fn World.found(w: World, s: bloodmap.style.Source, all: Vec<TileId>) -> Vec<Place> {
+    let (kind, name) = (s.kind, s.name.clone())
     let out: Vec<Place> = []
-    for t in covered(s, on) {
+    for t in all {
         match move resolve(name, t, { key => w.holds(kind, key) }) {
             .Some(p) => out.push(move p)
             .None => inside(name, t, 2, { key => w.holds(kind, key) }, mut out)

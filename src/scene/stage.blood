@@ -18,13 +18,26 @@ priv fn packed_id(z: u64, x: u64, y: u64) -> u64 { (z << 58) | (x << 29) | y }
 
 /// Metres above sea level at world position `p`, as drawn, where that is known.
 pub fn Land.height(l: Land, w: World, p: bloodmap.tile.Pt) -> Option<f64> {
+    let .Some((at, u, v)) = l.tile(p) else { return .None }
+    .Some(w.dems[at].sample(u, v) * l.lift)
+}
+
+/// The same for the lowest place in the tile that `p` is in; 0 where that is not known.
+priv fn Land.lowest(l: Land, w: World, p: bloodmap.tile.Pt) -> f64 {
+    let .Some((at, _, _)) = l.tile(p) else { return 0.0 }
+    w.dems[at].low * l.lift
+}
+
+/// The heights that are known best at `p`, and how far across and down their tile that is, 0 to 1.
+@inline
+priv fn Land.tile(l: Land, p: bloodmap.tile.Pt) -> Option<(u64, f64, f64)> {
     if p.y < 0.0 || p.y >= 1.0 { return .None }
     let x = p.x - std.f64.floor(p.x)
     for z in l.levels {
         let n = std.f64.exp2(z.to_f64())
         let u = x * n
         let v = p.y * n
-        if l.found.get_cloned(packed_id(z, u.to_u64(), v.to_u64())) is .Some(at) { return .Some(w.dems[at].sample(u - std.f64.floor(u), v - std.f64.floor(v)) * l.lift) }
+        if l.found.get_cloned(packed_id(z, u.to_u64(), v.to_u64())) is .Some(at) { return .Some((at, u - std.f64.floor(u), v - std.f64.floor(v))) }
     }
     .None
 }
@@ -189,8 +202,26 @@ priv fn Ball.cap(b: Ball) -> (f64, V3) {
     (std.f64.acos(std.f64.clamp(1.0 / far, -1.0, 1.0)), times(b.eye, 1.0 / far))
 }
 
+/// Where world position `p` is as seen from the middle of the ball: a vector of length 1.
+pub fn Ball.way(_b: Ball, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
+    let (n, _, _) = on_sphere(p)
+    n.parts()
+}
+
+/// The same for what is under device pixel `(x, y)`.
+pub fn Ball.way_under(b: Ball, x: f64, y: f64) -> Option<(f64, f64, f64)> {
+    let .Some(n) = b.hit(x, y) else { return .None }
+    .Some(n.parts())
+}
+
 /// The world position on the near side of the ball under device pixel `(x, y)`.
 pub fn Ball.under(b: Ball, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
+    let .Some(n) = b.hit(x, y) else { return .None }
+    let s = std.f64.clamp(-n.y, -0.999_999, 0.999_999)
+    .Some(bloodmap.tile.Pt { x: std.f64.atan2(n.x, n.z) / std.f64.TAU + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) })
+}
+
+priv fn Ball.hit(b: Ball, x: f64, y: f64) -> Option<V3> {
     // The ray through the pixel: directions for which x and y of the projection stay in place.
     let v = b.turned(cross(plus(b.row(0), times(b.row(2), -x)), plus(b.row(1), times(b.row(2), -y))))
     let vv = dot(v, v)
@@ -201,9 +232,7 @@ pub fn Ball.under(b: Ball, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
     let root = std.f64.sqrt(left)
     let t0 = (-ev - root) / vv
     let t1 = (-ev + root) / vv
-    let n = plus(b.eye, times(v, if std.f64.abs(t0) < std.f64.abs(t1) { t0 } else { t1 }))
-    let s = std.f64.clamp(-n.y, -0.999_999, 0.999_999)
-    .Some(bloodmap.tile.Pt { x: std.f64.atan2(n.x, n.z) / std.f64.TAU + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) })
+    .Some(plus(b.eye, times(v, if std.f64.abs(t0) < std.f64.abs(t1) { t0 } else { t1 })))
 }
 
 /// How one frame sees the ground.
@@ -217,6 +246,8 @@ pub struct Stage {
     pub metre: f64
     /// Metres above sea level at the centre.
     pub base: f64
+    /// The lowest ground around the centre, where it is below sea level.
+    pub low: f64
     /// What a metre of height adds to the last column of a map to device pixels.
     priv rise: V3
     pub land: Option<Land>
@@ -230,7 +261,7 @@ pub fn Stage.flat(cam: Camera) -> Stage {
     let g = cam.matrix(0.0)
     let metre = cam.per_metre()
     let up = cam.matrix(metre)
-    Stage { cam, ground: g, seen: cam.view_box(), metre, base: 0.0, rise: V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }, land: .None, ball: .None, laid: Map.new() }
+    Stage { cam, ground: g, seen: cam.view_box(), metre, base: 0.0, low: 0.0, rise: V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }, land: .None, ball: .None, laid: Map.new() }
 }
 
 /// How round the world is at this zoom: 1 for a globe, 0 for a flat map.
@@ -311,19 +342,22 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
     let land = Land { found: Map.new(), levels: [], lift }
     // Until more is known the ground is as high as at the centre.
     out.land = .Some(Land { found: Map.new(), levels: [], lift })
-    for p in w.places(source, out) {
+    let .Some(s) = w.source(source) else { return out }
+    for p in w.found(s, covered_land(s, out)) {
         let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
         land.found.insert(packed_id(p.id.z, p.id.column(), p.id.y.to_u64()), at)
         if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
     }
     land.levels.sort_by { a, b => b.cmp(a) }
     out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)) ?? 0.0 }
+    out.low = std.f64.min(land.lowest(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)), 0.0)
     // From inside a mountain there is nothing to see.
     let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.base)
     if up is .Some(higher) {
-        let (from, base) = (out.ball, out.base)
+        let (from, base, low) = (out.ball, out.base, out.low)
         out = Stage.flat(higher)
         out.base = base
+        out.low = low
         if from.is_some() { out.ball = .Some(Ball.new(out.cam, round)) }
     }
     out.land = .Some(move land)
@@ -355,6 +389,18 @@ pub fn World.lay_out(w: World, mut s: Stage, layers: Vec<u64>) {
 }
 
 pub fn Stage.laid_out(s: Stage, source: str) -> Option<view Vec<Place>> from { s } { s.laid.get_view(source) }
+
+/// How far it is through the centre of the view down to sea level, the centre being 1 away.
+pub fn Stage.to_sea(s: Stage) -> f64 { s.down_to(0.0) }
+
+/// The same to the lowest ground around the centre, if that is lower still.
+pub fn Stage.to_low(s: Stage) -> f64 { s.down_to(s.low) }
+
+/// How far it is through the centre down to `height` metres above sea level.
+priv fn Stage.down_to(s: Stage, height: f64) -> f64 {
+    let down = std.f64.cos(std.f64.min(s.cam.pitch, 89.0) * std.f64.PI / 180.0)
+    std.f64.max(1.0 + (s.base - height) * s.metre / (down * s.cam.distance()), 0.01)
+}
 
 pub fn Stage.is_flat(s: Stage) -> bool { s.land.is_none() && s.ball.is_none() }
 
@@ -532,7 +578,8 @@ pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, even:
         let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if even { 0.5 } else { 0.0 }
         return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, even, false) }
     }
-    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, tile_size, min_zoom, max_zoom, even)
+    // The higher the camera, the farther one sees.
+    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * 1.1, 150.0)), tile_size, min_zoom, max_zoom, even)
 }
 
 /// How much more ground than fits a flat screen, as a share of its height, hills can bring into view.

@@ -39,7 +39,7 @@ pub const MAX_PITCH: f64 = 85.0
 /// Below 0 the whole world is less than one tile wide.
 pub const MIN_ZOOM: f64 = -2.0
 /// Ground more than this many times as far away as the centre of the view is lost in haze.
-const FAR: f64 = 20.0
+pub const FAR: f64 = 20.0
 /// Share of the screen's height below its lower edge where buildings can still reach into view.
 const BELOW: f64 = 0.15
 /// The latitude that the square map of the world ends at.
@@ -204,16 +204,16 @@ pub fn Camera.nearness(c: Camera) -> (f64, f64) {
 }
 
 /// The visible ground as a convex outline in world units.
-pub fn Camera.ground(c: Camera) -> Vec<bloodmap.tile.Pt> { c.ground_to(0.0, 0.0) }
+pub fn Camera.ground(c: Camera) -> Vec<bloodmap.tile.Pt> { c.ground_to(0.0, 0.0, FAR) }
 
-/// The ground on screen and `side` CSS pixels beside, `below` pixels under it.
-priv fn Camera.ground_to(c: Camera, side: f64, below: f64) -> Vec<bloodmap.tile.Pt> {
+/// The ground on screen and `side` CSS pixels beside, `below` pixels under it, up to `far` times as far as the centre.
+priv fn Camera.ground_to(c: Camera, side: f64, below: f64, far: f64) -> Vec<bloodmap.tile.Pt> {
     let w = c.width.to_f64()
     let h = c.height.to_f64()
     let inv = c.matrix(0.0).inverse()
     let corners: [(f64, f64); 4] = [(-side, -side), (w + side, -side), (w + side, h + side + below), (-side, h + side + below)]
     // How near the ground is varies evenly over the screen; cut where it is too far.
-    let near = [inv.w(x * c.scale, y * c.scale) - 1.0 / FAR for (x, y) in corners]
+    let near = [inv.w(x * c.scale, y * c.scale) - 1.0 / far for (x, y) in corners]
     let out: Vec<bloodmap.tile.Pt> = []
     for i in 0..4u64 {
         let k = (i + 3) % 4
@@ -270,19 +270,20 @@ pub const SHARP: f64 = 2.4
 
 /// Tiles covering the view for a source with `tile_size` pixel tiles, nearest the centre first.
 /// Distant ground in a tilted view gets coarser tiles, as it is drawn smaller.
-pub fn Camera.cover(c: Camera, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> { c.cover_with(0.0, tile_size, min_zoom, max_zoom, false) }
+pub fn Camera.cover(c: Camera, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> { c.cover_with(0.0, FAR, tile_size, min_zoom, max_zoom, false) }
 
-/// The same with that share of the height more on every side, for ground that is not flat. With
+/// The same with that share of the height more on every side, for ground that is not flat, and ground
+/// up to `edge` times as far away as the centre. With
 /// `even`, as suits pictures, every tile takes up about as much of the screen as any other: those
 /// near the camera are finer than the centre's, those seen at a slant coarser.
-pub fn Camera.cover_with(c: Camera, slack: f64, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool) -> Vec<TileId> {
+pub fn Camera.cover_with(c: Camera, slack: f64, edge: f64, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool) -> Vec<TileId> {
     let ideal = c.zoom + std.f64.log2(512.0 / tile_size)
     // Pictures round to the nearest zoom; vector tiles never go above the camera's.
     let level = if even { ideal + 0.5 } else { ideal }
     let top = std.num.min(std.f64.floor(std.f64.max(level, 0.0)).to_u64(), max_zoom)
     if top < min_zoom { return [] }
     let tall = c.height.to_f64()
-    let ring = c.ground_to(slack * tall, BELOW * tall * std.f64.sin(c.pitch * std.f64.PI / 180.0))
+    let ring = c.ground_to(slack * tall, BELOW * tall * std.f64.sin(c.pitch * std.f64.PI / 180.0), edge)
     let view = bloodmap.tile.Box2.empty()
     for p in ring { view = view.with(p) }
     let ground = c.matrix(0.0)

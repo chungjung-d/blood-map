@@ -19,6 +19,8 @@ pub struct Build {
     pub bend: f64
     pub patterned: bool
     pub pattern: Option<bloodmap.style.Expr>
+    /// How wide the tiles are, of 1 for the whole world, that data which comes in one piece counts as cut into.
+    pub cut: Option<f64>
     /// How dark walls get towards the ground, and how high up that reaches, in metres.
     pub gloom: f64
     pub gloom_reach: f64
@@ -128,7 +130,7 @@ priv fn plots(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Ve
     [s.shifted(by, shot) for s in w.sheets(l, shot)]
 }
 
-priv fn build_of(w: World, props: Props, shot: Shot) -> Build {
+priv fn build_of(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Build {
     Build {
         top: props.dial("fill-extrusion-height", 0.0)
         base: props.dial("fill-extrusion-base", 0.0)
@@ -144,6 +146,7 @@ priv fn build_of(w: World, props: Props, shot: Shot) -> Build {
         bend: props.num("fill-extrusion-rounded-corner-distance", 0.0, 0, w.nowhere)
         patterned: props.has("fill-extrusion-pattern")
         pattern: if props.map.get_view("fill-extrusion-pattern") is .Some(e) { .Some(e.to_owned()) } else { .None }
+        cut: if w.source(l.source) is .Some(s) { if s.kind is .GeoJson { .Some(std.f64.exp2(-std.f64.clamp(std.f64.floor(shot.cam.zoom), 0.0, s.finest.to_f64()))) } else { .None } } else { .None }
         gloom: std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-wall-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
         gloom_reach: std.f64.max(props.num("fill-extrusion-ambient-occlusion-wall-radius", 3.0, 0, w.nowhere), 0.0)
         lamp: w.lamp(shot.cam)
@@ -164,7 +167,7 @@ pub fn World.pattern_of(w: World, how: Build, zoom: f64, f: u64, src: bloodmap.t
 }
 
 pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
-    let how = build_of(w, props, shot)
+    let how = build_of(w, l, props, shot)
     // Opacity that differs between buildings goes with their colours.
     let opacity = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
     if opacity <= 0.0 { return }
@@ -416,7 +419,7 @@ pub fn darkens(w: World, props: Props, shot: Shot) -> bool {
 
 /// Paints what buildings do to the ground: the shadows they cast, and the gloom at their feet.
 pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
-    let how = build_of(w, props, shot)
+    let how = build_of(w, l, props, shot)
     let strength = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
     let gloom = std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere), 0.0, 1.0) * strength
     let reach = props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere)

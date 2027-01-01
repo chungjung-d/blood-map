@@ -163,7 +163,7 @@ priv fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs {
 /// Whether layer `l` lies flat on the ground.
 priv fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
     match l.kind {
-        .Background | .Fill | .Raster | .Heatmap | .Hillshade | .ColorRelief => true
+        .Background | .Fill | .Raster | .Hillshade | .ColorRelief => true
         .Line => !w.is_aloft(l)
         .Custom => !w.stands(l.id)
         _ => false
@@ -176,7 +176,7 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
     let cam = stage.cam
     let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
     let height = std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0)
-    let air = w.air(cam)
+    let air = w.air(stage)
     let shown = w.shown(cam)
     w.lay_out(mut stage, shown)
     let hilly = !stage.is_flat()
@@ -313,7 +313,7 @@ priv fn Pile.flush(mut h: Pile, mut list: bloodmap.gfx.List) {
 priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let from = list.tints.len()
     for i in 0..256u64 {
-        let depth = i.to_f64() / 255.0
+        let depth = shot.air.depth(1.0 / std.f64.max(1.0 - i.to_f64() / 255.0, 1.0e-6))
         list.tints.push(bloodmap.color.Rgba { a: shot.air.cover(depth), ..shot.air.tint(depth) })
     }
     list.cmds.push(.Haze(from))

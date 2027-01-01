@@ -44,6 +44,39 @@ priv fn bump_at(mat: bloodmap.gfx.Mat3, q: bloodmap.tile.Pt, r: f64, weight: f64
     })
 }
 
+/// A bump on a ball: which way its middle is, how fast it falls with the angle from there, its height, and the cells it
+/// may reach.
+@derive(Copy)
+priv struct Dome { way: (f64, f64, f64), fall: f64, weight: f64, x0: f64, y0: f64, x1: f64, y1: f64 }
+
+/// The dome that `b` is on a `ball`, for a radius of `r` CSS pixels at world position `p`.
+priv fn dome_of(ball: Ball, b: Bump, p: bloodmap.tile.Pt, r: f64, scale: f64) -> Dome {
+    let wide = r / ball.radius
+    // The ball curves away from the plane that `b` is in.
+    let far = std.f64.min(wide * reach_for(b.weight), 1.5)
+    let more = ball.radius * (1.0 - std.f64.cos(far)) * scale / STEP + 1.0
+    Dome { way: ball.way(p), fall: 4.5 / (wide * wide), weight: b.weight, x0: b.x - b.wide - more, y0: b.y - b.tall - more, x1: b.x + b.wide + more, y1: b.y + b.tall + more }
+}
+
+/// Adds `d` to rows `top..` of a grid `w` cells wide; `ways` says where every one of its cells is on the ball.
+priv fn swell(mut cells: [f32], ways: [(f64, f64, f64)], w: u64, top: u64, d: Dome) {
+    let rows = cells.len() / w
+    let x0 = std.f64.clamp(d.x0, 0.0, w.to_f64()).to_u64()
+    let x1 = std.f64.clamp(d.x1 + 1.0, 0.0, w.to_f64()).to_u64()
+    for row in 0..rows {
+        let y = (row + top).to_f64()
+        if y < d.y0 || y > d.y1 { continue }
+        for col in x0..std.num.max(x0, x1) {
+            let n = ways[(row + top) * w + col]
+            let near = n.0 * d.way.0 + n.1 * d.way.1 + n.2 * d.way.2
+            if near <= 0.0 { continue }
+            let angle = std.f64.acos(std.f64.min(near, 1.0))
+            let value = d.weight * std.f64.exp(-d.fall * angle * angle)
+            if value > NOTHING { cells[row * w + col] += value.to_f32() }
+        }
+    }
+}
+
 /// Adds `b` to rows `top..` of the grid `w` cells wide that `cells` holds.
 priv fn splat(mut cells: [f32], w: u64, top: u64, b: Bump) {
     let rows = cells.len() / w
@@ -195,7 +228,7 @@ priv fn draw_patch(mut cells: Vec<f32>, w: u64, h: u64, p: Patch) {
 }
 
 /// What one share of the features adds.
-priv struct Share { bumps: Vec<Bump>, sticks: Vec<Stick>, patches: Vec<Patch> }
+priv struct Share { bumps: Vec<Bump>, domes: Vec<Dome>, sticks: Vec<Stick>, patches: Vec<Patch> }
 
 /// Bumps worked out together by one thread.
 const BUMPS: u64 = 4096
@@ -243,6 +276,20 @@ priv fn usual(x: f64) -> bloodmap.color.Rgba {
     stops[stops.len() - 1].1
 }
 
+priv fn place_of(fit: Fit, q: bloodmap.tile.Pt) -> bloodmap.tile.Pt {
+    let (x, y) = fit.to_world.apply(q.x, q.y)
+    bloodmap.tile.Pt { x, y }
+}
+
+/// Tile positions of `fit` around `q` to device pixels, at the height of the ground there. `.None` on the far side of
+/// a globe.
+priv fn level_around(w: World, shot: Shot, fit: Fit, q: bloodmap.tile.Pt) -> Option<bloodmap.gfx.Mat3> {
+    if shot.stage.is_flat() { return .Some(fit.mat) }
+    let p = place_of(fit, q)
+    if shot.stage.ball is .Some(b) { if !b.faces(p) { return .None } }
+    .Some(shot.stage.above(w, p, 0.0).after(fit.to_world))
+}
+
 pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let opacity = props.num("heatmap-opacity", 1.0, 0, w.nowhere)
     let strength = props.num("heatmap-intensity", 1.0, 0, w.nowhere)
@@ -254,7 +301,9 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
     let rows = (shot.height / STEP).to_u64() + 1
     let zoom = shot.cam.zoom
     let keep = keep_of(w, l, shot.cam)
+    let ball: Option<Ball> = if shot.stage.ball is .Some(b) { if b.round >= 1.0 { .Some(b) } else { .None } } else { .None }
     let bumps: Vec<Bump> = []
+    let domes: Vec<Dome> = []
     let sticks: Vec<Stick> = []
     let patches: Vec<Patch> = []
     let most = if radius.is_fixed() { radius.fixed } else { 100.0 }
@@ -267,7 +316,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
         let sifted = found.sifted
         let starts: Vec<u64> = [i * BUMPS for i in 0..(ids.len() + BUMPS - 1) / BUMPS]
         let shares = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
-            let out = Share { bumps: [], sticks: [], patches: [] }
+            let out = Share { bumps: [], domes: [], sticks: [], patches: [] }
             for k in from..std.num.min(from + BUMPS, ids.len()) {
                 let f = ids[k].to_u64()
                 if !sifted && !passes(keep, zoom, f, src) { continue }
@@ -276,7 +325,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
                 if value <= 0.0 { continue }
                 let feature = src.features[f]
                 if feature.kind is .Polygon && mode == "polygon" {
-                    if patch_of(src, f, fit, r, value) is .Some(p) { out.patches.push(p.clone()) }
+                    if patch_of(w, shot, src, f, fit, r, value) is .Some(p) { out.patches.push(p.clone()) }
                     continue
                 }
                 let as_line = !(feature.kind is .Point) && mode != "point"
@@ -284,12 +333,21 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
                     let pts = src.part(part)
                     for i in 0..pts.len() {
                         if as_line {
-                            if i > 0 { if stick_of(fit.mat, pts[i - 1], pts[i], r, value) is .Some(s) { out.sticks.push(s) } }
+                            if i == 0 { continue }
+                            let middle = bloodmap.tile.Pt { x: (pts[i - 1].x + pts[i].x) / 2.0, y: (pts[i - 1].y + pts[i].y) / 2.0 }
+                            let .Some(mat) = level_around(w, shot, fit, middle) else { continue }
+                            if stick_of(mat, pts[i - 1], pts[i], r, value) is .Some(s) { out.sticks.push(s) }
                             continue
                         }
                         let q = pts[i]
                         if !(q.x >= fit.clip.x0 && q.x < fit.clip.x1 && q.y >= fit.clip.y0 && q.y < fit.clip.y1) { continue }
-                        if bump_at(fit.mat, q, r, value * PEAK) is .Some(b) {
+                        let .Some(mat) = level_around(w, shot, fit, q) else { continue }
+                        let p = place_of(fit, q)
+                        if bump_at(mat, q, r / shot.stage.shrunk(p.y), value * PEAK) is .Some(b) {
+                            if ball is .Some(ball) {
+                                out.domes.push(dome_of(ball, b, p, r * fit.unit, shot.cam.scale))
+                                continue
+                            }
                             if b.x + b.wide > 0.0 && b.x - b.wide < cols.to_f64() && b.y + b.tall > 0.0 && b.y - b.tall < rows.to_f64() { out.bumps.push(b) }
                         }
                     }
@@ -299,6 +357,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
         })
         for s in shares {
             bumps.append_copy(s.bumps)
+            domes.append_copy(s.domes)
             sticks.append_copy(s.sticks)
             patches.append_cloned(s.patches)
         }
@@ -306,10 +365,13 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
     if radius.is_fixed() && bumps.len() > 2000 { bumps = gathered(bumps, cols, rows) }
     let cells: Vec<f32> = Vec.filled(cols * rows, 0.0)
     for p in patches { draw_patch(mut cells, cols, rows, p) }
+    let ways: Vec<(f64, f64, f64)> = []
+    if ball is .Some(ball) { if !domes.is_empty() { for row in 0..rows { for col in 0..cols { ways.push(ball.way_under((col.to_f64() + 0.5) * STEP, (row.to_f64() + 0.5) * STEP) ?? (0.0, 0.0, 0.0)) } } } }
     std.tasks.par_for_chunks_mut(mut cells.view_of_mut(), cols * ROWS, { i, mut part =>
         let top = i * ROWS
         let end = (top + ROWS).to_f64()
         for b in bumps { if b.y + b.tall >= top.to_f64() && b.y - b.tall <= end { splat(mut part, cols, top, b) } }
+        for d in domes { if d.y1 >= top.to_f64() && d.y0 <= end { swell(mut part, ways, cols, top, d) } }
         for s in sticks { if s.y1 >= top.to_f64() && s.y0 <= end { draw_stick(mut part, cols, top, s) } }
     })
     let lut = list.inks.len()
@@ -320,7 +382,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
 }
 
 /// A polygon in grid cells, or `.None` when part of it is behind the camera.
-priv fn patch_of(src: bloodmap.tile.Layer, f: u64, fit: Fit, r: f64, weight: f64) -> Option<Patch> {
+priv fn patch_of(w: World, shot: Shot, src: bloodmap.tile.Layer, f: u64, fit: Fit, r: f64, weight: f64) -> Option<Patch> {
     let rings: Vec<Vec<bloodmap.tile.Pt>> = []
     let feature = src.features[f]
     for part in feature.parts.0..feature.parts.1 {
@@ -328,8 +390,9 @@ priv fn patch_of(src: bloodmap.tile.Layer, f: u64, fit: Fit, r: f64, weight: f64
         for q0 in src.part(part) {
             // Tiles overlap a little; the rest of the shape comes with the neighbour.
             let q = bloodmap.tile.Pt { x: std.f64.clamp(q0.x, fit.clip.x0, fit.clip.x1), y: std.f64.clamp(q0.y, fit.clip.y0, fit.clip.y1) }
-            if fit.mat.w(q.x, q.y) < 0.1 { return .None }
-            let (x, y) = fit.mat.apply(q.x, q.y)
+            let .Some(mat) = level_around(w, shot, fit, q) else { return .None }
+            if mat.w(q.x, q.y) < 0.1 { return .None }
+            let (x, y) = mat.apply(q.x, q.y)
             ring.push(bloodmap.tile.Pt { x: x / STEP, y: y / STEP })
         }
         rings.push(move ring)

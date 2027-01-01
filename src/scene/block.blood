@@ -77,6 +77,9 @@ priv struct Shell {
     texture: u64
     dense: f64
     dense_up: f64
+    /// Tile units to texels of the picture as it lies over the whole world, and how wide tiles are there.
+    texels: bloodmap.gfx.Mat3
+    tile: f64
     /// Colour of a pattern that is a distance field.
     ink: bloodmap.color.Rgba
     lamp: Lamp
@@ -180,6 +183,7 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
     let dense = if icon is .Some(i) { 512.0 * std.f64.exp2(std.f64.floor(cam.zoom)) * i.ratio } else { 0.0 }
     // On a slope the wall goes on into the ground.
     let foot = if shot.stage.land.is_some() && s.base_m <= 0.0 { s.base_m - 10.0 } else { s.base_m }
+    let texels = bloodmap.gfx.Mat3 { a: dense, e: dense, ..bloodmap.gfx.IDENTITY }.after(fit.to_world)
     let shell = Shell {
         rig
         clip: fit.clip
@@ -189,6 +193,8 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
         icon
         texture: w.sprite ?? 0
         dense: dense * fit.to_world.a
+        texels
+        tile: (how.cut ?? src.extent * fit.to_world.a) * dense
         // Up a wall, a metre counts as much as the reference makes it.
         dense_up: if icon is .Some(i) { std.f64.exp2(std.f64.floor(cam.zoom)) / 65536.0 * i.ratio } else { 0.0 }
         ink: s.color
@@ -199,7 +205,6 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
     }
 
     let clip = fit.view.grow(200.0 / fit.unit).within(fit.clip)
-    let texels = bloodmap.gfx.Mat3 { a: dense, e: dense, ..bloodmap.gfx.IDENTITY }.after(fit.to_world)
     if shell.roof is .Some(r) {
         for i in 0..r.slopes.len() {
             let slope = Slope { c: r.slopes[i].c + eaves, ..r.slopes[i] }
@@ -302,7 +307,10 @@ priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], mut list: bloodmap.gfx.L
             let m = h.rig.mat
             let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
             let at = start + std.f64.hypot(a.x - ring[i - 1].x, a.y - ring[i - 1].y)
-            inv = bloodmap.gfx.Mat3 { a: h.dense, c: at * h.dense, e: -h.dense_up, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
+            // The picture starts with the ring and the ground, at what it shows in the corner of the tile.
+            let (u, v) = h.texels.apply((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+            let (u0, v0) = (std.f64.floor(u / h.tile) * h.tile, std.f64.floor(v / h.tile) * h.tile)
+            inv = bloodmap.gfx.Mat3 { a: h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
         }
         let left = q
         let right = p

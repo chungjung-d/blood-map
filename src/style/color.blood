@@ -18,6 +18,18 @@ pub fn from_hex(v: u32) -> Rgba {
     }
 }
 
+/// How much light a channel stands for, and back.
+priv fn light(c: f64) -> f64 { if c <= 0.040_45 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) } }
+priv fn channel(l: f64) -> f64 { if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * std.f64.pow(l, 1.0 / 2.4) - 0.055 } }
+
+/// Mixes as light does, which is brighter in the middle than `mix`. Leaves alpha to `a`.
+pub fn mix_light(a: Rgba, b: Rgba, t: f64) -> Rgba {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return Rgba { a: a.a, ..b } }
+    let of = [(a.r, b.r), (a.g, b.g), (a.b, b.b)].map({ p => channel(light(p.0) * (1.0 - t) + light(p.1) * t) })
+    Rgba { r: of[0], g: of[1], b: of[2], a: a.a }
+}
+
 /// Channel-wise mix in premultiplied space, so fading to `transparent` keeps its hue. Styles mix by
 /// `blend`, which does not.
 pub fn Rgba.mix(a: Rgba, b: Rgba, t: f64) -> Rgba {

@@ -3,7 +3,13 @@ namespace bloodmap.tile
 
 /// Heights in metres, `side` samples to a side, with a border one sample wide that belongs to the
 /// neighbours.
-pub struct Dem { pub side: u64, priv m: Vec<f32>, pub chart: bloodmap.style.Chart = .Mercator }
+pub struct Dem {
+    pub side: u64
+    priv m: Vec<f32>
+    /// The lowest height.
+    pub low: f64 = 0.0
+    pub chart: bloodmap.style.Chart = .Mercator
+}
 
 /// No heights at all.
 pub fn Dem.none() -> Dem { Dem { side: 0, m: [] } }
@@ -17,6 +23,7 @@ pub fn Dem.from_rgba(w: u64, h: u64, px: [u8], how: bloodmap.style.Heights) -> O
             let at = (y * w + x) * 4
             let v = px[at].to_f64() * how.red + px[at + 1].to_f64() * how.green + px[at + 2].to_f64() * how.blue - how.base
             d.m[(y + 1) * (w + 2) + x + 1] = v.to_f32()
+            d.low = if x + y == 0 { v } else { std.f64.min(d.low, v) }
         }
     }
     // Until a neighbour arrives its edge is a copy of ours.

@@ -206,11 +206,10 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             trace(mut b, list, runs)
             along(mut b, mut px, list, assets, Course { steps, end, inv, half, blur, strip, opacity: opacity.to_f32() })
         }
-        .Relief { relief, inv, bounds, by, lut, opacity, sharp } => {
+        .Relief { relief, src, inv, bounds, by, lut, opacity, sharp } => {
             let (x0, y0, x1, y1) = rows(b, bounds)
             let k = weight(opacity.to_f32())
             let r = assets.reliefs[relief]
-            let n = r.side.to_f64()
             if r.side == 0 { return }
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -218,7 +217,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let fy = y.to_f64() + 0.5 + top
                     if inv.w(fx, fy) <= 0.0 { continue }
                     let (u, v) = inv.apply(fx, fy)
-                    if u < 0.0 || v < 0.0 || u >= n || v >= n { continue }
+                    if u < src.x || v < src.y || u >= src.x + src.w || v >= src.y + src.h { continue }
                     let ink = match by {
                         .Slope => {
                             let e = bloodmap.gfx.entry(level_at(r.east, r.side, u, v, sharp), bloodmap.gfx.SLOPE_SPAN, bloodmap.gfx.SLOPES)
@@ -237,6 +236,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             for y in 0..b.h {
                 let v = (y.to_f64() + 0.5 + top) / f.step
                 for x in 0..w {
+                    if !b.floor.is_empty() { if b.floor[y * w + x].z <= 0.0 { continue } }
                     let c = grid_at(f, (x.to_f64() + 0.5) / f.step, v)
                     if c <= 0.0 { continue }
                     let ink = list.inks[lut + std.f32.min(c * 255.0 + 0.5, 255.0).to_u64()]

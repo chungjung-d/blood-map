@@ -19,6 +19,16 @@ pub fn Chart.girth(c: Chart, lat: f64) -> f64 { if c == .Plain { 1.0 } else { st
 /// Whether the world comes again beyond its left and right edge.
 pub fn Chart.repeats(c: Chart) -> bool { c == .Mercator }
 
+/// Whether the world is a globe, at least from far away.
+pub fn Style.is_globe(s: Style) -> bool {
+    match s.projection {
+        .None => false
+        .Some(.Lit(v)) => v.text() == "globe" || v.text() == "vertical-perspective"
+        // Something that changes with the zoom is there for the sake of a globe.
+        .Some(_) => true
+    }
+}
+
 /// The chart that a style asks for.
 pub fn Style.chart(s: Style) -> Chart {
     // No other expression leads there: projections between which a map can change are all seen on a globe or on Mercator's map.
