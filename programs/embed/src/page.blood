@@ -29,6 +29,11 @@ pub struct Page {
 const FIRST_PAUSE: f64 = 1000.0
 const LAST_PAUSE: f64 = 30_000.0
 
+/// How many bytes of tiles stay that are not on screen: phones do not have much to spare.
+const ROOM: u64 = 134_217_728
+/// How many things the host may have fetched for views that have passed.
+const LEFT: u64 = 400
+
 /// Answers from what the host has fetched.
 layer Given(move here: Map<str, Result<Vec<u8>, str>>): bloodmap.host.Files {
     fn load(urls: Vec<str>, _how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
@@ -78,6 +83,8 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                 p.cam = cam
                 let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
                 e.world.dressed = true
+                e.roams = true
+                e.room = ROOM
                 p.engine = .Some(move e)
                 p.trouble = ""
             }
@@ -120,10 +127,23 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
         p.todo = e.wants(p.cam)
         for n in p.todo { for u in sources_of(n, p.fonts) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
-        if p.here.len() > 400 { p.here = Map.new() }
+        if p.here.len() > LEFT {
+            let wanted: Set<str> = Set.new()
+            for n in p.todo { for u in sources_of(n, p.fonts) { wanted.insert(u.clone()) } }
+            p.here.retain({ u, _ => wanted.contains(u) })
+        }
         p.engine = .Some(move e)
     } else if p.trouble.is_empty() && p.asked.insert(p.url.clone()) { fresh.push(p.url.clone()) }
     std.text.join(fresh, "\n")
+}
+
+/// Whether the view still has a use for what is at `url`, which was asked for and nobody has begun to fetch. If not, it
+/// is asked for again once it has.
+pub fn Page.still_wants(mut p: Page, url: str) -> bool {
+    if p.engine.is_none() { return true }
+    for n in p.todo { if sources_of(n, p.fonts).contains(url) { return true } }
+    p.asked.remove(url)
+    false
 }
 
 /// One of the things the view is lacking for which all is here, with what the host fetched for it.
@@ -261,6 +281,8 @@ test "a map asks for what it needs, and draws what it gets" {
         p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{"a":{"type":"geojson","data":"a.json"}},"layers":[
             {"id":"b","type":"background","paint":{"background-color":"#00ff00"}},{"id":"a","type":"fill","source":"a","paint":{"fill-color":"#ff0000"}}]}"##), 200)
         assert p.cam.zoom == 1.0 && p.asks(0.0) == "https://m.org/a.json" && p.ready().is_none()
+        // Something else would not be of use, and this is.
+        assert p.still_wants("https://m.org/a.json") && !p.still_wants("https://m.org/b.json")
         // No answer: it is asked for again a while later.
         p.give("https://m.org/a.json", [], 0)
         let .Some((first, nothing)) = p.ready() else { fail std.Malformed { at: 0 } }

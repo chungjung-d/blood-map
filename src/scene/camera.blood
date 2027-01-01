@@ -384,6 +384,12 @@ pub fn TileId.parent(t: TileId) -> Option<TileId> {
     .Some(TileId { z: t.z - 1, x: half, y: t.y / 2 })
 }
 
+/// The four tiles of the next zoom level in its place.
+pub fn TileId.quarters(t: TileId) -> [TileId; 4] {
+    let (z, x, y) = (t.z + 1, t.x * 2, t.y * 2)
+    [TileId { z, x, y }, TileId { z, x: x + 1, y }, TileId { z, x, y: y + 1 }, TileId { z, x: x + 1, y: y + 1 }]
+}
+
 /// The tile's column inside the world, whichever copy it is drawn in.
 pub fn TileId.column(t: TileId) -> u64 {
     let n = std.f64.exp2(t.z.to_f64())

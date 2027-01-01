@@ -93,6 +93,11 @@ class Map_ {
     return n ? this.answer(n).split('\n') : []
   }
 
+  /** Whether the view still has a use for what is at `url`, one of `asks`. If not, it is named again when it is needed. */
+  wants(url) {
+    return this.core.lend([url], (u, n) => this.x.map_wants(this.h, u, n)) === 1
+  }
+
   /** What came from `url`. `status` is 0 if nothing did. */
   give(url, bytes, status) {
     this.core.lend([url, bytes], (u, n, b, m) => this.x.map_give(this.h, u, n, b, m, status))

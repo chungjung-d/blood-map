@@ -88,6 +88,8 @@ channel.port1.onmessage = () => {
 function fetchMore() {
   while (waiting.length && flying < AT_ONCE) {
     const url = waiting.shift()
+    // The view may have moved on.
+    if (!map.wants(url)) continue
     flying++
     fetch(url)
       .then(async r => map.give(url, new Uint8Array(await r.arrayBuffer()), r.status), () => map.give(url, new Uint8Array(), 0))

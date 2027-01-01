@@ -70,6 +70,16 @@ pub fn map_asks(h: u64, now: f64) -> u32 {
     }
 }
 
+/// Whether the view still has a use for what is at `url`, an address from `map_asks`. Worth a question before fetching
+/// what had to wait: if it is 0, the address is named again when it is needed.
+@export("map_wants")
+pub fn map_wants(h: u64, url: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let yes = p.still_wants(text_of(url))
+    back(h, move p)
+    if yes { 1 } else { 0 }
+}
+
 /// Works one of the things that were fetched into the map. 0 when there was none.
 @export("map_take")
 pub fn map_take(h: u64) -> u32 {

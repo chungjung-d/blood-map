@@ -20,6 +20,16 @@ pub struct Engine {
     /// nothing else is to do.
     pub hasty: bool
     priv checks: Vec<Need>
+    /// Whether the view moves about. Coarse tiles then come first, and the coarsest once nothing else is to do:
+    /// they fill in when new ground comes into view faster than its tiles.
+    pub roams: bool
+    /// How many bytes of tiles stay that the view does not need, for when it comes back.
+    pub room: u64
+    /// The tiles that can go, and what they take together.
+    priv held: Map<str, Held>
+    priv size: u64
+    /// How often `trim` was called.
+    priv turn: u64
     pub films: Vec<Playing>
     /// Font files to take letters from that neither the glyph server nor the fonts of the style have, and
     /// scripts whose letters a font has to put together. When empty, those that computers usually have.
@@ -28,8 +38,16 @@ pub struct Engine {
     pub notes: Vec<str>
 }
 
-/// Decoded tiles kept before far ones are forgotten.
-const MAX_TILES: u64 = 300
+/// A tile that came over the network: about how many bytes it takes, and when the view last had a use for it.
+@derive(Copy)
+priv struct Held { size: u64, used: u64 }
+
+/// As many bytes of tiles are kept unless the program says otherwise.
+pub const ROOM: u64 = 268_435_456
+/// What a tile takes at the least.
+const LEAST: u64 = 16_384
+/// The zoom levels of the tiles that fill in for finer ones are this far apart.
+const STRIDE: i64 = 4
 
 /// Where `url` leads when it stands in the document at `base`: an address or a file.
 fn absolute(base: str, url: str) -> str {
@@ -71,7 +89,7 @@ pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails {
 /// An engine for `style`. Addresses in it are relative to `base`.
 pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine {
     let notes = std.mem.take(mut style.warnings)
-    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), opening: [], hasty: false, checks: [], films: [], fonts: [], notes }
+    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), opening: [], hasty: false, checks: [], roams: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
     let chart = e.world.style.chart()
     for i in 0..e.world.style.sources.len() {
@@ -190,12 +208,28 @@ priv fn Engine.miss(mut e: Engine, key: str, why: str) {
 
 /// Drops the tiles of source `name`, and with them what is known to be missing.
 pub fn Engine.forget_tiles(mut e: Engine, name: str) {
-    e.world.tiles.retain({ k, _ => !k.starts_with("$name/") })
     e.failed.retain({ k => !k.starts_with("$name/") })
-    let old: Vec<str> = [k.clone() for k in e.world.reliefs.keys() if k.starts_with("$name/")]
-    for k in old { e.world.drop_dem(k) }
-    let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if k.starts_with("$name/")]
-    for k in gone { if e.world.rasters.remove(k) is .Some(at) { e.drop_texture(at) } }
+    let old: Vec<str> = [k.clone() for k in e.held.keys() if k.starts_with("$name/")]
+    for k in old { e.drop_tile(k) }
+    // What did not come as a tile.
+    e.world.tiles.retain({ k, _ => !k.starts_with("$name/") })
+}
+
+/// Forgets tile `key`.
+priv fn Engine.drop_tile(mut e: Engine, key: str) {
+    if e.held.remove(key) is .Some(h) { e.size -= h.size }
+    let _ = e.world.tiles.remove(key)
+    let _ = e.world.births.remove(key)
+    e.world.drop_dem(key)
+    if e.world.rasters.remove(key) is .Some(at) { e.drop_texture(at) }
+}
+
+/// Notes that tile `key`, which takes `size` bytes, is here.
+priv fn Engine.hold(mut e: Engine, key: str, size: u64) {
+    let now = Held { size: std.num.max(size, LEAST), used: e.turn }
+    if e.held.get_cloned(key) is .Some(old) { e.size -= old.size }
+    e.held.insert(key.clone(), now)
+    e.size += now.size
 }
 
 /// Makes `j` the content of the GeoJSON source `s`.
@@ -557,15 +591,8 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
     let done: Set<str> = Set.new()
     let stage = e.world.stage(cam)
     for o in e.opening { if !e.failed.contains(o.need.key) { out.push(if e.hasty && o.need.fresh == .Current { Need { fresh: .Fixed, ..o.need.clone() } } else { o.need.clone() }) } }
-    let names: Vec<str> = []
-    if e.world.style.terrain is .Some((source, _)) { if e.world.source(source) is .Some(s) { if !s.tiles.is_empty() { for t in bloodmap.scene.covered_land(s, stage) { e.want_tile(s, t, cam.scale, mut out) } } } }
-    for i in e.world.shown(cam) { names.push(e.world.style.layers[i].source.clone()) }
-    for name in names {
-        if name.is_empty() || !done.insert(name.clone()) { continue }
-        let .Some(s) = e.world.source(name) else { continue }
-        if s.tiles.is_empty() { continue }
-        for t in bloodmap.scene.covered(s, stage) { e.want_tile(s, t, cam.scale, mut out) }
-    }
+    let (first, later) = e.sought(cam, stage)
+    for (source, t) in first { if e.world.source(source) is .Some(s) { e.want_tile(s, t, cam.scale, mut done, mut out) } }
     let letters = e.world.letters(stage, e.ranges)
     for g in letters.groups {
         let c = bloodmap.scene.code_points(g.text)
@@ -585,9 +612,45 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
         let url = e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")
         out.push(Need { key, urls: [url], what: .Glyphs(r.clone()), fonts })
     }
+    for (source, t) in later { if e.world.source(source) is .Some(s) { e.want_tile(s, t, cam.scale, mut done, mut out) } }
     // With nothing else to do, see whether the copies are still good.
     if out.is_empty() { for c in e.checks { out.push(c.clone()) } }
     out
+}
+
+/// The tiles there is a use for in the view `stage` of `cam`, by source, the most urgent first; and those that can wait
+/// until there is nothing else to do.
+priv fn Engine.sought(e: Engine, cam: bloodmap.scene.Camera, stage: bloodmap.scene.Stage) -> (Vec<(str, bloodmap.scene.TileId)>, Vec<(str, bloodmap.scene.TileId)>) {
+    let first: Vec<(str, bloodmap.scene.TileId)> = []
+    let later: Vec<(str, bloodmap.scene.TileId)> = []
+    let parts: Vec<(str, Vec<bloodmap.scene.TileId>)> = []
+    if e.world.style.terrain is .Some((name, _)) { if e.world.source(name) is .Some(s) { if !s.tiles.is_empty() { parts.push((name.clone(), bloodmap.scene.covered_land(s, stage))) } } }
+    let done: Set<str> = Set.new()
+    for i in e.world.shown(cam) {
+        let name = e.world.style.layers[i].source.clone()
+        if name.is_empty() || !done.insert(name.clone()) { continue }
+        if e.world.source(name) is .Some(s) { if !s.tiles.is_empty() { parts.push((name.clone(), bloodmap.scene.covered(s, stage))) } }
+    }
+    for (name, all) in parts {
+        if e.roams { if e.world.source(name) is .Some(s) {
+            let above: Set<(u64, i64, i64)> = Set.new()
+            for t in all {
+                let id = t
+                let near = true
+                while id.parent() is .Some(up) {
+                    id = up
+                    if id.z < s.min_zoom { break }
+                    if id.z.to_i64() % STRIDE != 0 { continue }
+                    // All that is above is there already.
+                    if !above.insert((id.z, id.x, id.y)) { break }
+                    if near { first.push((name.clone(), id)) } else { later.push((name.clone(), id)) }
+                    near = false
+                }
+            }
+        } }
+        for t in all { first.push((name.clone(), t)) }
+    }
+    (first, later)
 }
 
 /// The fonts that the style itself has for the characters from `from` to `to`.
@@ -601,12 +664,13 @@ priv fn Engine.fonts_for(e: Engine, stack: str, from: u32, to: u32) -> Vec<blood
 }
 
 /// Asks for tile `t0` of `s`, or for the nearest coarser one when the server leaves tiles out.
-priv fn Engine.want_tile(e: Engine, s: bloodmap.style.Source, t0: bloodmap.scene.TileId, scale: f64, mut out: Vec<Need>) {
+priv fn Engine.want_tile(e: Engine, s: bloodmap.style.Source, t0: bloodmap.scene.TileId, scale: f64, mut done: Set<str>, mut out: Vec<Need>) {
     let t = t0
     for _ in 0..11 {
         let key = bloodmap.scene.tile_key(s.name, t)
-        if e.world.holds(s.kind, key) || out.any({ n => n.key == key }) { return }
+        if e.world.holds(s.kind, key) || done.contains(key) { return }
         if !e.failed.contains(key) {
+            done.insert(key.clone())
             let what: What = if s.kind is .Raster { .Picture } else if s.kind is .Dem { .Heights } else { .Tile }
             out.push(Need { key, urls: [tile_url(s, t, scale)], what, fresh: if s.volatile { .Never } else { .Fixed }, source: s.name.clone(), id: t })
             return
@@ -625,15 +689,21 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
         .Tile(t) => {
             // Another style of the same source name may have come along since the tile was asked for.
             e.world.settle(n.source, n.id, mut t)
+            e.hold(n.key, t.size())
             e.world.tiles.insert(n.key.clone(), t)
         }
         .Picture(t) => {
+            e.hold(n.key, t.px.len() * 4)
             let at = e.keep_texture(move t)
             e.world.rasters.insert(n.key.clone(), at)
             // Without a clock there is no fading.
             if e.world.now > 0.0 { e.world.births.insert(n.key.clone(), e.world.now) }
         }
-        .Heights { dem, relief } => e.world.add_dem(n.source, n.id, move dem, move relief)
+        .Heights { dem, relief } => {
+            // Four numbers a sample: how high it is, as it is and to draw, and how steep both ways.
+            e.hold(n.key, dem.side * dem.side * 16)
+            e.world.add_dem(n.source, n.id, move dem, move relief)
+        }
         .Glyphs(bytes) => {
             if n.what is .Glyphs(r) {
                 for b in bytes {
@@ -669,32 +739,33 @@ pub fn Engine.retry(mut e: Engine) {
     e.flaky = Set.new()
 }
 
-/// Forgets tiles far from `cam` once there are too many.
-pub fn Engine.trim(mut e: Engine, cam0: bloodmap.scene.Camera) {
-    if e.world.tiles.len() + e.world.rasters.len() + e.world.reliefs.len() <= MAX_TILES { return }
-    let stage = e.world.stage(cam0)
-    let keep: Set<str> = Set.new()
-    for s in e.world.style.sources {
-        for t in bloodmap.scene.covered(s, stage) {
-            let id = t
-            // Ancestors stand in while their children load.
-            loop {
-                keep.insert(bloodmap.scene.tile_key(s.name, id))
-                let .Some(up) = id.parent() else { break }
-                id = up
-            }
+/// Forgets tiles when there are more than there is room for: those first that the view had no use for the longest. What
+/// `wants` asks for at `cam` stays, and so does what stands in for it.
+pub fn Engine.trim(mut e: Engine, cam: bloodmap.scene.Camera) {
+    e.turn += 1
+    // Long before there are too many, who is used when does not matter.
+    if e.size <= e.room / 2 { return }
+    let (first, later) = e.sought(cam.sane(), e.world.stage(cam))
+    let needed: Set<str> = Set.new()
+    first.append_move(move later)
+    for (source, t) in first {
+        let id = t
+        loop {
+            let key = bloodmap.scene.tile_key(source, id)
+            if !needed.insert(key.clone()) { break }
+            if e.held.get_cloned(key) is .Some(h) { e.held.insert(key, Held { used: e.turn, ..h }) }
+            let .Some(up) = id.parent() else { break }
+            id = up
         }
-        keep.insert(bloodmap.scene.tile_key(s.name, bloodmap.scene.TileId { z: 0, x: 0, y: 0 }))
     }
-    e.world.tiles.retain({ k, _ => keep.contains(k) })
-    let far: Vec<str> = [k.clone() for k in e.world.reliefs.keys() if !keep.contains(k)]
-    for k in far { e.world.drop_dem(k) }
-    e.world.births.retain({ k, _ => keep.contains(k) })
-    let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if !keep.contains(k)]
-    for k in gone {
-        if e.world.rasters.remove(k) is .Some(at) {
-            e.drop_texture(at)
-        }
+    if e.size <= e.room { return }
+    let old: Vec<(u64, str)> = []
+    e.held.for_each { k, h => if h.used < e.turn { old.push((h.used, k.clone())) } }
+    old.sort_by { a, b => a.0.cmp(b.0) }
+    for (_, k) in old {
+        // A little more than needed, so that not every new tile starts this again.
+        if e.size <= e.room / 8 * 7 { break }
+        e.drop_tile(k)
     }
 }
 
@@ -769,5 +840,52 @@ test "a source that is missing leaves the others alone, and news replaces what a
         e.accept(checks[1], .Document(std.json.Value.parse(r#"{"tiles":["new/{z}"],"sparse":true}"#)?))
         let next = e.wants(cam)
         assert next.len() == 1 && next[0].urls == ["https://m.org/new/0"]
+    }
+}
+
+test "zooming far out and back leaves no holes, and asks for nothing twice" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"],"maxzoom":14}},
+        "layers":[{"id":"a","type":"fill","source":"v","source-layer":"x"}]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("https://m.org/style.json", move style)
+    e.roams = true
+    let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.5, zoom: 16.0, pitch: 60.0, width: 800, height: 600, scale: 1.0 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let asked: Set<str> = Set.new()
+        loop {
+            let needs = e.wants(cam)
+            if needs.is_empty() { break }
+            for n in needs {
+                asked.insert(n.key.clone())
+                e.accept(n, .Tile(bloodmap.tile.Tile.new([])))
+            }
+        }
+        // The coarse tiles are there.
+        for z in [0u64, 4, 8, 12] { assert e.held.keys().any({ k => k.starts_with("v/$z/") }) }
+        // Four steps pass until an answer comes.
+        let flying: Vec<(u64, Need)> = []
+        for step in 0..160u64 {
+            let back = step % 80
+            cam.zoom = 16.0 - 0.25 * (if back < 40 { back } else { 80 - back }).to_f64()
+            let still: Vec<(u64, Need)> = []
+            for (at, n) in flying { if at <= step { e.accept(n, .Tile(bloodmap.tile.Tile.new([]))) } else { still.push((at, n.clone())) } }
+            flying = still
+            e.trim(cam)
+            let .Some(s) = e.world.source("v") else { fail std.Malformed { at: step } }
+            for t in bloodmap.scene.covered(s, e.world.stage(cam)) {
+                let sum = 0.0
+                for p in e.world.found(s, [t]) { sum += if p.id.z <= t.z { (p.part.x1 - p.part.x0) * (p.part.y1 - p.part.y0) * std.f64.exp2(2.0 * (t.z - p.id.z).to_f64()) } else { std.f64.exp2(-2.0 * (p.id.z - t.z).to_f64()) } }
+                assert std.f64.abs(sum - 1.0) < 1.0e-9
+            }
+            for n in e.wants(cam) { if !flying.any({ f => f.1.key == n.key }) {
+                assert asked.insert(n.key.clone())
+                flying.push((step + 4, n.clone()))
+            } }
+        }
+        // With hardly any room only what the view needs stays, and that does stay.
+        e.room = 0
+        for (_, n) in flying { e.accept(n, .Tile(bloodmap.tile.Tile.new([]))) }
+        let many = e.held.len()
+        e.trim(cam)
+        assert e.held.len() < many && e.held.len() == e.world.tiles.len() && e.size == e.held.len() * LEAST && e.wants(cam).is_empty()
     }
 }

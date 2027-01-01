@@ -47,6 +47,14 @@ static jbyteArray said(JNIEnv *env, jlong h, uint32_t n) {
 
 CORE(jbyteArray, asks)(JNIEnv *env, jclass c, jlong h, jdouble now) { return said(env, h, map_asks((uint64_t)h, now)); }
 
+CORE(jboolean, wants)(JNIEnv *env, jclass c, jlong h, jbyteArray url) {
+    jsize n = (*env)->GetArrayLength(env, url);
+    jbyte *u = (*env)->GetByteArrayElements(env, url, NULL);
+    uint32_t yes = map_wants((uint64_t)h, (const uint8_t *)u, (size_t)n);
+    (*env)->ReleaseByteArrayElements(env, url, u, JNI_ABORT);
+    return yes == 1;
+}
+
 CORE(jbyteArray, state)(JNIEnv *env, jclass c, jlong h) { return said(env, h, map_state((uint64_t)h)); }
 
 CORE(jbyteArray, find)(JNIEnv *env, jclass c, jlong h, jdouble x, jdouble y) { return said(env, h, map_find((uint64_t)h, x, y)); }

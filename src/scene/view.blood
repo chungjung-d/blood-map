@@ -42,8 +42,8 @@ priv fn within(s: bloodmap.style.Source, move all: Vec<TileId>) -> Vec<TileId> {
 /// The nearest loaded ancestor of `t` (or `t` itself) and the part of it that `t` covers.
 pub fn resolve(source: str, t: TileId, has: str -> bool) -> Option<Place> {
     let id = t
-    let part = bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
-    for _ in 0..11 {
+    let part = WHOLE
+    loop {
         let key = tile_key(source, id)
         if has(key) { return .Some(Place { key, id, part }) }
         if id.z == 0 { return .None }
@@ -57,20 +57,42 @@ pub fn resolve(source: str, t: TileId, has: str -> bool) -> Option<Place> {
         }
         id = TileId { z: id.z - 1, x: (id.x.to_f64() - dx).to_i64() / 2, y: (id.y.to_f64() - dy).to_i64() / 2 }
     }
-    .None
 }
+
+const WHOLE: bloodmap.tile.Box2 = bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }
 
 /// Loaded tiles inside `t`, up to `depth` levels down: what is left on screen after zooming out.
 pub fn inside(source: str, t: TileId, depth: u64, has: str -> bool, mut out: Vec<Place>) {
-    for i in 0..4i64 {
-        let id = TileId { z: t.z + 1, x: t.x * 2 + i % 2, y: t.y * 2 + i / 2 }
+    for id in t.quarters() {
         let key = tile_key(source, id)
         if has(key) {
-            out.push(Place { key, id, part: bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 } })
+            out.push(Place { key, id, part: WHOLE })
         } else if depth > 1 {
             inside(source, id, depth - 1, has, mut out)
         }
     }
+}
+
+/// What there is to show until `t` is here: the finer tiles that were on screen before, and a coarser one where there
+/// are none. No two of them show the same place.
+pub fn stand_in(source: str, t: TileId, has: str -> bool, mut out: Vec<Place>) {
+    let .Some(whole) = resolve(source, t, has) else { return inside(source, t, 2, has, mut out) }
+    let quarters = t.quarters()
+    if !quarters.any({ q => has(tile_key(source, q)) }) { return out.push(whole) }
+    for q in quarters { if resolve(source, q, has) is .Some(p) { out.push(p) } }
+}
+
+test "finer tiles stand in first, and a coarser one where there are none" {
+    let here: Set<str> = Set.new()
+    for id in [TileId { z: 1, x: 0, y: 0 }, TileId { z: 3, x: 2, y: 0 }, TileId { z: 3, x: 3, y: 1 }, TileId { z: 5, x: 16, y: 16 }] { here.insert(tile_key("s", id)) }
+    let out: Vec<Place> = []
+    stand_in("s", TileId { z: 2, x: 1, y: 0 }, { k => here.contains_str(k) }, mut out)
+    assert [p.id.z for p in out] == [3, 1, 1, 3]
+    assert out[1].part == bloodmap.tile.Box2 { x0: 0.75, y0: 0.0, x1: 1.0, y1: 0.25 }
+    // Without a coarser one, whatever is left of the finer ones.
+    let rest: Vec<Place> = []
+    stand_in("s", TileId { z: 3, x: 4, y: 4 }, { k => here.contains_str(k) }, mut rest)
+    assert rest.len() == 1 && rest[0].id.z == 5
 }
 
 /// Every drawable tile of source `name`.
@@ -85,10 +107,8 @@ pub fn World.found(w: World, s: bloodmap.style.Source, all: Vec<TileId>) -> Vec<
     let (kind, name) = (s.kind, s.name.clone())
     let out: Vec<Place> = []
     for t in all {
-        match move resolve(name, t, { key => w.holds(kind, key) }) {
-            .Some(p) => out.push(move p)
-            .None => inside(name, t, 2, { key => w.holds(kind, key) }, mut out)
-        }
+        let key = tile_key(name, t)
+        if w.holds(kind, key) { out.push(Place { key, id: t, part: WHOLE }) } else { stand_in(name, t, { key => w.holds(kind, key) }, mut out) }
     }
     out
 }

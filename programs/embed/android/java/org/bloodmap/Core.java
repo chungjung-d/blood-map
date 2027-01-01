@@ -17,6 +17,7 @@ final class Core {
     static native void give(long map, byte[] url, byte[] bytes, int status);
     static native boolean take(long map);
     static native byte[] asks(long map, double now);
+    static native boolean wants(long map, byte[] url);
     static native byte[] state(long map);
     static native byte[] find(long map, double x, double y);
     static native byte[] change(long map, byte[] what);
