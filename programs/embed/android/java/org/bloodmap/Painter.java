@@ -47,6 +47,9 @@ final class Painter {
     private static final int AT_ONCE = 16;
     /** Milliseconds after which a picture counts as slow, and is drawn with fewer pixels while the map turns. */
     private static final long SLOW = 45;
+    /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
+     * for more than pictures of half a map. */
+    private static final long PATIENCE = 3;
 
     private final HandlerThread thread = new HandlerThread("blood-map");
     private final Handler work;
@@ -64,6 +67,9 @@ final class Painter {
     private double[] cam;
     private boolean moving;
     private boolean dirty = true;
+    /** Something arrived since the last picture, and when that was done. */
+    private boolean news;
+    private long drawn;
     private Shot last;
     private long cost;
     private int flying;
@@ -201,7 +207,7 @@ final class Painter {
         long start = SystemClock.uptimeMillis();
         boolean more = false;
         while (Core.take(map)) {
-            dirty = true;
+            news = true;
             if (SystemClock.uptimeMillis() - start > 12) {
                 more = true;
                 break;
@@ -238,10 +244,13 @@ final class Painter {
         boolean animated = state.optBoolean("moving");
         boolean same = last != null && Arrays.equals(last.cam, view);
         boolean full = same && last.margin == 0 && last.scale == scale;
-        if (dirty || animated || !same || (still && !full)) draw(view, still, state);
-        // When the network fails, the map knows when to ask again.
+        int lacking = state.optInt("waiting");
+        long rest = more || lacking > 0 ? drawn + cost * PATIENCE - SystemClock.uptimeMillis() : 0;
+        if (dirty || animated || !same || (still && !full) || (news && rest <= 0)) draw(view, still, state);
         if (more || animated) soon();
-        else if (state.optInt("waiting") > 0 && flying == 0) work.postDelayed(turn, 1000);
+        else if (news) work.postDelayed(turn, rest);
+        // When the network fails, the map knows when to ask again.
+        else if (lacking > 0 && flying == 0) work.postDelayed(turn, 1000);
     }
 
     private void draw(double[] view, boolean still, JSONObject state) {
@@ -257,7 +266,8 @@ final class Painter {
         Core.draw(map, now(), (int) margin, pixels, size);
         if (fine == scale) cost = SystemClock.uptimeMillis() - start;
         else Core.size(map, (int) width, (int) height, scale);
-        dirty = false;
+        dirty = news = false;
+        drawn = SystemClock.uptimeMillis();
         Shot shot = new Shot();
         shot.picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         pixels.rewind();
