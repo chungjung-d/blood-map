@@ -59,7 +59,7 @@ Downloads are kept in `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
 ## Use it in a program
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.1.1 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.2.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
@@ -168,6 +168,9 @@ repeat it:
 
 ```sh
 git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
+# Tiles of real places that six of the tests draw.
+curl -fsSL https://registry.npmjs.org/@mapbox/mvt-fixtures/-/mvt-fixtures-4.0.0.tgz |
+    tar -xz -C maplibre-gl-js/test/integration/assets --strip-components 1 package/real-world
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
 
