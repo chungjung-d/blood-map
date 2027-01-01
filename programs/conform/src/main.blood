@@ -20,6 +20,10 @@ pub struct Conform {
     drawn: str
     @cli.Command(help: "List the tests with more than this share of their pixels off; below 0 also those skipped", default: "0.01", allow_hyphen_values: true)
     limit: str
+    @cli.Command(help: "Damage the files that maps are made of, another way for every number above 0, and compare nothing; --out is for the damaged files then. No test should end this program or take for ever", default: "0")
+    harm: str
+    @cli.Command(help: "Only tests that come after this one", default: "")
+    after: str
 }
 
 /// Test assets under `root` as `local://` addresses.
@@ -310,6 +314,26 @@ priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, 
     let done: u64 = 0
     let within: [u64; 4] = [0, 0, 0, 0]
     let skipped: u64 = 0
+    let seed = bloodmap.host.number(c.harm, "--harm")?.to_u64()
+    if seed > 0 {
+        // Files by themselves, and then as maps use them.
+        let after = c.after.clone()
+        if after.is_empty() || after.contains("#") && after.contains("/assets/") { endure_all("${c.tests}/assets", c.only, mut after, seed)? }
+        let waits = !after.is_empty()
+        provide { Assets("${c.tests}/assets") } { provide { Harmed(seed, c.out.clone()) } {
+            for dir in all {
+                let name = dir[root.len() + 1..].clone()
+                if waits || !name.contains(c.only) {
+                    if name == after { waits = false }
+                    continue
+                }
+                // The last name is the one to look at if something goes wrong.
+                std.sys.Stdio.write_out("$name\n")?
+                let _ = run(dir, Paths { out: "", orders: "", drawn: "" })
+            }
+        } }
+        return
+    }
     provide { Assets("${c.tests}/assets") } {
         for dir in all {
             let name = dir[root.len() + 1..].clone()

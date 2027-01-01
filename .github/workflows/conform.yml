@@ -1,0 +1,55 @@
+# Draws the render tests of MapLibre GL JS: none may be further from its picture than site/tests.json says. Then draws them
+# again with their files damaged, which must neither end the program nor take for ever.
+name: Conform
+
+on:
+  push:
+    branches: [main]
+    paths: [src/**, programs/conform/**, workspace.blood]
+  pull_request:
+    paths: [src/**, programs/conform/**, workspace.blood, .github/workflows/conform.yml, .github/scripts/compare.mjs]
+  workflow_dispatch:
+    inputs:
+      harm:
+        description: How to damage the files, a number above 0
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  conform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REFERENCE: maplibre-gl-js/test/integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - name: Get the tests
+        run: |
+          git clone -q --depth 1 --filter blob:none --sparse --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
+          test "$(git -C maplibre-gl-js rev-parse HEAD)" = 4598385389ccba024dff049ff39e7925ae555e29
+          git -C maplibre-gl-js sparse-checkout set test/integration
+      - run: blood build --release bloodmap.conform.main -o conform
+      - name: Compare
+        run: |
+          ./conform --tests "$REFERENCE" --limit -1 > all.txt
+          node .github/scripts/compare.mjs < all.txt | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      # Pull requests all get the same damage, for them to fail by what they change only.
+      - name: Draw with damaged files
+        env:
+          HARM: ${{ inputs.harm || (github.event_name == 'push' && github.run_number) || 1 }}
+        run: |
+          timeout 20m ./conform --tests "$REFERENCE" --harm "$HARM" > harm.txt || { echo "harm $HARM ended at $(tail -n 1 harm.txt)"; exit 1; }
+          echo "harm $HARM: $(wc -l < harm.txt) drawn or read"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: conform
+          path: "*.txt"

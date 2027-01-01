@@ -61,8 +61,13 @@ priv fn rows(b: Band, r: bloodmap.gfx.Bounds) -> (u64, u64, u64, u64) {
     (x0, y0, std.num.max(x0, x1), std.num.max(y0, y1))
 }
 
-priv fn spot_of(t: bloodmap.gfx.Texels) -> bloodmap.gfx.Spot {
-    bloodmap.gfx.Spot { x: t.x.to_u32(), y: t.y.to_u32(), w: t.w.to_u32(), h: t.h.to_u32(), inset: 0 }
+/// The texels that `t` lies on, one at least, and how far from their corner it begins: pieces of a picture that is bent
+/// need not begin where a texel does.
+priv fn spot_of(t: bloodmap.gfx.Texels) -> (bloodmap.gfx.Spot, f64, f64) {
+    let (x, y) = (std.f64.floor(t.x), std.f64.floor(t.y))
+    let w = std.f64.max(std.f64.ceil(t.x + t.w) - x, 1.0)
+    let h = std.f64.max(std.f64.ceil(t.y + t.h) - y, 1.0)
+    (bloodmap.gfx.Spot { x: x.to_u32(), y: y.to_u32(), w: w.to_u32(), h: h.to_u32(), inset: 0 }, t.x - x, t.y - y)
 }
 
 priv fn wrap(x: f64, n: f64) -> f64 { x - std.f64.floor(x / n) * n }
@@ -180,7 +185,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         .Pattern { texture, src, inv, opacity, ink, .. } => {
             trace(mut b, list, runs)
             let t = assets.textures[texture]
-            paper(mut b.mask, mut px, t.px, Pattern { inv, wide: src.w, high: src.h, spot: spot_of(src), across: t.w, k: opacity.to_f32(), ink }, top)
+            paper(mut b.mask, mut px, t.px, Pattern { inv, wide: src.w, high: src.h, spot: spot_of(src).0, across: t.w, k: opacity.to_f32(), ink }, top)
         }
         .Along { steps, end, inv, half, blur, strip, opacity, .. } => {
             trace(mut b, list, runs)
@@ -227,7 +232,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => {
             let (x0, y0, x1, y1) = rows(b, bounds)
             let k = weight(opacity.to_f32())
-            let spot = spot_of(src)
+            let (spot, in_x, in_y) = spot_of(src)
             let rim = if tiled { 0.0 } else { 0.5 }
             let steps = (8.0 / 255.0 * edge.scale).to_f32()
             let shade = Rim.new(edge.grow, edge.blur, edge.hollow)
@@ -248,7 +253,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                     let at = y * w + x
                     let q = if sharp { std.f64.floor(u) + 0.5 } else { u }
                     let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
-                    let texel = if smaller && !grain.is_fine() { read(assets.textures[texture], (src.x + u).to_f32(), (src.y + v).to_f32(), grain) } else { sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled) }
+                    let texel = if smaller && !grain.is_fine() { read(assets.textures[texture], (src.x + u).to_f32(), (src.y + v).to_f32(), grain) } else { sample(assets.textures[texture], spot, (q + in_x).to_f32(), (r + in_y).to_f32(), tiled) }
                     if ink != 0 {
                         let c = shade.at(((texel >> 24).to_f32() - 191.25) * steps)
                         if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }
@@ -389,7 +394,7 @@ priv fn face(mut b: Band, mut s: Solid, list: bloodmap.gfx.List, assets: bloodma
     if veil < 1.0 || f.skin > 0 { s.veiled = true }
     if f.skin > 0 {
         let skin = list.skins[f.skin.to_u64() - 1]
-        let spot = spot_of(skin.src)
+        let (spot, _, _) = spot_of(skin.src)
         let top = b.top.to_f64()
         b.mask.drain { y, x0, x1, c =>
             for x in x0..x1 {

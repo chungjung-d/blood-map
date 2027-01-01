@@ -30,6 +30,16 @@ every test:
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit -1 | node .github/scripts/tests.mjs
 ```
 
+Broken files must not end or stop a map. With `--harm` the same tests are drawn with their files damaged, another way for
+every number above 0, and nothing is compared. When it ends early, the last name it wrote is the one to look at, with
+`--only`; `--out DIR` keeps the damaged files:
+
+```sh
+blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --harm 1
+```
+
+Pull requests have both done, and fail when a test is further from its picture than `site/tests.json` says.
+
 Changes to the view for web pages can be tried in browsers, after building `programs/embed/web/blood-map.wasm` as the
 README says. Pull requests have that done in Chrome, Firefox and WebKit, and run both apps:
 

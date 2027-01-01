@@ -1,0 +1,187 @@
+/// Files that are broken, each in its own way: whatever a server sends, a map has to live with it.
+namespace bloodmap.conform
+
+/// What damage is done by: numbers that look like chance and are the same every time.
+@derive(Copy)
+struct Chance { state: u64 }
+
+/// Starts from `text` and `seed`.
+fn Chance.of(text: str, seed: u64) -> Chance { Chance { state: std.hash.wyhash(std.bytes.of_str(text), seed) } }
+
+/// The next number below `n`, which is not 0.
+@overflow(wrap)
+fn Chance.below(mut c: Chance, n: u64) -> u64 {
+    c.state += 0x9e37_79b9_7f4a_7c15
+    let z = (c.state ^ (c.state >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    (z ^ (z >> 31)) % n
+}
+
+/// Every second file that `bloodmap.host.Files` has is damaged, another way for every `seed`, and kept in `kept` if that is
+/// the name of a directory.
+layer Harmed(seed: u64, move kept: str): bloodmap.host.Files needs { bloodmap.host.Files, std.sys.Fs } {
+    fn load(urls: Vec<str>, how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
+        let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
+        let all = bloodmap.host.Files.load(urls, how)
+        for i in 0..all.len() {
+            match all[i] {
+                .Ok(b) => {
+                    let c = Chance.of(urls[i], seed)
+                    if c.below(2) == 0 || b.is_empty() {
+                        out.push(.Ok(b.clone()))
+                        continue
+                    }
+                    let worse = harmed(b, mut c)
+                    if !kept.is_empty() {
+                        let name = urls[i].replace("/", "~")
+                        // Names of files cannot be of any length.
+                        let _ = try std.sys.Fs.write("$kept/${name[name.find("~render~tests~") ?? 0..]}", worse)
+                    }
+                    out.push(.Ok(worse))
+                }
+                .Err(e) => out.push(.Err(e.clone()))
+            }
+        }
+        out
+    }
+}
+
+/// What numbers in text turn into.
+priv const NUMBERS: [str; 14] = ["0", "-1", "1e308", "-1e308", "1e-320", "0.5", "255", "65536", "4294967296", "9007199254740993", "18446744073709551616", "null", "\"\"", "[]"]
+/// What text between quotes turns into.
+priv const WORDS: [str; 12] = ["\"\"", "null", "0", "[]", "{}", "true", "\"get\"", "\"zoom\"", "\"#f\"", "\"\u{ac00}\u{11a8}\u{200d}\"", "[\"get\", \"a\"]", "[\"literal\", [1, \"b\"]]"]
+/// What bytes turn into.
+priv const BYTES: [u8; 8] = [0, 1, 127, 128, 255, 34, 91, 123]
+
+/// `from` with a few things in it changed. Text stays readable more often than not, for more to come of it than that it
+/// cannot be read.
+priv fn harmed(from: [u8], mut c: Chance) -> Vec<u8> {
+    let is_text = from[0] == 123 || from[0] == 91
+    let b: Vec<u8> = from.to_vec()
+    for _ in 0..1 + c.below(6) {
+        if b.is_empty() { break }
+        // Most of what decides how the rest is read is at the beginning.
+        let at = c.below(if c.below(3) == 0 { std.num.min(b.len(), 400) } else { b.len() })
+        if is_text && c.below(8) != 0 {
+            // Something else in place of the next number there is, or of the next text between quotes.
+            let words = c.below(3) == 0
+            let start = at
+            while start < b.len() && !(if words { b[start] == 34 } else { is_digit(b[start]) }) { start += 1 }
+            let end = std.num.min(start + if words { 1 } else { 0 }, b.len())
+            while end < b.len() && (if words { b[end] != 34 } else { is_digit(b[end]) }) { end += 1 }
+            if words && end < b.len() { end += 1 }
+            let new: Vec<u8> = b[0..start].to_vec()
+            if end > start { new.append_copy(std.bytes.of_str(if words { WORDS[c.below(WORDS.len())] } else { NUMBERS[c.below(NUMBERS.len())] })) }
+            new.append_copy(b[end..].to_vec())
+            b = new
+            continue
+        }
+        let size = 1 + c.below(std.num.min(b.len() - at, 40))
+        match c.below(if is_text { 3 } else { 7 }) {
+            // Something is missing in the middle, or twice there, or all that comes after it is missing.
+            0 => b = pieces(b, at, at + size)
+            1 => b = pieces(b, at + size, at)
+            2 => b.truncate(at)
+            // A bit is wrong, or a byte, or a few.
+            3 | 4 => { b[at] = b[at] ^ (1u8 << c.below(8).to_u8()) }
+            5 => { b[at] = BYTES[c.below(BYTES.len())] }
+            _ => { for k in at..at + size { b[k] = c.below(256).to_u8() } }
+        }
+    }
+    b
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 || b == 46 || b == 45 }
+
+/// What is before `end`, and what is from `start` on.
+priv fn pieces(b: Vec<u8>, end: u64, start: u64) -> Vec<u8> {
+    let out = b[0..end].to_vec()
+    out.append_copy(b[start..].to_vec())
+    out
+}
+
+/// Each file is damaged in as many ways.
+priv const WAYS: u64 = 12
+/// What fonts are asked for: syllables and words that take all of their rules, and letters one by one.
+priv const SAID: [str; 6] = [
+    "\u{915}\u{94d}\u{937}\u{93f}\u{902} \u{930}\u{94d}\u{915}\u{940} \u{926}\u{94d}\u{927}\u{94d}\u{930}\u{94d}\u{92f}",
+    "\u{1781}\u{17d2}\u{1798}\u{17c2}\u{179a} \u{1780}\u{17d2}\u{179a}\u{17bb}\u{1784}",
+    "\u{1019}\u{103c}\u{1014}\u{103a}\u{1019}\u{102c} \u{1000}\u{103b}\u{103d}\u{1014}\u{103a}",
+    "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}",
+    "\u{e17}\u{e35}\u{e48} \u{e19}\u{e49}\u{e33}",
+    "\u{5e9}\u{5c1}\u{5b8}\u{5dc}",
+]
+
+/// Reads the file `bytes` of the name `path` as what it seems to be, and takes what comes of it.
+priv fn endure(path: str, bytes: Vec<u8>) {
+    if path.contains("/glyphs/") {
+        let style: Option<bloodmap.style.Style> = try bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{},"layers":[]}"#))
+        if style is .Some(s) {
+            let w = bloodmap.scene.World.new(s)
+            let _ = try w.add_glyphs("a", bytes)
+        }
+    } else if path.ends_with(".pbf") || path.ends_with(".mvt") || path.ends_with(".gz") || path.ends_with(".mlt") {
+        let got: Option<bloodmap.tile.Tile> = if path.ends_with(".mlt") { try bloodmap.tile.decode_mlt(bytes) } else { try bloodmap.tile.decode(bytes) }
+        let .Some(tile) = got else { return }
+        for l in tile.layers { let _ = l.near(bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: l.extent / 2.0, y1: l.extent / 2.0 }, 14.0) }
+    } else if path.ends_with(".webm") {
+        let film: Option<bloodmap.film.Player> = try bloodmap.film.Player.open(bytes.clone())
+        let .Some(p) = film else { return }
+        for ms in [0.0f64, 100.0, 900.0, 300.0] {
+            p.seek(ms)
+            let _ = p.picture()
+        }
+    } else if path.ends_with(".woff2") || path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".ttc") {
+        for text in SAID {
+            let words: Vec<str> = [w.clone() for w in text.split(" ")]
+            let script: Option<bloodmap.script.Script> = .None
+            for c in text.chars() { if script.is_none() { script = bloodmap.script.script_of(c) } }
+            let _ = bloodmap.font.groups(bytes, 0, script, words)
+        }
+        let _ = bloodmap.font.groups(bytes, 0, .None, ["fi", "\u{1}\u{3001}", "\u{ac00}"])
+        let _ = bloodmap.font.letters([bloodmap.font.Face { bytes: bytes.clone(), ranges: [(0, 0x10ffff)] }], 0)
+    } else if path.ends_with(".json") || path.ends_with(".geojson") {
+        let read: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
+        if read is .Some(j) { let _ = bloodmap.tile.from_geojson(j) }
+    } else { let _ = bloodmap.host.texture(bytes) }
+}
+
+/// Damages every file under `dir` in some ways that depend on `seed`, and reads it. Names come out before, those up to `after`
+/// are left out, and so are those without `only` in them.
+fn endure_all(dir: str, only: str, mut after: str, seed: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let .Some(entries) = all else { return }
+    let names: Vec<str> = [e.name.clone() for e in entries]
+    names.sort()
+    for n in names {
+        let path = "$dir/$n"
+        let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(raw) = read else {
+            endure_all(path, only, mut after, seed)?
+            continue
+        }
+        if raw.is_empty() || !path.contains(only) || raw.len() > 4_000_000 { continue }
+        // What is packed would hardly ever be unpacked.
+        let bytes = if n.ends_with(".woff2") { bloodmap.font.unpacked(move raw) } else { move raw }
+        for k in 0..WAYS {
+            let name = "$path#$k"
+            if !after.is_empty() {
+                if name == after { after = "" }
+                continue
+            }
+            std.sys.Stdio.write_out("$name\n")?
+            let c = Chance.of(name, seed)
+            endure(path, harmed(bytes, mut c))
+        }
+    }
+}
+
+test "harm is the same every time, and another for every number" {
+    let from = std.bytes.of_str(r#"{"version": 8, "zoom": 3.5, "center": [1, 2]}"#)
+    let out: Vec<Vec<u8>> = []
+    for seed in [1u64, 1, 2] {
+        let c = Chance.of("a.json", seed)
+        out.push(harmed(from, mut c))
+    }
+    assert out[0] == out[1] && out[0] != out[2] && out[0] != from
+}
