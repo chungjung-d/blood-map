@@ -100,3 +100,36 @@ test "damaged fonts are no fonts" {
         let _ = groups(unpacked(move bytes), 0, bloodmap.script.script_of(0x939), ["हि", "न्दी"])
     }
 }
+
+priv fn pixels(head: [i64; 5], cover: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(std.f32.to_bits(head[0].to_f32()))
+    for i in 1..5 { out.push_u32_le((head[i] & 0xffff_ffff).to_u32()) }
+    for c in cover { out.push(c) }
+    out
+}
+
+priv fn is_near(a: u8, b: f64) -> bool { std.f64.abs(a.to_f64() - b) <= 1.5 }
+
+test "a letter that somebody else drew is as good as one out of a font" {
+    // Half an em square, as the letter A in the font.
+    let plain = shape_of(font(SQUARES)?, "A")?
+    let full: Vec<u8> = Vec.filled(36 * 36, 255)
+    let d = penned(pixels([43, 0, 36, 36, 36], full)) ?? { fail std.Malformed { at: 0 } }
+    assert d.w == plain.w && d.h == plain.h && d.left == plain.left && d.top == plain.top && std.f64.abs(d.advance - plain.advance) < 0.1
+    for i in 0..d.dist.len() { assert is_near(d.dist[i], plain.dist[i].to_f64()) }
+    // Half a pixel to the left and up, which the pixels at the edge show.
+    let cover: Vec<u8> = [if i % 37 == 0 || i % 37 == 36 || i < 37 || i >= 36 * 37 { 128 } else { 255 } for i in 0..37 * 37]
+    let moved = penned(pixels([43, -1, 37, 37, 37], cover)) ?? { fail std.Malformed { at: 1 } }
+    assert moved.left == -1 && moved.top == plain.top + 1 && moved.w == 13 && moved.h == 13
+    let row: u64 = 9 * 19
+    // The edge is a sixth of a pixel left of where it was: 191 is on it, and a pixel is 32 steps.
+    assert is_near(moved.dist[row + 3], 180.4) && is_near(moved.dist[row + 4], 212.2)
+}
+
+test "what is no letter is none" {
+    assert penned([]).is_none() && penned(pixels([1, 0, 0, 2, 2], [1, 2, 3])).is_none() && penned(pixels([1, 0, 0, 100_000, 1], [])).is_none()
+    // A space only moves the pen.
+    let d = penned(pixels([18, 0, 0, 0, 0], [])) ?? { fail std.Malformed { at: 0 } }
+    assert d.w == 0 && d.advance == 6.0 && d.dist.is_empty()
+}

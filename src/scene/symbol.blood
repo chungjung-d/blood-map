@@ -122,6 +122,26 @@ fn World.may_have(w: World, stack: str, c: u32) -> bool {
     w.has_font(stack, c)
 }
 
+/// Whether `c` is to be drawn on this computer, if that is possible.
+fn World.comes_alone(w: World, stack: str, c: u32) -> bool { ((w.eastern && bloodmap.script.is_eastern(c)) || (w.indian && is_indian(c))) && !w.has_font(stack, c) }
+
+/// Whether `c` is of a script with syllables, or marks that depend on the letter: those from India to Java, mostly.
+priv fn is_indian(c: u32) -> bool { c >= 0x900 && bloodmap.script.script_of(c).is_some() }
+
+/// Whether there is no telling yet whether any font has `c`, which was not found.
+fn World.is_out(w: World, stack: str, c: u32) -> bool {
+    if w.comes_alone(stack, c) {
+        let t = ""
+        std.text.push_scalar(mut t, c)
+        match w.group(stack, t) {
+            .None => return true
+            .Some(.Some(_)) => return false
+            .Some(.None) => ()
+        }
+    }
+    w.may_have(stack, c) && !w.answered.contains(GlyphRange { stack: stack.clone(), from: c - c % 256 })
+}
+
 /// Whether the style itself has a font for `c`.
 fn World.has_font(w: World, stack: str, c: u32) -> bool {
     if w.style.fonts.is_empty() { return false }
@@ -143,7 +163,7 @@ fn down(c: u32) -> str {
 /// Whether the characters of piece `p` come as one shape, out of a font, rather than one after the other.
 fn World.comes_whole(w: World, stack: str, cps: [u32], p: bloodmap.script.Piece) -> bool {
     let .Some(s) = p.script else { return false }
-    if s.ways != .Marked || w.has_font(stack, cps[p.from]) { return true }
+    if s.ways != .Marked || w.has_font(stack, cps[p.from]) || w.comes_alone(stack, cps[p.from]) { return true }
     // Letters with marks do without, as long as the glyph server has both: then a label is all in one font.
     let .Some(font) = w.fonts.get_view(stack) else { return true }
     cps[p.from..p.to].any({ c => !font.contains(c) })
@@ -158,7 +178,7 @@ priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: S
     for p in pieces {
         if !w.comes_whole(stack, cps, p) { continue }
         // The server comes first where it may do.
-        if p.script is .Some(s) { if s.ways == .Marked && !w.has_font(stack, cps[p.from]) && cps[p.from..p.to].any({ c => w.may_have(stack, c) && !loaded.contains(GlyphRange { stack: stack.clone(), from: c - c % 256 }) }) { continue } }
+        if p.script is .Some(s) { if s.ways == .Marked && !w.has_font(stack, cps[p.from]) && !w.comes_alone(stack, cps[p.from]) && cps[p.from..p.to].any({ c => w.may_have(stack, c) && !loaded.contains(GlyphRange { stack: stack.clone(), from: c - c % 256 }) }) { continue } }
         let t = p.text(cps)
         match w.group(stack, t) {
             .None => { let _ = groups.insert(Group { stack: stack.clone(), text: t, family: bloodmap.script.family_of(cps[p.from]) }) }
@@ -179,6 +199,19 @@ priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: S
         let plain = bloodmap.script.letter_of(c)
         let waiting = false
         for k in [c, plain, if falls { turned_down(c) } else { c }] {
+            if w.comes_alone(stack, k) {
+                let t = ""
+                std.text.push_scalar(mut t, k)
+                match w.group(stack, t) {
+                    .None => {
+                        let _ = groups.insert(Group { stack: stack.clone(), text: t, family: bloodmap.script.family_of(k) })
+                        waiting = true
+                        continue
+                    }
+                    .Some(.Some(_)) => continue
+                    .Some(.None) => ()
+                }
+            }
             if !w.may_have(stack, k) { continue }
             let r = GlyphRange { stack: stack.clone(), from: k - k % 256 }
             if !loaded.contains(r) {
