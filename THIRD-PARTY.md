@@ -155,3 +155,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 The website in `site` is set in Overpass and Overpass Mono, copyright 2021 The Overpass Project Authors
 (https://github.com/RedHatOfficial/Overpass), under the [SIL Open Font License 1.1](https://openfontlicense.org).
 `site/fonts` has their Latin letters.
+
+## MapLibre GL JS
+
+It is not in this repository. The [map page](https://chungjung-d.github.io/blood-map/map/) of the website comes with a copy of it, to compare with, and with its license:
+copyright 2023 MapLibre contributors, [BSD-3-Clause](https://github.com/maplibre/maplibre-gl-js/blob/main/LICENSE.txt).
+
+## Pictures of maps
+
+The pictures of maps in `site` show data of [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under the
+Open Database License, in styles of [OpenFreeMap](https://openfreemap.org), [OpenMapTiles](https://openmaptiles.org) and
+[VersaTiles](https://versatiles.org). The website takes its tiles from OpenFreeMap and VersaTiles.

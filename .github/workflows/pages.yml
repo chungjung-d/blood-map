@@ -4,7 +4,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [src/**, programs/embed/**, site/**, docs/brand/**, workspace.blood, package.lock, .github/workflows/pages.yml]
+    paths: [src/**, programs/embed/**, site/**, docs/brand/**, workspace.blood, package.lock, programs/bench/compare/package-lock.json, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -36,6 +36,11 @@ jobs:
           cp -r site/. _site
           cp programs/embed/web/{blood-map.mjs,map.mjs,worker.mjs,blood-map.wasm} _site
           cp docs/brand/{logo-light.svg,logo-dark.svg,icon.svg,social.jpg} _site
+      - name: Add MapLibre GL JS, which the map page compares with
+        run: |
+          npm ci --prefix programs/bench/compare --ignore-scripts --omit=optional
+          mkdir _site/map/maplibre
+          cp programs/bench/compare/node_modules/maplibre-gl/{LICENSE.txt,dist/maplibre-gl.mjs,dist/maplibre-gl-shared.mjs,dist/maplibre-gl-worker.mjs} _site/map/maplibre
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

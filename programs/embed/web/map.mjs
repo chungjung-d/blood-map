@@ -78,6 +78,11 @@ class Map_ {
     return this.core.lend([n], (p, size) => (this.x.map_answer(this.h, p, n), this.core.back.decode(new Uint8Array(this.x.memory.buffer, p, n))))
   }
 
+  /** Bytes of memory that are taken, for this map and what it was opened with. */
+  get memory() {
+    return this.x.memory.buffer.byteLength
+  }
+
   size(width, height, scale) {
     this.scale = scale
     this.x.map_size(this.h, width, height, scale)
