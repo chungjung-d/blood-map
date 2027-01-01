@@ -37,6 +37,11 @@ function sheet() {
 
 /** How fast a throw fades: the share of its speed that is left after a second. */
 const FADE = 0.02
+/** A wheel that turns by more levels than this at once has the map follow within so many milliseconds or a few times that. */
+const NOTCH = 0.1
+const FOLLOW = 40
+/** Two fingers are side by side if one is no more CSS pixels further down than this. */
+const BESIDE = 60
 
 export class BloodMap extends EventTarget {
   /**
@@ -290,6 +295,29 @@ export class BloodMap extends EventTarget {
     this.#aim(this.core.zoom(this.cam, this.round, by, x, y))
   }
 
+  /** Zooms by what a wheel says. The steps of one with notches are so large that the map would jump. */
+  #roll(by, x, y) {
+    const more = this.rolls && this.running === this.rolls.run
+    if (!more && Math.abs(by) <= NOTCH) {
+      this.running = undefined
+      return this.#zoomAt(by, x, y)
+    }
+    const left = more && this.rolls.left * by > 0 ? this.rolls.left + by : by
+    if (more) return Object.assign(this.rolls, { left, x, y })
+    const rolls = (this.rolls = { left, x, y })
+    let last
+    this.#run(t => {
+      last ??= Math.max(t - 8, 0) // It starts gently, for the next picture to be there in time.
+      const now = Math.abs(rolls.left) < 0.002 ? rolls.left : rolls.left * (1 - Math.exp((last - t) / FOLLOW))
+      last = t
+      rolls.left -= now
+      this.#zoomAt(now, rolls.x, rolls.y)
+      if (!rolls.left) this.rolls = undefined
+      return rolls.left !== 0
+    })
+    rolls.run = this.running
+  }
+
   #glide(by, x, y) {
     let done = 0
     this.#run(t => {
@@ -314,11 +342,13 @@ export class BloodMap extends EventTarget {
     }
     const pair = () => {
       const [a, b] = [...held.values()]
-      return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.hypot(b[0] - a[0], b[1] - a[1]), angle: Math.atan2(b[1] - a[1], b[0] - a[0]) }
+      return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.hypot(b[0] - a[0], b[1] - a[1]), angle: (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI }
     }
-    const begin = () => {
+    /** `tilts` says whether two fingers that are side by side may go up and down to tilt the map. */
+    const begin = (tilts = true) => {
       if (held.size >= 2) {
-        pinch = { ...pair(), cam: this.cam }
+        const [a, b] = [...held.values()]
+        pinch = { ...pair(), cam: this.cam, tilts: tilts && Math.abs(a[1] - b[1]) < BESIDE }
         pinch.place = this.core.grip(this.cam, this.round, pinch.x, pinch.y)
         grab = undefined
       } else if (held.size === 1) {
@@ -351,8 +381,16 @@ export class BloodMap extends EventTarget {
       } else if (pinch && held.size >= 2) {
         const q = pair()
         const c = [...pinch.cam]
+        const turned = ((q.angle - pinch.angle + 540) % 360) - 180
+        if (pinch.tilts) {
+          // Until they part or turn.
+          if (Math.abs(q.far / pinch.far - 1) > 0.08 || Math.abs(turned) > 6) return begin(false)
+          if (Math.abs(q.y - pinch.y) > 2) pinch.tilting = true
+          if (pinch.tilting) this.#aim([...c.slice(0, 4), Math.min(Math.max(c[4] - (q.y - pinch.y) * 0.4, 0), 85), ...c.slice(5)])
+          return
+        }
         c[2] = Math.min(Math.max(c[2] + Math.log2(q.far / pinch.far), -2), 22)
-        c[3] = (c[3] - ((q.angle - pinch.angle) * 180) / Math.PI + 720) % 360
+        c[3] = (c[3] - turned + 360) % 360
         this.#aim(pinch.place ? this.core.drag(c, this.round, pinch.place, q.x, q.y) : c)
       } else if (grab) {
         this.#aim(this.core.drag(this.cam, this.round, grab, ...p))
@@ -391,10 +429,9 @@ export class BloodMap extends EventTarget {
     on('wheel', e => {
       e.preventDefault()
       if (!this.cam) return
-      this.running = undefined
       const lines = e.deltaMode === 1 ? 40 : 1
       // Pinching on a trackpad comes as a wheel with Ctrl.
-      this.#zoomAt(Math.min(Math.max((-e.deltaY * lines) / (e.ctrlKey ? 60 : 300), -1), 1), ...at(e))
+      this.#roll(Math.min(Math.max((-e.deltaY * lines) / (e.ctrlKey ? 60 : 300), -1), 1), ...at(e))
     }, { passive: false })
     on('keydown', e => {
       if (!this.cam) return
