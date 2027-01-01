@@ -1,6 +1,6 @@
 {
   "name": "blood-map",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "An interactive map for web pages that reads MapLibre styles. Draws with the graphics card, or with the processor where there is none.",
   "keywords": ["map", "maps", "maplibre", "vector-tiles", "webgl", "webassembly", "wasm", "gis", "renderer"],
   "homepage": "https://chungjung-d.github.io/blood-map/",
