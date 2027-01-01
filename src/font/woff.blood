@@ -1,0 +1,333 @@
+/// Web fonts: the same tables as in other font files, compressed. WOFF 2 also writes outlines its own way
+/// (https://www.w3.org/TR/WOFF2/), which this turns back.
+namespace bloodmap.font
+
+/// The largest font that is unpacked, in bytes.
+const HEAVIEST: u64 = 1 << 27
+
+/// The tables that WOFF 2 has a number for, in order, four letters each.
+const TAGS: str = "cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDTEBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUBEBSCJSTFMATHCBDTCBLCCOLRCPALSVG sbixacntavarbdatblocbslncvarfdscfeatfmtxfvargvarhstyjustlcarmortmorxopbdproptrakZapfSilfGlatGlocFeatSill"
+
+/// A table on its way from one file to another.
+priv struct Chunk { tag: u32, data: Vec<u8> }
+
+/// What is read byte by byte. Past the end there are zeros.
+priv struct Strip { from: u64, to: u64 }
+
+priv fn Strip.byte(mut s: Strip, b: [u8]) -> u64 {
+    let v: u64 = if s.from < s.to { byte_at(b, s.from) } else { 0 }
+    s.from += 1
+    v
+}
+
+priv fn Strip.pair(mut s: Strip, b: [u8]) -> u64 {
+    let hi = s.byte(b)
+    hi << 8 | s.byte(b)
+}
+
+/// A number of up to 65535 that takes a byte when it is small.
+priv fn Strip.short(mut s: Strip, b: [u8]) -> u64 {
+    let c = s.byte(b)
+    match c {
+        253 => s.pair(b)
+        254 => s.byte(b) + 506
+        255 => s.byte(b) + 253
+        _ => c
+    }
+}
+
+/// A number with 7 bits to the byte.
+priv fn Strip.long(mut s: Strip, b: [u8]) -> u64 {
+    let n: u64 = 0
+    for _ in 0..5 {
+        let c = s.byte(b)
+        n = n << 7 | (c & 127)
+        if c < 128 { break }
+    }
+    n
+}
+
+/// The font file in `bytes` if it is a web font, or else `bytes` themselves.
+pub fn unpacked(move bytes: Vec<u8>) -> Vec<u8> {
+    let kind = u32_at(bytes, 0)
+    let out: Option<Vec<u8>> = if kind == 0x774f_4646 { first_kind(bytes) } else if kind == 0x774f_4632 { second_kind(bytes) } else { return bytes }
+    out ?? []
+}
+
+priv fn first_kind(b: [u8]) -> Option<Vec<u8>> {
+    let chunks: Vec<Chunk> = []
+    let total: u64 = 0
+    for i in 0..u16_at(b, 12) {
+        let at = 44 + i * 20
+        let (from, packed, size) = (u32_at(b, at + 4), u32_at(b, at + 8), u32_at(b, at + 12))
+        total += size
+        if from + packed > b.len() || total > HEAVIEST { return .None }
+        let part = b[from..from + packed]
+        let data: Option<Vec<u8>> = if packed < size { try std.compress.deflate.inflate_zlib(part, std.compress.deflate.Options { max_out: size }) } else { .Some(part.to_vec()) }
+        chunks.push(Chunk { tag: u32_at(b, at).to_u32(), data: data? })
+    }
+    let all: Vec<u64> = [i for i in 0..chunks.len()]
+    .Some(bound(chunks, [(u32_at(b, 4).to_u32(), all)]))
+}
+
+/// An entry of the list of tables in WOFF 2: what it is, and how many bytes it has in the stream and had before.
+@derive(Copy)
+priv struct Listed { tag: u32, changed: bool, packed: u64, size: u64 }
+
+priv fn second_kind(b: [u8]) -> Option<Vec<u8>> {
+    let s = Strip { from: 48, to: b.len() }
+    let list: Vec<Listed> = []
+    for _ in 0..u16_at(b, 12) {
+        let flags = s.byte(b)
+        let n = flags & 63
+        let name: u32 = 0
+        if n == 63 { name = (s.pair(b) << 16 | s.pair(b)).to_u32() } else { name = u32_at(std.bytes.of_str(TAGS), n * 4).to_u32() }
+        // Outlines are written the other way unless the version says not, and the rest only if it says so.
+        let version = flags >> 6
+        let changed = if name == GLYF || name == LOCA { version != 3 } else { version != 0 }
+        let size = s.long(b)
+        list.push(Listed { tag: name, changed, packed: if changed { s.long(b) } else { size }, size })
+    }
+    // Which tables each of the fonts has.
+    let fonts: Vec<(u32, Vec<u64>)> = []
+    if u32_at(b, 4) == COLLECTION {
+        let _ = s.pair(b)
+        let _ = s.pair(b)
+        for _ in 0..s.short(b) {
+            let count = s.short(b)
+            let kind = (s.pair(b) << 16 | s.pair(b)).to_u32()
+            fonts.push((kind, [s.short(b) for _ in 0..count]))
+        }
+    } else { fonts.push((u32_at(b, 4).to_u32(), [i for i in 0..list.len()])) }
+    let total: u64 = 0
+    for l in list { total += l.packed }
+    let size = u32_at(b, 20)
+    if total > HEAVIEST || s.from + size > b.len() { return .None }
+    let plain: Option<Vec<u8>> = try brotli.decompress(b[s.from..s.from + size], total)
+    let all = plain?
+    if all.len() < total { return .None }
+    let chunks: Vec<Chunk> = []
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for l in list {
+        starts.push(at)
+        chunks.push(Chunk { tag: l.tag, data: if l.changed { [] } else { all[at..at + l.packed].to_vec() } })
+        at += l.packed
+    }
+    for (_, has) in fonts {
+        let glyphs: Option<u64> = .None
+        let places: Option<u64> = .None
+        let widths: Option<u64> = .None
+        let header: Option<u64> = .None
+        let most: Option<u64> = .None
+        for i in has {
+            if i >= list.len() { return .None }
+            match list[i].tag {
+                GLYF => glyphs = .Some(i)
+                LOCA => places = .Some(i)
+                0x686d_7478 => widths = .Some(i)
+                0x6865_6164 => header = .Some(i)
+                0x6868_6561 => most = .Some(i)
+                _ => ()
+            }
+        }
+        // Fonts of a collection may share them.
+        if glyphs is .Some(g) && places is .Some(p) { if list[g].changed && chunks[g].data.is_empty() {
+            let (shapes, offsets) = outlines(all[starts[g]..starts[g] + list[g].packed])?
+            chunks[g].data = shapes
+            chunks[p].data = offsets
+            if header is .Some(h) { if chunks[h].data.len() > 51 { chunks[h].data[51] = 1 } }
+        } }
+        if widths is .Some(w) && most is .Some(m) && glyphs is .Some(g) && places is .Some(p) { if list[w].changed && chunks[w].data.is_empty() {
+            chunks[w].data = advances(all[starts[w]..starts[w] + list[w].packed], u16_at(chunks[m].data, 34), chunks[g].data, chunks[p].data)
+        } }
+    }
+    .Some(bound(chunks, fonts))
+}
+
+const GLYF: u32 = 0x676c_7966
+const LOCA: u32 = 0x6c6f_6361
+const COLLECTION: u64 = 0x7474_6366
+
+/// Binds tables to a file with these fonts, each with its kind and the tables it has.
+priv fn bound(chunks: [Chunk], fonts: [(u32, Vec<u64>)]) -> Vec<u8> {
+    let many = fonts.len() > 1
+    let head: u64 = if many { 12 + fonts.len() * 4 } else { 0 }
+    for (_, has) in fonts { head += 12 + has.len() * 16 }
+    let starts: Vec<u64> = []
+    let at = head
+    for c in chunks {
+        starts.push(at)
+        at += (c.data.len() + 3) / 4 * 4
+    }
+    let out: Vec<u8> = Vec.with_capacity(at)
+    if many {
+        out.push_u32_be(COLLECTION.to_u32())
+        out.push_u32_be(0x1_0000)
+        out.push_u32_be(fonts.len().to_u32())
+        let from = 12 + fonts.len() * 4
+        for (_, has) in fonts {
+            out.push_u32_be(from.to_u32())
+            from += 12 + has.len() * 16
+        }
+    }
+    for (kind, has) in fonts {
+        out.push_u32_be(kind)
+        out.push_u16_be(has.len().to_u16())
+        for _ in 0..6 { out.push(0) }
+        // Readers look tables up by name, in order.
+        let order = has.clone()
+        order.sort_by_key({ i => chunks[i].tag })
+        for i in order {
+            out.push_u32_be(chunks[i].tag)
+            out.push_u32_be(0)
+            out.push_u32_be(starts[i].to_u32())
+            out.push_u32_be(chunks[i].data.len().to_u32())
+        }
+    }
+    for c in chunks {
+        out.append_move(c.data.clone())
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out
+}
+
+/// Turns outlines back into the tables `glyf` and `loca`, the latter with 32 bits an entry.
+priv fn outlines(b: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let options = u16_at(b, 2)
+    let count = u16_at(b, 4)
+    // The streams follow each other: contours, points, flags, places, composites, boxes, instructions.
+    let strips: Vec<Strip> = []
+    let at: u64 = 36
+    for i in 0..7u64 {
+        let size = u32_at(b, 8 + i * 4)
+        if at + size > b.len() { return .None }
+        strips.push(Strip { from: at, to: at + size })
+        at += size
+    }
+    let overlaps = at
+    let marked = strips[5].from
+    strips[5].from += (count + 31) / 32 * 4
+    let out: Vec<u8> = Vec.with_capacity(b.len() * 2)
+    let places: Vec<u8> = Vec.with_capacity(count * 4 + 4)
+    let xs: Vec<i64> = []
+    let ys: Vec<i64> = []
+    let on: Vec<bool> = []
+    for g in 0..count {
+        places.push_u32_be(out.len().to_u32())
+        let contours = strips[0].pair(b)
+        let boxed = byte_at(b, marked + g / 8) >> (7 - g % 8) & 1 == 1
+        if contours == 0 { continue }
+        out.push_u16_be(contours.to_u16())
+        if contours == 0xffff {
+            for _ in 0..4 { out.push_u16_be(strips[5].pair(b).to_u16()) }
+            let told = false
+            loop {
+                let flags = strips[4].pair(b)
+                if strips[4].from > strips[4].to { return .None }
+                out.push_u16_be(flags.to_u16())
+                told = told || flags & 0x100 != 0
+                let size: u64 = 2 + if flags & 1 != 0 { 4 } else { 2 } + if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 }
+                for _ in 0..size { out.push(strips[4].byte(b).to_u8()) }
+                if flags & 0x20 == 0 { break }
+            }
+            if told { orders(b, mut strips, mut out) }
+        } else {
+            xs.clear()
+            ys.clear()
+            on.clear()
+            let (x, y) = (0i64, 0i64)
+            let ends: Vec<u64> = []
+            for _ in 0..contours {
+                let n = strips[1].short(b)
+                if strips[2].from + n > strips[2].to { return .None }
+                for _ in 0..n {
+                    let flag = strips[2].byte(b)
+                    let (dx, dy) = step(b, flag & 127, mut strips[3])
+                    x += dx
+                    y += dy
+                    xs.push(x)
+                    ys.push(y)
+                    on.push(flag < 128)
+                }
+                ends.push(xs.len())
+            }
+            if boxed { for _ in 0..4 { out.push_u16_be(strips[5].pair(b).to_u16()) } } else {
+                for v in [least(xs), least(ys), -least([-x for x in xs]), -least([-y for y in ys])] { out.push_u16_be((v & 0xffff).to_u16()) }
+            }
+            for e in ends { out.push_u16_be((std.num.max(e, 1) - 1).to_u16()) }
+            orders(b, mut strips, mut out)
+            let over = options & 1 != 0 && byte_at(b, overlaps + g / 8) >> (7 - g % 8) & 1 == 1
+            for i in 0..on.len() { out.push((if on[i] { 1u8 } else { 0 }) | (if over && i == 0 { 0x40 } else { 0 })) }
+            steps(xs, mut out)
+            steps(ys, mut out)
+        }
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    places.push_u32_be(out.len().to_u32())
+    .Some((out, places))
+}
+
+/// Writes how far each number is from the one before.
+priv fn steps(v: [i64], mut out: Vec<u8>) {
+    let before: i64 = 0
+    for n in v {
+        out.push_u16_be(((n - before) & 0xffff).to_u16())
+        before = n
+    }
+}
+
+priv fn least(v: [i64]) -> i64 {
+    if v.is_empty() { return 0 }
+    let m = v[0]
+    for n in v { m = std.num.min(m, n) }
+    m
+}
+
+/// Copies the instructions of a glyph, and how long they are.
+priv fn orders(b: [u8], mut strips: Vec<Strip>, mut out: Vec<u8>) {
+    let n = strips[3].short(b)
+    out.push_u16_be(n.to_u16())
+    for _ in 0..n { out.push(strips[6].byte(b).to_u8()) }
+}
+
+/// How far the next point is, by what its flag says about the bytes that hold it.
+priv fn step(b: [u8], flag: u64, mut s: Strip) -> (i64, i64) {
+    let (x, y): (u64, u64) = if flag < 10 { (0, (flag & 14) << 7 | s.byte(b)) } else if flag < 20 { (((flag - 10) & 14) << 7 | s.byte(b), 0) } else if flag < 84 {
+        let f = flag - 20
+        let c = s.byte(b)
+        (1 + (f & 0x30) + (c >> 4), 1 + ((f & 12) << 2) + (c & 15))
+    } else if flag < 120 {
+        let f = flag - 84
+        let c = s.byte(b)
+        (1 + (f / 12 << 8) + c, 1 + (f % 12 >> 2 << 8) + s.byte(b))
+    } else if flag < 124 {
+        let c = s.byte(b)
+        let d = s.byte(b)
+        (c << 4 | d >> 4, (d & 15) << 8 | s.byte(b))
+    } else {
+        let c = s.pair(b)
+        (c, s.pair(b))
+    }
+    // Where only one of them moves, the sign is its own.
+    let right = flag & 1 == 1
+    let up = if flag < 10 { right } else { flag >> 1 & 1 == 1 }
+    (if right { x.to_i64() } else { 0 - x.to_i64() }, if up { y.to_i64() } else { 0 - y.to_i64() })
+}
+
+/// Fills in the table `hmtx`, whose side bearings are left out where they are the left edge of the glyph.
+priv fn advances(b: [u8], wide: u64, shapes: [u8], places: [u8]) -> Vec<u8> {
+    let s = Strip { from: 0, to: b.len() }
+    let flags = s.byte(b)
+    let count = if places.len() < 4 { 0 } else { places.len() / 4 - 1 }
+    let widths: Vec<u64> = [s.pair(b) for _ in 0..wide]
+    let out: Vec<u8> = []
+    for g in 0..count {
+        let own = g < wide
+        if own { out.push_u16_be(widths[g].to_u16()) }
+        let edge = u32_at(places, g * 4)
+        let known = flags & (if own { 1 } else { 2 }) == 0
+        out.push_u16_be((if known { s.pair(b) } else if u32_at(places, g * 4 + 4) > edge { u16_at(shapes, edge + 2) } else { 0 }).to_u16())
+    }
+    out
+}

@@ -331,16 +331,6 @@ priv fn collated(op: Op, a: bloodmap.Value, b: bloodmap.Value, by: bloodmap.Valu
     }
 }
 
-/// Whether every character of `s` is drawn the way it should be. Scripts that put their letters
-/// together in ways only their fonts know are not, such as those of India and Khmer.
-priv fn is_drawable(s: str) -> bool {
-    for c in s.chars() {
-        let cp: u32 = c
-        if cp >= 0x700 && cp < 0x750 || cp >= 0x780 && cp < 0x8a0 || cp >= 0x900 && cp < 0xe00 || cp >= 0xf00 && cp < 0x10a0 || cp >= 0x1780 && cp < 0x18b0 { return false }
-    }
-    true
-}
-
 /// The icon names in `v`, best first.
 priv fn names_in(v: bloodmap.Value) -> Vec<str> {
     if v is .Image(names) { return names.clone() }
@@ -641,7 +631,8 @@ priv fn unary(op: Op, a: bloodmap.Value) -> bloodmap.Value fails { TypeError } {
         .ToBoolean => .Bool(a.truthy())
         .TypeOf => .Str(type_of(a))
         .Image => .Image(names_in(a))
-        .IsSupported => .Bool(is_drawable(a.text()))
+        // `bloodmap.font` puts the letters of every script together.
+        .IsSupported => .Bool(true)
         .Locale => .Str(a.field("locale").text())
         .ToRgba => {
             let .Some(c0) = made_color(a) else { fail TypeError {} }

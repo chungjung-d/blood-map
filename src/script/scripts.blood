@@ -1,0 +1,197 @@
+/// Which scripts there are whose letters change with what is around them, and what fonts call them.
+namespace bloodmap.script
+
+/// How the letters of a script come together.
+@derive(Copy, Eq)
+pub enum Ways {
+    /// Syllables of the scripts of India, around one consonant, with signs and smaller consonants on every side.
+    Indian
+    Khmer
+    Burmese
+    /// Syllables by the rules for all other scripts that have them.
+    Syllables
+    /// Letters that join their neighbours, and turn into other shapes with them.
+    Joining
+    /// Letters that stand on their own, with marks above and below that have to find their place.
+    Marked
+}
+
+/// A script, by its row in `SCRIPTS`.
+@derive(Copy)
+pub struct Script { row: u64, pub ways: Ways }
+
+/// The first and the last character of scripts, in order, and what fonts call them: by the newest rules
+/// and by older ones. What is not here needs nothing but its characters one after the other.
+const SCRIPTS: [(u32, u32, str, str, Ways); 72] = [
+    (0x591, 0x5ff, "hebr", "", .Marked), (0x700, 0x74f, "syrc", "", .Joining), (0x780, 0x7bf, "thaa", "", .Marked), (0x7c0, 0x7ff, "nko ", "", .Joining), (0x840, 0x85f, "mand", "", .Joining), (0x860, 0x86f, "syrc", "", .Joining)
+    (0x900, 0x97f, "dev2", "deva", .Indian), (0x980, 0x9ff, "bng2", "beng", .Indian), (0xa00, 0xa7f, "gur2", "guru", .Indian)
+    (0xa80, 0xaff, "gjr2", "gujr", .Indian), (0xb00, 0xb7f, "ory2", "orya", .Indian), (0xb80, 0xbff, "tml2", "taml", .Indian)
+    (0xc00, 0xc7f, "tel2", "telu", .Indian), (0xc80, 0xcff, "knd2", "knda", .Indian), (0xd00, 0xd7f, "mlm2", "mlym", .Indian)
+    (0xd80, 0xdff, "sinh", "", .Syllables), (0xe00, 0xe7f, "thai", "", .Marked), (0xe80, 0xeff, "lao ", "", .Marked)
+    (0xf00, 0xfff, "tibt", "", .Syllables), (0x1000, 0x109f, "mym2", "mymr", .Burmese)
+    (0x1700, 0x171f, "tglg", "", .Syllables), (0x1720, 0x173f, "hano", "", .Syllables), (0x1740, 0x175f, "buhd", "", .Syllables)
+    (0x1760, 0x177f, "tagb", "", .Syllables), (0x1780, 0x17ff, "khmr", "", .Khmer), (0x1800, 0x18af, "mong", "", .Joining)
+    (0x1900, 0x194f, "limb", "", .Syllables), (0x1a00, 0x1a1f, "bugi", "", .Syllables), (0x1a20, 0x1aaf, "lana", "", .Syllables)
+    (0x1b00, 0x1b7f, "bali", "", .Syllables), (0x1b80, 0x1bbf, "sund", "", .Syllables), (0x1bc0, 0x1bff, "batk", "", .Syllables)
+    (0x1c00, 0x1c4f, "lepc", "", .Syllables), (0x1cc0, 0x1ccf, "sund", "", .Syllables)
+    (0xa800, 0xa82f, "sylo", "", .Syllables), (0xa840, 0xa87f, "phag", "", .Joining), (0xa880, 0xa8df, "saur", "", .Syllables)
+    (0xa8e0, 0xa8ff, "dev2", "deva", .Indian), (0xa900, 0xa92f, "kali", "", .Syllables), (0xa930, 0xa95f, "rjng", "", .Syllables)
+    (0xa980, 0xa9df, "java", "", .Syllables), (0xa9e0, 0xa9ff, "mym2", "mymr", .Burmese), (0xaa00, 0xaa5f, "cham", "", .Syllables)
+    (0xaa60, 0xaa7f, "mym2", "mymr", .Burmese), (0xaae0, 0xaaff, "mtei", "", .Syllables), (0xabc0, 0xabff, "mtei", "", .Syllables)
+    (0x10ac0, 0x10aff, "mani", "", .Joining), (0x10d00, 0x10d3f, "rohg", "", .Joining), (0x11000, 0x1107f, "brah", "", .Syllables)
+    (0x11080, 0x110cf, "kthi", "", .Syllables), (0x11100, 0x1114f, "cakm", "", .Syllables), (0x11180, 0x111df, "shrd", "", .Syllables)
+    (0x11200, 0x1124f, "khoj", "", .Syllables), (0x11280, 0x112af, "mult", "", .Syllables), (0x112b0, 0x112ff, "sind", "", .Syllables)
+    (0x11300, 0x1137f, "gran", "", .Syllables), (0x11380, 0x113ff, "tutg", "", .Syllables), (0x11400, 0x1147f, "newa", "", .Syllables)
+    (0x11480, 0x114df, "tirh", "", .Syllables), (0x11580, 0x115ff, "sidd", "", .Syllables), (0x11600, 0x1165f, "modi", "", .Syllables)
+    (0x11680, 0x116cf, "takr", "", .Syllables), (0x11700, 0x1174f, "ahom", "", .Syllables), (0x11800, 0x1184f, "dogr", "", .Syllables)
+    (0x11900, 0x1195f, "diak", "", .Syllables), (0x119a0, 0x119ff, "nand", "", .Syllables), (0x11a00, 0x11a4f, "zanb", "", .Syllables)
+    (0x11a50, 0x11aaf, "soyo", "", .Syllables), (0x11c00, 0x11c6f, "bhks", "", .Syllables), (0x11c70, 0x11cbf, "marc", "", .Syllables)
+    (0x11d00, 0x11d8f, "gonm", "", .Syllables), (0x1e900, 0x1e95f, "adlm", "", .Joining)
+]
+
+/// The script of `c`, if it is one whose letters change with what is around them.
+pub fn script_of(c: u32) -> Option<Script> {
+    // Most text is not.
+    if c < 0x591 || (c >= 0x600 && c < 0x700) || (c >= 0x1cd0 && c < 0xa800) || (c >= 0xac00 && c < 0x10ac0) { return .None }
+    let lo: u64 = 0
+    let hi = SCRIPTS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = SCRIPTS[mid]
+        if c < r.0 { hi = mid } else if c > r.1 { lo = mid + 1 } else { return .Some(Script { row: mid, ways: r.4 }) }
+    }
+    .None
+}
+
+/// What fonts call the script, best first.
+pub fn Script.tags(s: Script) -> Vec<str> {
+    let r = SCRIPTS[s.row]
+    if r.3.is_empty() { [r.2.clone()] } else { [r.2.clone(), r.3.clone()] }
+}
+
+/// Its four letters, whatever the rules.
+pub fn Script.name(s: Script) -> str {
+    let r = SCRIPTS[s.row]
+    if r.3.is_empty() { r.2.clone() } else { r.3.clone() }
+}
+
+/// Whether two rows are of one script.
+pub fn Script.is(s: Script, o: Script) -> bool { s.row == o.row || SCRIPTS[s.row].2 == SCRIPTS[o.row].2 }
+
+/// A piece of a text: the characters from `from` to before `to` that come as one, or a single character.
+@derive(Copy)
+pub struct Piece { pub from: u64, pub to: u64, pub script: Option<Script> }
+
+/// Whether `c` belongs to what is before it rather than starting something.
+priv fn hangs_on(c: u32) -> bool {
+    if (c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1cd0 && c <= 0x1cff) { return true }
+    match kind_of(c).0 {
+        MEDIAL | SUBJOINED | FINAL | LATE_REPHA | POSTFIXED | MATRA | NUKTA | VIRAMA | STACKER | KILLER | CONSONANT_KILLER | REORDERING_KILLER | BINDU | VISARGA | CHANT | TONE | MODIFIER | DOUBLER | REGISTER | NUMBER_JOINER | NON_JOINER | JOINER => true
+        _ => false
+    }
+}
+
+/// Whether `c` is a mark above or below the letter before it, in scripts that only have such.
+priv fn stacks(c: u32) -> bool {
+    // Thai and Lao have the same ones, and one vowel each that is half above and half beside.
+    let t = if c >= 0xe80 && c < 0xf00 { c - 0x80 } else { c }
+    is_mark(c) || (c >= 0x7a6 && c <= 0x7b0) || t == 0xe31 || t == 0xe33 || (t >= 0xe34 && t <= 0xe3c) || (t >= 0xe47 && t <= 0xe4e)
+}
+
+/// Whether the syllable from `from` on goes on with the letter at `i`, which could start one of its own.
+priv fn goes_on(cps: [u32], from: u64, i: u64) -> bool {
+    let j = i - 1
+    let first = kind_of(cps[from]).0
+    if i == from + 1 && (first == REPHA || first == PREFIXED || first == WITH_STACKER) { return true }
+    // A joiner does not come between a sign that stacks and what it stacks.
+    if cps[j] == 0x200d && j > from { j -= 1 }
+    if kind_of(cps[j]).0 == NUKTA && j > from { j -= 1 }
+    let k = kind_of(cps[j]).0
+    if k != VIRAMA && k != STACKER { return false }
+    // A sign for a vowel ends the stack, and so does one that says so.
+    for n in from..j { if kind_of(cps[n]).0 == MATRA { return false } }
+    let c = kind_of(cps[i]).0
+    c == CONSONANT || c == DEAD || c == WITH_STACKER || c == HEAD || c == PLACEHOLDER || (c == VOWEL && (j == from + 1 || k == STACKER))
+}
+
+/// Cuts `cps` into pieces that fonts make one shape of: syllables, or whole words where all letters join.
+pub fn pieces(cps: [u32]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    while i < cps.len() {
+        let from = i
+        let script = script_of(cps[i])
+        i += 1
+        let .Some(s) = script else {
+            out.push(Piece { from, to: i, script })
+            continue
+        }
+        while i < cps.len() {
+            let c = cps[i]
+            let other = script_of(c)
+            if other is .Some(o) { if !o.is(s) { break } } else if !hangs_on(c) { break }
+            if s.ways == .Marked {
+                if !stacks(c) { break }
+            } else if s.ways == .Joining {
+                // Words: letters, their marks and what joins them.
+                if joining_of(c) == 0 && !hangs_on(c) && c != 0x200c { break }
+            } else if !hangs_on(c) && !goes_on(cps, from, i) { break }
+            i += 1
+        }
+        // Without marks nothing has to come together.
+        out.push(Piece { from, to: i, script: if s.ways == .Marked && i == from + 1 { .None } else { script } })
+    }
+    out
+}
+
+/// What to ask a font for to get piece `p` of `cps`: its characters, and in front of them a joiner where it
+/// matters that they stand inside a word.
+pub fn Piece.text(p: Piece, cps: [u32]) -> str {
+    let out = ""
+    if p.script is .Some(s) {
+        // Only Bengali has signs that look different at the start.
+        if p.from > 0 && s.name() == "beng" && cps[p.from..p.to].any({ c => kind_of(c).1 == LEFT || kind_of(c).1 == LEFT_RIGHT }) {
+            if script_of(cps[p.from - 1]) is .Some(o) { if o.is(s) { push(mut out, 0x200d) } }
+        }
+    }
+    for c in cps[p.from..p.to] { push(mut out, c) }
+    out
+}
+
+/// The script of any character, by four letters, as far as it takes a font of its own to show it; "" for others.
+pub fn family_of(c: u32) -> str {
+    if script_of(c) is .Some(s) { return s.name() }
+    for (from, to, name) in FAMILIES { if c >= from && c <= to { return name.clone() } }
+    ""
+}
+
+const FAMILIES: [(u32, u32, str); 28] = [
+    (0x530, 0x58f, "armn"), (0x590, 0x590, "hebr"), (0x600, 0x6ff, "arab"), (0x750, 0x77f, "arab"), (0x870, 0x8ff, "arab")
+    (0x10a0, 0x10ff, "geor"), (0x1100, 0x11ff, "hang"), (0x1200, 0x139f, "ethi"), (0x1c90, 0x1cbf, "geor"), (0x2d00, 0x2d2f, "geor")
+    (0x2d80, 0x2ddf, "ethi"), (0x2e80, 0x2fff, "hani"), (0x3000, 0x303f, "kana"), (0x3040, 0x30ff, "kana"), (0x3100, 0x312f, "hani"), (0x3130, 0x318f, "hang")
+    (0x31a0, 0x31ef, "hani"), (0x31f0, 0x31ff, "kana"), (0x3200, 0x9fff, "hani"), (0xa960, 0xa97f, "hang"), (0xab00, 0xab2f, "ethi"), (0xac00, 0xd7ff, "hang")
+    (0xf900, 0xfaff, "hani"), (0xfb13, 0xfb17, "armn"), (0xfb1d, 0xfb4f, "hebr"), (0xfb50, 0xfeff, "arab"), (0xff00, 0xffef, "kana"), (0x20000, 0x3ffff, "hani")
+]
+
+/// Whether there is anything in `cps` that a font has to put together.
+pub fn is_complex(cps: [u32]) -> bool { cps.any({ c => script_of(c).is_some() }) }
+
+test "words come apart into syllables" {
+    comes_to("हिन्दी", 2)
+    comes_to("क्षत्रिय", 3)
+    comes_to("မြန်မာ", 3)
+    comes_to("កម្ពុជា", 3)
+    comes_to("ab", 2)
+    // Letters with marks are one piece each.
+    comes_to("น้ำปี่", 2)
+    comes_to("שָׁלוֹם", 4)
+}
+
+priv fn comes_to(s: str, n: u64) {
+    let cps: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        cps.push(cp)
+    }
+    assert pieces(cps).len() == n
+}

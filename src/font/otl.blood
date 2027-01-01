@@ -1,0 +1,797 @@
+/// OpenType layout: the tables in which fonts say which glyphs take the place of others and where they
+/// go (GSUB, GPOS and GDEF). Everything a font says is checked against the size of its tables: what
+/// points past their end reads as 0.
+namespace bloodmap.font
+
+/// The layout tables of a font, empty where it has none. `morx` and `kerx` are Apple's own.
+pub struct Tables { gsub: Vec<u8>, gpos: Vec<u8>, gdef: Vec<u8>, morx: Vec<u8>, kerx: Vec<u8> }
+
+/// One glyph of a text on its way to its shape.
+@derive(Copy)
+pub struct Letter {
+    pub id: u32
+    /// The character it came from.
+    pub code: u32
+    /// What it is to whoever sorts the letters of a syllable, and where in it it belongs.
+    pub kind: u32 = 0
+    pub place: u32 = 0
+    /// The features that apply to it, one bit each.
+    pub mask: u32 = std.u32.MAX
+    /// The ligature it is, or stands on, and for a mark the part of it that it stands on.
+    pub lig: u32 = 0
+    pub part: u32 = 0
+    /// Of how many parts it is the ligature.
+    pub parts: u32 = 1
+    /// Whether it is another glyph than at first, made of several, or one of several made of one.
+    pub changed: bool = false
+    pub joined: bool = false
+    pub split: bool = false
+    /// Font units: how far it is moved, and how far the next one is from here.
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub advance: i64 = 0
+    /// The letter it is fixed to, if any, which `x` and `y` are then relative to.
+    pub host: Option<u64> = .None
+}
+
+/// The letters of a text, and how much may still be done to them: a font could go on for ever.
+pub struct Work { pub run: Vec<Letter>, pub ligatures: u32 = 0, pub left: u64 = 200_000 }
+
+/// The most glyphs a piece of text may become.
+const LONGEST: u64 = 2048
+const NON_JOINER_CODE: u32 = 0x200c
+const JOINER_CODE: u32 = 0x200d
+
+/// How a lookup is applied.
+@derive(Copy)
+priv struct Way {
+    /// It moves glyphs rather than replacing them.
+    moves: bool
+    /// What it passes over: the lookup's flags and, when they say so, its set of marks.
+    flag: u64 = 0
+    set: u64 = 0
+    mask: u32 = std.u32.MAX
+    /// Joiners between letters do not keep rules from applying.
+    loose: bool = true
+    /// The text runs to the left.
+    leftward: bool = false
+    depth: u32 = 0
+}
+
+/// The table of `face` called `name`.
+priv fn table_of(face: text.font.Face, name: str) -> Vec<u8> {
+    let n = tag(name)
+    match face.table_bytes(text.font.Tag.from_u32(n.to_u32())) {
+        .Some(t) => t.to_vec()
+        .None => []
+    }
+}
+
+pub fn Tables.of(face: text.font.Face) -> Tables { Tables { gsub: table_of(face, "GSUB"), gpos: table_of(face, "GPOS"), gdef: table_of(face, "GDEF"), morx: table_of(face, "morx"), kerx: table_of(face, "kerx") } }
+
+priv fn Tables.book(t: Tables, moves: bool) -> [u8] from { t } { if moves { t.gpos } else { t.gsub } }
+
+pub fn u16_at(b: [u8], at: u64) -> u64 { if at + 1 < b.len() { b[at].to_u64() << 8 | b[at + 1].to_u64() } else { 0 } }
+
+pub fn i16_at(b: [u8], at: u64) -> i64 {
+    let v = u16_at(b, at).to_i64()
+    if v >= 0x8000 { v - 0x10000 } else { v }
+}
+
+pub fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) << 16 | u16_at(b, at + 2) }
+
+/// A tag such as "liga" as the number that tables hold.
+pub fn tag(s: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..s.len() { out = out << 8 | s.byte(i).to_u64() }
+    out
+}
+
+/// The script of `tags` the font says something about, first ones first: where its rules start in the
+/// table, and which one it was. "DFLT" is the last resort.
+pub fn Tables.script(t: Tables, moves: bool, tags: [str]) -> Option<(u64, u64)> {
+    let b = t.book(moves)
+    let list = u16_at(b, 4)
+    if list == 0 { return .None }
+    let count = u16_at(b, list)
+    for n in 0..tags.len() + 1 {
+        let want = if n < tags.len() { tag(tags[n]) } else { tag("DFLT") }
+        for i in 0..count {
+            let at = list + 2 + i * 6
+            if u32_at(b, at) != want { continue }
+            let script = list + u16_at(b, at + 4)
+            let usual = u16_at(b, script)
+            // Without rules for no language in particular, the first language has to do.
+            let of = if usual != 0 { usual } else { u16_at(b, script + 8) }
+            if of != 0 { return .Some((script + of, want)) }
+        }
+    }
+    .None
+}
+
+/// The lookups of feature `name` for the rules at `rules`, added to `out` for letters with `mask`.
+pub fn Tables.feature(t: Tables, moves: bool, rules: u64, name: str, mask: u32, mut out: Vec<(u64, u32)>) {
+    let b = t.book(moves)
+    let features = u16_at(b, 6)
+    let want = tag(name)
+    let count = u16_at(b, rules + 4)
+    for i in 0..count {
+        let n = u16_at(b, rules + 6 + i * 2)
+        let at = features + 2 + n * 6
+        if u32_at(b, at) != want { continue }
+        let f = features + u16_at(b, at + 4)
+        for k in 0..u16_at(b, f + 2) { out.push((u16_at(b, f + 4 + k * 2), mask)) }
+        return
+    }
+}
+
+/// Where in the coverage table at `at` glyph `id` is.
+priv fn covered(b: [u8], at: u64, id: u32) -> Option<u64> {
+    let g = id.to_u64()
+    let n = u16_at(b, at + 2)
+    let wide: u64 = if u16_at(b, at) == 1 { 2 } else if u16_at(b, at) == 2 { 6 } else { return .None }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let e = at + 4 + mid * wide
+        let first = u16_at(b, e)
+        let last = if wide == 2 { first } else { u16_at(b, e + 2) }
+        if g < first { hi = mid } else if g > last { lo = mid + 1 } else { return .Some(if wide == 2 { mid } else { u16_at(b, e + 4) + g - first }) }
+    }
+    .None
+}
+
+/// The class of glyph `id` in the class table at `at`.
+priv fn class_in(b: [u8], at: u64, id: u32) -> u64 {
+    let g = id.to_u64()
+    let form = u16_at(b, at)
+    if form == 1 {
+        let first = u16_at(b, at + 2)
+        return if g >= first && g < first + u16_at(b, at + 4) { u16_at(b, at + 6 + (g - first) * 2) } else { 0 }
+    }
+    if form != 2 { return 0 }
+    let lo: u64 = 0
+    let hi = u16_at(b, at + 2)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let e = at + 4 + mid * 6
+        if g < u16_at(b, e) { hi = mid } else if g > u16_at(b, e + 2) { lo = mid + 1 } else { return u16_at(b, e + 4) }
+    }
+    0
+}
+
+const BASE: u64 = 1
+const LIGATURE: u64 = 2
+const MARK: u64 = 3
+
+/// Whether a glyph is a base, a ligature or a mark.
+pub fn Tables.class_of(t: Tables, l: Letter) -> u64 {
+    let classes = u16_at(t.gdef, 4)
+    if classes != 0 { return class_in(t.gdef, classes, l.id) }
+    if l.joined { return LIGATURE }
+    let c: Option<std.text.Char> = std.text.Char.check(l.code)
+    if c is .Some(k) { if std.text.mark_kind(k) is .Some(.Nonspacing) { return MARK } }
+    BASE
+}
+
+/// Whether lookups like `w` look past `l` as if it were not there.
+priv fn Tables.passes(t: Tables, l: Letter, w: Way) -> bool {
+    if w.flag & 0xff1e == 0 { return false }
+    let class = t.class_of(l)
+    if (class == BASE && w.flag & 2 != 0) || (class == LIGATURE && w.flag & 4 != 0) { return true }
+    if class != MARK { return false }
+    if w.flag & 8 != 0 { return true }
+    if w.flag & 16 != 0 {
+        let sets = u16_at(t.gdef, 12)
+        return sets == 0 || w.set >= u16_at(t.gdef, sets + 2) || covered(t.gdef, sets + u32_at(t.gdef, sets + 4 + w.set * 4), l.id).is_none()
+    }
+    let only = w.flag >> 8
+    only != 0 && class_in(t.gdef, u16_at(t.gdef, 10), l.id) != only
+}
+
+/// What a rule asks of a glyph: `value` is its number, its class in the table at `at`, or where there is
+/// a coverage table, from `at` on.
+@derive(Copy)
+priv enum Ask { Glyph, Class(u64), Within(u64), Any }
+
+priv fn meets(b: [u8], ask: Ask, value: u64, id: u32) -> bool {
+    match ask {
+        .Glyph => id.to_u64() == value
+        .Class(at) => class_in(b, at, id) == value
+        .Within(at) => covered(b, at + value, id).is_some()
+        .Any => true
+    }
+}
+
+/// The next letter after `i`, or before it, that a rule has to do with, if it is what the rule asks for.
+/// Around the letters that a rule is about, `beside` them, it matters less what joiners there are.
+priv fn Tables.find(t: Tables, run: [Letter], i: u64, ahead: bool, w: Way, beside: bool, ask: Ask, value: u64) -> Option<u64> {
+    let b = t.book(w.moves)
+    let j = i
+    while true {
+        if ahead {
+            j += 1
+            if j >= run.len() { return .None }
+        } else {
+            if j == 0 { return .None }
+            j -= 1
+        }
+        let l = run[j]
+        if t.passes(l, w) { continue }
+        if (beside || l.mask & w.mask != 0) && meets(b, ask, value, l.id) {
+            if !(ask is .Any) || !is_passable(l, w, beside) { return .Some(j) }
+        }
+        if !is_passable(l, w, beside) { return .None }
+    }
+    .None
+}
+
+/// Whether `l` is a joiner that nobody needs to notice.
+priv fn is_passable(l: Letter, w: Way, beside: bool) -> bool {
+    if l.changed { return false }
+    if l.code == JOINER_CODE { return beside || w.loose || w.moves }
+    l.code == NON_JOINER_CODE && ((beside && w.loose) || w.moves)
+}
+
+/// Applies `lookups`, each to the letters that share a bit with its mask, in the order of the font.
+pub fn Tables.apply(t: Tables, mut work: Work, moves: bool, move lookups: Vec<(u64, u32)>, loose: bool, leftward: bool) {
+    lookups.sort_by_key({ l => l.0 })
+    let n: u64 = 0
+    while n < lookups.len() {
+        let (lookup, mask) = lookups[n]
+        n += 1
+        while n < lookups.len() && lookups[n].0 == lookup {
+            mask = mask | lookups[n].1
+            n += 1
+        }
+        t.sweep(mut work, lookup, Way { moves, mask, loose, leftward })
+    }
+}
+
+/// Where lookup `n` starts, its type and its flags.
+priv fn lookup_at(b: [u8], n: u64) -> Option<u64> {
+    let list = u16_at(b, 8)
+    if list == 0 || n >= u16_at(b, list) { return .None }
+    let at = list + u16_at(b, list + 2 + n * 2)
+    if at + 6 <= b.len() { .Some(at) } else { .None }
+}
+
+priv fn with_flags(b: [u8], at: u64, w: Way) -> Way {
+    let flag = u16_at(b, at + 2)
+    Way { flag, set: if flag & 16 != 0 { u16_at(b, at + 6 + u16_at(b, at + 4) * 2) } else { 0 }, ..w }
+}
+
+/// One lookup, over the whole text.
+priv fn Tables.sweep(t: Tables, mut work: Work, lookup: u64, way: Way) {
+    let b = t.book(way.moves)
+    let .Some(at) = lookup_at(b, lookup) else { return }
+    let w = with_flags(b, at, way)
+    let kind = u16_at(b, at)
+    if kind == 7 && !w.moves && u16_at(b, at + 4) > 0 { kind = u16_at(b, at + u16_at(b, at + 6) + 2) }
+    if kind == 8 && !w.moves {
+        // The only one that goes backwards.
+        let i = work.run.len()
+        while i > 0 {
+            i -= 1
+            if work.run[i].mask & w.mask != 0 && !t.passes(work.run[i], w) { let _ = t.once(mut work, at, i, w) }
+        }
+        return
+    }
+    let i: u64 = 0
+    while i < work.run.len() {
+        if work.left == 0 { return }
+        if work.run[i].mask & w.mask != 0 && !t.passes(work.run[i], w) {
+            if t.once(mut work, at, i, w) is .Some(next) {
+                i = std.num.max(next, i + 1)
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+/// Applies the lookup at `at` to letter `i`, if one of its subtables fits. Gives the letter to go on with.
+priv fn Tables.once(t: Tables, mut work: Work, at: u64, i: u64, w: Way) -> Option<u64> {
+    let b = t.book(w.moves)
+    if work.left == 0 || w.depth > 8 { return .None }
+    work.left -= 1
+    let kind = u16_at(b, at)
+    for n in 0..u16_at(b, at + 4) {
+        let sub = at + u16_at(b, at + 6 + n * 2)
+        let k = kind
+        if kind == (if w.moves { 9 } else { 7 }) {
+            k = u16_at(b, sub + 2)
+            sub += u32_at(b, sub + 4)
+        }
+        let got: Option<u64> = if w.moves {
+            match k {
+                1 | 2 | 3 | 4 | 5 | 6 => t.place(mut work, sub, k, i, w)
+                7 => t.context(mut work, sub, i, w, false)
+                8 => t.context(mut work, sub, i, w, true)
+                _ => .None
+            }
+        } else {
+            match k {
+                1 | 2 | 3 | 4 | 8 => t.replace(mut work, sub, k, i, w)
+                5 => t.context(mut work, sub, i, w, false)
+                6 => t.context(mut work, sub, i, w, true)
+                _ => .None
+            }
+        }
+        if got.is_some() { return got }
+    }
+    .None
+}
+
+/// Takes element `i` out, or puts one in there, where there is such a place.
+pub fn cut<T>(mut v: Vec<T>, i: u64) { let _: Option<T> = try v.remove(i) }
+pub fn put<T>(mut v: Vec<T>, i: u64, move x: T) { let _: Option<()> = try v.insert(i, move x) }
+
+fn Letter.become(mut l: Letter, id: u64) {
+    l.id = id.to_u32()
+    l.changed = true
+}
+
+priv fn Tables.replace(t: Tables, mut work: Work, sub: u64, kind: u64, i: u64, w: Way) -> Option<u64> {
+    let b = t.book(false)
+    let id = work.run[i].id
+    let form = u16_at(b, sub)
+    let n = covered(b, sub + u16_at(b, sub + 2), id)?
+    match kind {
+        1 => {
+            if form == 2 && n >= u16_at(b, sub + 4) { return .None }
+            work.run[i].become(if form == 1 { (id.to_u64() + u16_at(b, sub + 4)) & 0xffff } else { u16_at(b, sub + 6 + n * 2) })
+            .Some(i + 1)
+        }
+        2 => {
+            let at = sub + u16_at(b, sub + 6 + n * 2)
+            let count = u16_at(b, at)
+            if work.run.len() + count > LONGEST { return .None }
+            if count == 0 {
+                cut(mut work.run, i)
+                return .Some(i)
+            }
+            let first = work.run[i]
+            for k in 0..count {
+                let l = first
+                l.become(u16_at(b, at + 2 + k * 2))
+                if count > 1 {
+                    l.split = true
+                    if first.lig == 0 { l.part = k.to_u32() }
+                }
+                if k == 0 { work.run[i] = l } else { put(mut work.run, i + k, l) }
+            }
+            .Some(i + count)
+        }
+        3 => {
+            let at = sub + u16_at(b, sub + 6 + n * 2)
+            if u16_at(b, at) == 0 { return .None }
+            work.run[i].become(u16_at(b, at + 2))
+            .Some(i + 1)
+        }
+        4 => {
+            let set = sub + u16_at(b, sub + 6 + n * 2)
+            for k in 0..u16_at(b, set) {
+                let at = set + u16_at(b, set + 2 + k * 2)
+                let count = u16_at(b, at + 2)
+                if count == 0 || count > 64 { continue }
+                let parts: Vec<u64> = [i]
+                while parts.len() < count {
+                    let .Some(j) = t.find(work.run, parts[parts.len() - 1], true, w, false, .Glyph, u16_at(b, at + 4 + (parts.len() - 1) * 2)) else { break }
+                    if !hangs_with(work.run[i], work.run[j]) { break }
+                    parts.push(j)
+                }
+                if parts.len() < count { continue }
+                return .Some(t.ligate(mut work, parts, u16_at(b, at)))
+            }
+            .None
+        }
+        _ => {
+            // In reverse, with the letters around: first those before, nearest first.
+            let back = u16_at(b, sub + 4)
+            let j = i
+            for k in 0..back { j = t.find(work.run, j, false, w, true, .Within(sub), u16_at(b, sub + 6 + k * 2))? }
+            let at = sub + 6 + back * 2
+            let ahead = u16_at(b, at)
+            j = i
+            for k in 0..ahead { j = t.find(work.run, j, true, w, true, .Within(sub), u16_at(b, at + 2 + k * 2))? }
+            work.run[i].become(u16_at(b, at + 4 + ahead * 2 + n * 2))
+            .Some(i)
+        }
+    }
+}
+
+/// Whether two letters may become one: marks on different parts of a ligature do not.
+priv fn hangs_with(first: Letter, l: Letter) -> bool {
+    if first.lig != 0 && first.part != 0 { return l.lig == first.lig && l.part == first.part }
+    l.lig == 0 || l.part == 0 || l.lig == first.lig
+}
+
+/// Makes the letters at `parts` the one glyph `id`. Marks between them remember on which part they stand.
+priv fn Tables.ligate(t: Tables, mut work: Work, parts: [u64], id: u64) -> u64 {
+    let n = parts.len()
+    let marks = 0u64
+    for k in 1..n { if t.class_of(work.run[parts[k]]) == MARK { marks += 1 } }
+    let first = t.class_of(work.run[parts[0]])
+    // A base that takes its marks in, or marks that become one, stay what they were.
+    let whole = !(marks + 1 == n && (first == MARK || first == BASE))
+    let serial: u32 = 0
+    if whole {
+        work.ligatures += 1
+        serial = work.ligatures
+    }
+    let last = work.run[parts[0]]
+    let so_far = last.parts
+    for k in 1..n + 1 {
+        let end = if k < n { parts[k] } else { work.run.len() }
+        for j in parts[k - 1] + 1..end {
+            if k == n && (last.lig == 0 || work.run[j].lig != last.lig || work.run[j].part == 0) { break }
+            if whole {
+                let p = work.run[j].part
+                work.run[j].part = so_far - last.parts + std.num.min(if p == 0 { last.parts } else { p }, last.parts)
+                work.run[j].lig = serial
+            }
+        }
+        if k < n {
+            last = work.run[parts[k]]
+            so_far += last.parts
+        }
+    }
+    let at = parts[0]
+    work.run[at].become(id)
+    work.run[at].joined = true
+    work.run[at].split = false
+    if whole {
+        work.run[at].parts = so_far
+        work.run[at].lig = serial
+        work.run[at].part = 0
+    }
+    for k in 1..n { cut(mut work.run, parts[n - k]) }
+    parts[n - 1] + 2 - n
+}
+
+/// Rules that depend on the letters around: what they do is in other lookups.
+priv fn Tables.context(t: Tables, mut work: Work, sub: u64, i: u64, w: Way, chained: bool) -> Option<u64> {
+    let b = t.book(w.moves)
+    let form = u16_at(b, sub)
+    if form == 3 {
+        // One rule, which starts with the first letter.
+        let at = sub + 2
+        let found = t.fits(work.run, at, i, w, chained, [.Within(sub), .Within(sub), .Within(sub)], true)?
+        return .Some(t.carry_out(mut work, move found, w))
+    }
+    let n = covered(b, sub + u16_at(b, sub + 2), work.run[i].id)?
+    let asks: [Ask; 3] = [.Glyph, .Glyph, .Glyph]
+    let sets = sub + 4
+    if form == 2 {
+        if chained {
+            asks = [.Class(sub + u16_at(b, sub + 4)), .Class(sub + u16_at(b, sub + 6)), .Class(sub + u16_at(b, sub + 8))]
+            sets = sub + 10
+            n = class_in(b, sub + u16_at(b, sub + 6), work.run[i].id)
+        } else {
+            asks = [.Any, .Class(sub + u16_at(b, sub + 4)), .Any]
+            sets = sub + 6
+            n = class_in(b, sub + u16_at(b, sub + 4), work.run[i].id)
+        }
+    } else if form != 1 { return .None }
+    if n >= u16_at(b, sets) || u16_at(b, sets + 2 + n * 2) == 0 { return .None }
+    let set = sub + u16_at(b, sets + 2 + n * 2)
+    for k in 0..u16_at(b, set) {
+        let at = set + u16_at(b, set + 2 + k * 2)
+        let found = t.fits(work.run, at, i, w, chained, asks, false)
+        if move found is .Some(f) { return .Some(t.carry_out(mut work, move f, w)) }
+    }
+    .None
+}
+
+/// A rule that fits: the letters it is about, how many things it does to them, and where those are listed.
+priv struct Fit { parts: Vec<u64>, count: u64, records: u64 }
+
+/// Whether the rule at `at0` fits around letter `i`. `asks` are for the letters before, those in the middle and those after.
+/// The first letter is in the rule itself only if `first`.
+priv fn Tables.fits(t: Tables, run: [Letter], at0: u64, i: u64, w: Way, chained: bool, asks: [Ask; 3], first: bool) -> Option<Fit> {
+    let b = t.book(w.moves)
+    let at = at0
+    if chained {
+        let back = u16_at(b, at)
+        let j = i
+        for k in 0..back { j = t.find(run, j, false, w, true, asks[0], u16_at(b, at + 2 + k * 2))? }
+        at += 2 + back * 2
+    }
+    let count = u16_at(b, at)
+    if count == 0 || count > 64 { return .None }
+    // Without a chain, the number of things to do comes before the letters.
+    let list = if chained { at + 2 } else { at + 4 }
+    let skipped: u64 = if first { 0 } else { 1 }
+    if first && !meets(b, asks[1], u16_at(b, list), run[i].id) { return .None }
+    let parts: Vec<u64> = [i]
+    for k in 1..count { parts.push(t.find(run, parts[k - 1], true, w, false, asks[1], u16_at(b, list + (k - skipped) * 2))?) }
+    let end = list + (count - skipped) * 2
+    if !chained { return .Some(Fit { parts, count: u16_at(b, at + 2), records: end }) }
+    let ahead = u16_at(b, end)
+    let j = parts[count - 1]
+    for k in 0..ahead { j = t.find(run, j, true, w, true, asks[2], u16_at(b, end + 2 + k * 2))? }
+    let todo = end + 2 + ahead * 2
+    .Some(Fit { parts, count: u16_at(b, todo), records: todo + 2 })
+}
+
+/// Does what a rule says to the letters it fits. Gives the letter after them.
+priv fn Tables.carry_out(t: Tables, mut work: Work, move found: Fit, w: Way) -> u64 {
+    let b = t.book(w.moves)
+    let at = found.parts.clone()
+    let end = at[at.len() - 1] + 1
+    for k in 0..found.count {
+        let record = found.records + k * 4
+        let which = u16_at(b, record)
+        if which >= at.len() { continue }
+        let .Some(lookup) = lookup_at(b, u16_at(b, record + 2)) else { continue }
+        let before = work.run.len()
+        if at[which] >= before { continue }
+        let _ = t.once(mut work, lookup, at[which], with_flags(b, lookup, Way { depth: w.depth + 1, ..w }))
+        let after = work.run.len()
+        if after == before { continue }
+        if after > before {
+            let more = after - before
+            end += more
+            for m in which + 1..at.len() { at[m] += more }
+            for m in 0..more { put(mut at, which + 1 + m, at[which] + 1 + m) }
+        } else {
+            let fewer = before - after
+            end = std.num.max(end - std.num.min(end, fewer), at[which])
+            // The letters right after it are the ones that it took in.
+            for m in 0..fewer { if which + 1 < at.len() { cut(mut at, which + 1) } }
+            for m in which + 1..at.len() { at[m] -= std.num.min(at[m], fewer) }
+        }
+    }
+    end
+}
+
+/// A record of how far to move a glyph, with the fields that `form` says it has: how far to the side and
+/// up, and how much to add to its width.
+priv fn moved_by(b: [u8], at0: u64, form: u64) -> (i64, i64, i64) {
+    let at = at0
+    let out: [i64; 3] = [0, 0, 0]
+    for k in 0..3u64 {
+        if form >> k & 1 != 0 {
+            out[k] = i16_at(b, at)
+            at += 2
+        }
+    }
+    (out[0], out[1], out[2])
+}
+
+/// How many bytes such a record takes.
+priv fn bytes_in(form: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..8u64 { n += (form >> k & 1) * 2 }
+    n
+}
+
+fn Letter.move_by(mut l: Letter, by: (i64, i64, i64)) {
+    l.x += by.0
+    l.y += by.1
+    l.advance += by.2
+}
+
+priv fn anchor(b: [u8], at: u64) -> (i64, i64) { (i16_at(b, at + 2), i16_at(b, at + 4)) }
+
+priv fn Tables.place(t: Tables, mut work: Work, sub: u64, kind: u64, i: u64, w: Way) -> Option<u64> {
+    let b = t.book(true)
+    let id = work.run[i].id
+    let form = u16_at(b, sub)
+    let n = covered(b, sub + u16_at(b, sub + 2), id)?
+    match kind {
+        1 => {
+            let fields = u16_at(b, sub + 4)
+            if form == 2 && n >= u16_at(b, sub + 6) { return .None }
+            work.run[i].move_by(moved_by(b, if form == 1 { sub + 6 } else { sub + 8 + n * bytes_in(fields) }, fields))
+            .Some(i + 1)
+        }
+        2 => {
+            let j = t.find(work.run, i, true, w, false, .Any, 0)?
+            let second = work.run[j].id
+            let (f1, f2) = (u16_at(b, sub + 4), u16_at(b, sub + 6))
+            let (w1, w2) = (bytes_in(f1), bytes_in(f2))
+            let at: u64 = 0
+            if form == 1 {
+                let set = sub + u16_at(b, sub + 10 + n * 2)
+                let lo: u64 = 0
+                let hi = u16_at(b, set)
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    let e = set + 2 + mid * (2 + w1 + w2)
+                    let g = u16_at(b, e)
+                    if g < second.to_u64() { lo = mid + 1 } else if g > second.to_u64() { hi = mid } else {
+                        at = e + 2
+                        break
+                    }
+                }
+                if at == 0 { return .None }
+            } else if form == 2 {
+                let c1 = class_in(b, sub + u16_at(b, sub + 8), id)
+                let c2 = class_in(b, sub + u16_at(b, sub + 10), second)
+                if c1 >= u16_at(b, sub + 12) || c2 >= u16_at(b, sub + 14) { return .None }
+                at = sub + 16 + (c1 * u16_at(b, sub + 14) + c2) * (w1 + w2)
+            } else { return .None }
+            work.run[i].move_by(moved_by(b, at, f1))
+            work.run[j].move_by(moved_by(b, at + w1, f2))
+            .Some(if f2 != 0 { j + 1 } else { j })
+        }
+        3 => {
+            // Where the letter before lets go is where this one takes hold.
+            let entry = u16_at(b, sub + 6 + n * 4)
+            if entry == 0 { return .None }
+            let j = t.find(work.run, i, false, w, false, .Any, 0)?
+            let m = covered(b, sub + u16_at(b, sub + 2), work.run[j].id)?
+            let exit = u16_at(b, sub + 8 + m * 4)
+            if exit == 0 { return .None }
+            let (ex, ey) = anchor(b, sub + exit)
+            let (nx, ny) = anchor(b, sub + entry)
+            if w.leftward {
+                let d = ex + work.run[j].x
+                work.run[j].advance -= d
+                work.run[j].x -= d
+                work.run[i].advance = nx + work.run[i].x
+            } else {
+                work.run[j].advance = ex + work.run[j].x
+                let d = nx + work.run[i].x
+                work.run[i].advance -= d
+                work.run[i].x -= d
+            }
+            // Up and down, one follows the other.
+            if w.flag & 1 != 0 {
+                work.run[j].y += ny - ey
+                work.run[j].host = .Some(i | FOLLOWS)
+            } else {
+                work.run[i].y += ey - ny
+                work.run[i].host = .Some(j | FOLLOWS)
+            }
+            .Some(i + 1)
+        }
+        _ => {
+            // A mark goes on a base, a part of a ligature or another mark.
+            let j: u64 = 0
+            if kind == 6 {
+                j = t.find(work.run, i, false, Way { flag: w.flag & ~14u64, loose: false, ..w }, false, .Any, 0)?
+                let (a, c) = (work.run[i], work.run[j])
+                if t.class_of(c) != MARK { return .None }
+                let same = if a.lig == c.lig { a.lig == 0 || a.part == c.part } else { (a.lig > 0 && a.part == 0) || (c.lig > 0 && c.part == 0) }
+                if !same { return .None }
+            } else {
+                j = i
+                while true {
+                    j = t.find(work.run, j, false, Way { flag: 8, loose: false, ..w }, false, .Any, 0)?
+                    // Of one that became several, marks go on the first, or on one that is made for them.
+                    let c = work.run[j]
+                    if kind == 4 && c.split && c.part > 0 && j > 0 && work.run[j - 1].split && work.run[j - 1].part + 1 == c.part && covered(b, sub + u16_at(b, sub + 4), c.id).is_none() { continue }
+                    break
+                }
+            }
+            let host = covered(b, sub + u16_at(b, sub + 4), work.run[j].id)?
+            let classes = u16_at(b, sub + 6)
+            let marks = sub + u16_at(b, sub + 8)
+            let hosts = sub + u16_at(b, sub + 10)
+            let class = u16_at(b, marks + 2 + n * 4)
+            if n >= u16_at(b, marks) || class >= classes || host >= u16_at(b, hosts) { return .None }
+            let from = hosts
+            let row = host
+            if kind == 5 {
+                from = hosts + u16_at(b, hosts + 2 + host * 2)
+                let parts = u16_at(b, from)
+                if parts == 0 { return .None }
+                let (a, c) = (work.run[i], work.run[j])
+                row = if c.lig != 0 && a.lig == c.lig && a.part > 0 { std.num.min(a.part.to_u64(), parts) - 1 } else { parts - 1 }
+            }
+            let to = u16_at(b, from + 2 + (row * classes + class) * 2)
+            if to == 0 { return .None }
+            let (bx, by) = anchor(b, from + to)
+            let (mx, my) = anchor(b, marks + u16_at(b, marks + 4 + n * 4))
+            work.run[i].x = bx - mx
+            work.run[i].y = by - my
+            work.run[i].host = .Some(j)
+            .Some(i + 1)
+        }
+    }
+}
+
+/// Set in the number of a host that is only followed up and down.
+const FOLLOWS: u64 = 0x8000_0000
+
+/// Makes the places of letters that are fixed to others places of their own.
+pub fn settle(mut run: Vec<Letter>, leftward: bool) {
+    for i in 0..run.len() { fix(mut run, i, leftward, 0) }
+}
+
+priv fn fix(mut run: Vec<Letter>, i: u64, leftward: bool, depth: u32) {
+    let .Some(h): Option<u64> = run[i].host else { return }
+    run[i].host = .None
+    let j = h & ~FOLLOWS
+    if j >= run.len() || j == i || depth > 64 { return }
+    fix(mut run, j, leftward, depth + 1)
+    run[i].y += run[j].y
+    if h & FOLLOWS != 0 { return }
+    run[i].x += run[j].x
+    if leftward { for k in j + 1..i + 1 { run[i].x += run[k].advance } } else { for k in j..i { run[i].x -= run[k].advance } }
+}
+
+/// Whether any of `lookups` would change exactly the glyphs `ids` into something, all of them together. Rules
+/// that look at what is around them only count if `around`.
+pub fn Tables.would(t: Tables, lookups: [(u64, u32)], ids: [u32], around: bool) -> bool {
+    let b = t.gsub.view_of()
+    for l in lookups {
+        let .Some(at) = lookup_at(b, l.0) else { continue }
+        let kind = u16_at(b, at)
+        for n in 0..u16_at(b, at + 4) {
+            let sub = at + u16_at(b, at + 6 + n * 2)
+            let k = kind
+            if kind == 7 {
+                k = u16_at(b, sub + 2)
+                sub += u32_at(b, sub + 4)
+            }
+            if would_by(b, sub, k, ids, around) { return true }
+        }
+    }
+    false
+}
+
+priv fn would_by(b: [u8], sub: u64, kind: u64, ids: [u32], around: bool) -> bool {
+    let form = u16_at(b, sub)
+    if (kind == 5 || kind == 6) && form == 3 {
+        let at = sub + 2
+        if kind == 6 {
+            let back = u16_at(b, at)
+            if back > 0 && !around { return false }
+            at += 2 + back * 2
+        }
+        let count = u16_at(b, at)
+        let list = if kind == 6 { at + 2 } else { at + 4 }
+        if count != ids.len() || (kind == 6 && !around && u16_at(b, list + count * 2) > 0) { return false }
+        for k in 0..count { if covered(b, sub + u16_at(b, list + k * 2), ids[k]).is_none() { return false } }
+        return true
+    }
+    let .Some(n) = covered(b, sub + u16_at(b, sub + 2), ids[0]) else { return false }
+    match kind {
+        1 | 2 | 3 | 8 => ids.len() == 1
+        4 => {
+            let set = sub + u16_at(b, sub + 6 + n * 2)
+            for k in 0..u16_at(b, set) {
+                let at = set + u16_at(b, set + 2 + k * 2)
+                if u16_at(b, at + 2) != ids.len() { continue }
+                let same = true
+                for m in 1..ids.len() { if u16_at(b, at + 4 + (m - 1) * 2) != ids[m].to_u64() { same = false } }
+                if same { return true }
+            }
+            false
+        }
+        5 | 6 => {
+            let classes: u64 = 0
+            let sets = sub + 4
+            if form == 2 {
+                classes = sub + u16_at(b, sub + if kind == 6 { 6 } else { 4 })
+                sets = sub + if kind == 6 { 10 } else { 6 }
+                n = class_in(b, classes, ids[0])
+            }
+            if n >= u16_at(b, sets) || u16_at(b, sets + 2 + n * 2) == 0 { return false }
+            let set = sub + u16_at(b, sets + 2 + n * 2)
+            for k in 0..u16_at(b, set) {
+                let at = set + u16_at(b, set + 2 + k * 2)
+                if kind == 6 {
+                    let back = u16_at(b, at)
+                    if back > 0 && !around { continue }
+                    at += 2 + back * 2
+                }
+                let list = if kind == 6 { at + 2 } else { at + 4 }
+                if u16_at(b, at) != ids.len() || (kind == 6 && !around && u16_at(b, list + (ids.len() - 1) * 2) > 0) { continue }
+                let same = true
+                for m in 1..ids.len() {
+                    let v = u16_at(b, list + (m - 1) * 2)
+                    if (if classes == 0 { ids[m].to_u64() } else { class_in(b, classes, ids[m]) }) != v { same = false }
+                }
+                if same { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}

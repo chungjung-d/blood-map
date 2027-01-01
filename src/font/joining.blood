@@ -1,0 +1,48 @@
+/// Letters that join their neighbours.
+namespace bloodmap.font
+
+const ISOL: u32 = 1
+const FINA: u32 = 2
+const FIN2: u32 = 4
+const FIN3: u32 = 8
+const MEDI: u32 = 16
+const MED2: u32 = 32
+const INIT: u32 = 64
+
+const ALAPH: u32 = 0x710
+
+/// Which shape each letter of the run takes: alone, first, in the middle or last.
+priv fn Setter.shapes(mut s: Setter) {
+    let before: Option<u64> = .None
+    let syriac = s.tag == tag("syrc")
+    for i in 0..s.work.run.len() {
+        let c = s.work.run[i].code
+        let j = bloodmap.script.joining_of(c)
+        if j == 4 || bloodmap.script.is_mark(c) { continue }
+        let shape = ISOL
+        if before is .Some(p) {
+            let d = s.work.run[p].code
+            let m = s.work.run[p].mask
+            if bloodmap.script.joining_of(d) & 2 != 0 && j & 1 != 0 {
+                shape = FINA
+                s.work.run[p].mask = if m & ISOL != 0 { m & ~ISOL | INIT } else { m & ~FINA | MEDI }
+            } else if syriac && j & 1 != 0 {
+                // Alaph has shapes of its own: last in a word, after letters that do not reach it, and in the middle.
+                if d == ALAPH && m & ISOL == 0 { s.work.run[p].mask = ALL | if m & FINA != 0 { MED2 } else { ISOL } }
+                if c == ALAPH { shape = if d == 0x715 || d == 0x716 || d == 0x71e || d == 0x72a || d == 0x72f || d == 0x74d { FIN3 } else if bloodmap.script.joining_of(d) == 1 { FIN2 } else { ISOL } }
+            }
+        }
+        s.work.run[i].mask = ALL | shape
+        before = .Some(i)
+    }
+}
+
+pub fn Setter.joining(mut s: Setter, leftward: bool) {
+    s.shapes()
+    let way: str = if leftward { "rtla" } else { "ltra" }
+    s.stage([("ccmp", ALL), ("locl", ALL), (way, ALL), ("stch", ALL)], true, leftward)
+    for (name, mask) in [("isol", ISOL), ("fina", FINA), ("fin2", FIN2), ("fin3", FIN3), ("medi", MEDI), ("med2", MED2), ("init", INIT)] { s.stage([(name.clone(), mask)], true, leftward) }
+    s.stage([("rlig", ALL)], true, leftward)
+    s.stage([("calt", ALL), ("rclt", ALL), ("liga", ALL), ("clig", ALL)], true, leftward)
+    s.stage([("mset", ALL)], true, leftward)
+}

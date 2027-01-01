@@ -26,7 +26,7 @@ priv fn class_of(c: u32) -> Class {
         if c < 0xc0 && c != 0xaa && c != 0xb5 && c != 0xba { return .On }
         return if c == 0xd7 || c == 0xf7 { .On } else { .L }
     }
-    if c < 0x600 || (c >= 0x7c0 && c <= 0x85f) || c == 0x200f || (c >= 0xfb1d && c <= 0xfb4f) || (c >= 0x10800 && c <= 0x10fff) { return .R }
+    if c < 0x600 || (c >= 0x7c0 && c <= 0x85f) || c == 0x200f || (c >= 0xfb1d && c <= 0xfb4f) || (c >= 0x10800 && c <= 0x10fff) || (c >= 0x1e800 && c < 0x1ec70) { return .R }
     if c < 0x900 {
         if (c >= 0x660 && c <= 0x669) || c == 0x66b || c == 0x66c || c <= 0x605 || c == 0x6dd { return .An }
         if c >= 0x6f0 && c <= 0x6f9 { return .En }
@@ -34,7 +34,7 @@ priv fn class_of(c: u32) -> Class {
         if c == 0x60c { return .Cs }
         return if c == 0x606 || c == 0x607 || c == 0x60e || c == 0x60f || c == 0x6de || c == 0x6e9 { .On } else { .Al }
     }
-    if (c >= 0xfb50 && c <= 0xfdff && c != 0xfd3e && c != 0xfd3f) || (c >= 0xfe70 && c <= 0xfefe) || (c >= 0x1ee00 && c <= 0x1eeff) { return .Al }
+    if (c >= 0xfb50 && c <= 0xfdff && c != 0xfd3e && c != 0xfd3f) || (c >= 0xfe70 && c <= 0xfefe) || (c >= 0x1ec70 && c <= 0x1eeff) { return .Al }
     if c >= 0x2000 && c <= 0x2bff {
         if c <= 0x200a || c == 0x2028 || c == 0x205f { return .Ws }
         if (c >= 0x2030 && c <= 0x2034) || (c >= 0x20a0 && c <= 0x20cf) || c == 0x2213 { return .Et }

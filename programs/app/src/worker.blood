@@ -175,6 +175,7 @@ const BATCH: u64 = 8
 pub fn load_loop(wishes: std.sync.Channel<Wish>, events: std.sync.Channel<Event>) needs { bloodmap.host.Files, std.tasks.Tasks } {
     let todo: Vec<bloodmap.host.Need> = []
     let how = bloodmap.host.Recipe.empty()
+    let fonts = bloodmap.host.Fonts.new()
     let at: u64 = 0
     // Keys already delivered, by batch, until a wish shows they were taken in.
     let sent: Map<str, u64> = Map.new()
@@ -200,7 +201,7 @@ pub fn load_loop(wishes: std.sync.Channel<Wish>, events: std.sync.Channel<Event>
             at += 1
         }
         if needs.is_empty() { continue }
-        let got = bloodmap.host.fetch(needs.view_of(), how)
+        let got = bloodmap.host.fetch(needs.view_of(), how, mut fonts)
         batch += 1
         for n in needs { sent.insert(n.key.clone(), batch) }
         let _ = events.send(.Arrived { needs, got, batch })

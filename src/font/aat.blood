@@ -1,0 +1,240 @@
+/// Apple's own way of saying how letters change with what is around them: small machines that walk
+/// over the glyphs of a text (the morx table). Some of its fonts have nothing else.
+///
+/// https://developer.apple.com/fonts/TrueType-Reference-Manual/RM06/Chap6morx.html
+namespace bloodmap.font
+
+/// Stands for a glyph that became part of another.
+const GONE: u32 = 0xffff
+
+/// What the lookup table at `at` says about glyph `id`.
+priv fn looked_up(b: [u8], at: u64, id: u32) -> Option<u64> {
+    let g = id.to_u64()
+    let form = u16_at(b, at)
+    let count = u16_at(b, at + 4)
+    match form {
+        0 => .Some(u16_at(b, at + 2 + g * 2))
+        2 | 4 => {
+            let lo: u64 = 0
+            let hi = count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let e = at + 12 + mid * 6
+                if g > u16_at(b, e) { lo = mid + 1 } else if g < u16_at(b, e + 2) { hi = mid } else {
+                    let v = u16_at(b, e + 4)
+                    return .Some(if form == 2 { v } else { u16_at(b, at + v + (g - u16_at(b, e + 2)) * 2) })
+                }
+            }
+            .None
+        }
+        6 => {
+            let lo: u64 = 0
+            let hi = count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let e = at + 12 + mid * 4
+                if g > u16_at(b, e) { lo = mid + 1 } else if g < u16_at(b, e) { hi = mid } else { return .Some(u16_at(b, e + 2)) }
+            }
+            .None
+        }
+        8 => {
+            let first = u16_at(b, at + 2)
+            if g >= first && g < first + count { .Some(u16_at(b, at + 6 + (g - first) * 2)) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// Applies the table `b` to the letters of `work`, for text that is as it was typed.
+pub fn transform(b: [u8], mut work: Work) {
+    let at: u64 = 8
+    for _ in 0..u32_at(b, 4) {
+        let flags = u32_at(b, at)
+        let length = u32_at(b, at + 4)
+        let sub = at + 16 + u32_at(b, at + 8) * 12
+        if length < 16 || sub >= b.len() { return }
+        for _ in 0..u32_at(b, at + 12) {
+            let size = u32_at(b, sub)
+            let how = u32_at(b, sub + 4)
+            if size < 12 { return }
+            // Not what is only for text that runs down.
+            let upright = how & 0x8000_0000 == 0 || how & 0x2000_0000 != 0
+            if u32_at(b, sub + 8) & flags != 0 && upright {
+                let backwards = how & 0x4000_0000 != 0 && how & 0x1000_0000 == 0
+                if backwards { work.run.reverse() }
+                if how & 0xff == 4 { swap(b, sub + 12, mut work) } else { walk(b, sub + 12, how & 0xff, mut work) }
+                if backwards { work.run.reverse() }
+            }
+            sub += size
+        }
+        at += length
+    }
+    work.run.retain({ l => l.id != GONE })
+}
+
+priv fn swap(b: [u8], at: u64, mut work: Work) {
+    for i in 0..work.run.len() { if looked_up(b, at, work.run[i].id) is .Some(v) { if work.run[i].id != GONE { work.run[i].become(v) } } }
+}
+
+/// One machine over the whole text. `kind` says what it does when it has seen enough: 0 moves glyphs, 1
+/// replaces them, 2 makes ligatures and 5 puts some in between.
+priv fn walk(b: [u8], at: u64, kind: u64, mut work: Work) {
+    let classes = u32_at(b, at)
+    let class_at = at + u32_at(b, at + 4)
+    let states = at + u32_at(b, at + 8)
+    let entries = at + u32_at(b, at + 12)
+    let width: u64 = if kind == 0 { 4 } else if kind == 2 { 6 } else { 8 }
+    let state: u64 = 0
+    let i: u64 = 0
+    let mark: Option<u64> = .None
+    let first: u64 = 0
+    let last: u64 = 0
+    let stack: Vec<u64> = []
+    while work.left > 0 {
+        work.left -= 1
+        let len = work.run.len()
+        let class: u64 = if i >= len { 0 } else if work.run[i].id == GONE { 2 } else { looked_up(b, class_at, work.run[i].id) ?? 1 }
+        if class >= classes { class = 1 }
+        let e = entries + u16_at(b, states + (state * classes + class) * 2) * width
+        state = u16_at(b, e)
+        let flags = u16_at(b, e + 2)
+        let stay = flags & 0x4000 != 0
+        match kind {
+            0 => {
+                if flags & 0x8000 != 0 { first = i }
+                if flags & 0x2000 != 0 { last = std.num.min(i + 1, len) }
+                if flags & 15 != 0 && first < last { rearrange(mut work.run, first, last, flags & 15) }
+            }
+            1 => {
+                let tables = at + u32_at(b, at + 16)
+                let (a, c) = (u16_at(b, e + 4), u16_at(b, e + 6))
+                if i < len || mark.is_some() {
+                    if a != 0xffff {
+                        let m = mark ?? 0
+                        if m < len { if looked_up(b, tables + u32_at(b, tables + a * 4), work.run[m].id) is .Some(v) { work.run[m].become(v) } }
+                    }
+                    if c != 0xffff && len > 0 {
+                        let m = std.num.min(i, len - 1)
+                        if looked_up(b, tables + u32_at(b, tables + c * 4), work.run[m].id) is .Some(v) { work.run[m].become(v) }
+                    }
+                }
+                if flags & 0x8000 != 0 { mark = .Some(i) }
+            }
+            2 => {
+                if flags & 0x8000 != 0 && !(stack.len() > 0 && stack[stack.len() - 1] == i) { stack.push(i) }
+                if flags & 0x2000 != 0 && !stack.is_empty() && i < len { join(b, at, u16_at(b, e + 4), mut stack, mut work) }
+            }
+            5 => {
+                let glyphs = at + u32_at(b, at + 16)
+                let (c, a) = (u16_at(b, e + 4), u16_at(b, e + 6))
+                let here = i
+                if a != 0xffff {
+                    let count = flags & 31
+                    let m = (mark ?? 0) + if flags & 0x400 != 0 { 0 } else { 1 }
+                    put_in(b, glyphs + a * 2, count, std.num.min(m, len), mut work)
+                    here += count
+                }
+                if flags & 0x8000 != 0 { mark = .Some(here) }
+                i = here
+                if c != 0xffff {
+                    let count = flags >> 5 & 31
+                    put_in(b, glyphs + c * 2, count, std.num.min(here + if flags & 0x800 != 0 { 0 } else { 1 }, work.run.len()), mut work)
+                    if !stay { i += count }
+                }
+            }
+            _ => return
+        }
+        if i >= work.run.len() && class == 0 { return }
+        if !stay { i += 1 }
+        if i > work.run.len() { return }
+    }
+}
+
+/// Puts `count` of the glyphs listed from `from` on before letter `at`.
+priv fn put_in(b: [u8], from: u64, count: u64, at: u64, mut work: Work) {
+    if work.run.len() + count > LONGEST { return }
+    for k in 0..count { put(mut work.run, at + k, Letter { id: u16_at(b, from + k * 2).to_u32(), code: 0, mask: ALL, changed: true }) }
+}
+
+/// Makes ligatures of the letters on the stack, last ones first, as the actions from `action` on say.
+priv fn join(b: [u8], at: u64, action: u64, mut stack: Vec<u64>, mut work: Work) {
+    let actions = at + u32_at(b, at + 16)
+    let parts = at + u32_at(b, at + 20)
+    let ligatures = at + u32_at(b, at + 24)
+    let sum: u64 = 0
+    let cursor = stack.len()
+    for k in 0..64u64 {
+        if cursor == 0 {
+            stack.clear()
+            return
+        }
+        cursor -= 1
+        let i = stack[cursor]
+        if i >= work.run.len() { return }
+        let a = u32_at(b, actions + (action + k) * 4)
+        let by = (a & 0x3fff_ffff).to_i64()
+        if by >= 0x2000_0000 { by -= 0x4000_0000 }
+        let n = work.run[i].id.to_i64() + by
+        if n < 0 { return }
+        sum += u16_at(b, parts + n.to_u64() * 2)
+        if a & 0xc000_0000 != 0 {
+            work.run[i].become(u16_at(b, ligatures + sum * 2))
+            work.run[i].joined = true
+            while stack.len() > cursor + 1 {
+                let gone = stack.pop() ?? 0
+                if gone < work.run.len() { work.run[gone].id = GONE }
+            }
+        }
+        if a & 0x8000_0000 != 0 { return }
+    }
+}
+
+/// How many letters at the start and at the end change sides, each in 2 bits, where 3 stands for two that also
+/// change places: by the number of the move.
+const MOVES: [(u64, u64); 16] = [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (3, 0), (0, 2), (0, 3), (1, 2), (1, 3), (2, 1), (3, 1), (2, 2), (3, 2), (2, 3), (3, 3)]
+
+priv fn rearrange(mut run: Vec<Letter>, from: u64, to: u64, verb: u64) {
+    let (a, d) = MOVES[verb]
+    let left = std.num.min(a, 2)
+    let right = std.num.min(d, 2)
+    if to - from < left + right { return }
+    let out: Vec<Letter> = []
+    for k in 0..right { out.push(run[if d == 3 { to - 1 - k } else { to - right + k }]) }
+    for k in from + left..to - right { out.push(run[k]) }
+    for k in 0..left { out.push(run[if a == 3 { from + left - 1 - k } else { from + k }]) }
+    for k in 0..out.len() { run[from + k] = out[k] }
+}
+
+/// How much closer glyph `b0` comes to `a`, by Apple's table of pairs `b` (kerx).
+pub fn closer(b: [u8], a: u32, b0: u32) -> i64 {
+    let at: u64 = 8
+    let out: i64 = 0
+    for _ in 0..u32_at(b, 4) {
+        let size = u32_at(b, at)
+        let how = u32_at(b, at + 4)
+        if size < 12 { return out }
+        // Neither for text that runs down nor for moves up and down.
+        if how & 0xc000_0000 == 0 {
+            if how & 0xff == 0 {
+                let want = a.to_u64() << 16 | b0.to_u64()
+                let lo: u64 = 0
+                let hi = u32_at(b, at + 12)
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    let pair = u32_at(b, at + 28 + mid * 6)
+                    if pair < want { lo = mid + 1 } else if pair > want { hi = mid } else {
+                        out += i16_at(b, at + 32 + mid * 6)
+                        break
+                    }
+                }
+            } else if how & 0xff == 2 {
+                let row = looked_up(b, at + u32_at(b, at + 16), a) ?? 0
+                let column = looked_up(b, at + u32_at(b, at + 20), b0) ?? 0
+                let cell = u32_at(b, at + 24) + (row + column) * 2
+                if cell + 2 <= size { out += i16_at(b, at + cell) }
+            }
+        }
+        at += size
+    }
+    out
+}

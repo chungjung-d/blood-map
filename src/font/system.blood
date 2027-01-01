@@ -1,0 +1,95 @@
+/// Where computers and phones keep fonts for scripts that map styles rarely bring fonts for.
+namespace bloodmap.font
+
+/// A font file, the number of the font in it, and the script it is good for, by the four letters of ISO 15924.
+/// An empty `script` is for all others.
+pub struct Local { pub script: str, pub url: str, pub index: u32 = 0, pub bold: bool = false }
+
+/// Scripts with the font that macOS has for it, as file, number of the regular font and of the bold one; what
+/// the Noto fonts call the script, which Linux and Android have and macOS for rare ones; and the font in Windows.
+const KNOWN: [(str, str, u32, u32, str, str); 32] = [
+    ("deva", "Kohinoor.ttc", 0, 3, "SansDevanagari", "Nirmala")
+    ("beng", "KohinoorBangla.ttc", 0, 3, "SansBengali", "Nirmala")
+    ("guru", "MuktaMahee.ttc", 0, 6, "SansGurmukhi", "Nirmala")
+    ("gujr", "KohinoorGujarati.ttc", 3, 0, "SansGujarati", "Nirmala")
+    ("orya", "NotoSansOriya.ttc", 0, 1, "SansOriya", "Nirmala")
+    ("taml", "Supplemental/Tamil Sangam MN.ttc", 0, 2, "SansTamil", "Nirmala")
+    ("telu", "KohinoorTelugu.ttc", 0, 3, "SansTelugu", "Nirmala")
+    ("knda", "NotoSansKannada.ttc", 3, 6, "SansKannada", "Nirmala")
+    ("mlym", "Supplemental/Malayalam Sangam MN.ttc", 0, 1, "SansMalayalam", "Nirmala")
+    ("sinh", "Supplemental/Sinhala Sangam MN.ttc", 0, 1, "SansSinhala", "Nirmala")
+    ("tibt", "Supplemental/Kailasa.ttc", 0, 1, "SerifTibetan", "himalaya")
+    ("mymr", "NotoSansMyanmar.ttc", 6, 1, "SansMyanmar", "mmrtext")
+    ("khmr", "Supplemental/Khmer MN.ttc", 0, 1, "SansKhmer", "LeelawUI")
+    ("thai", "Supplemental/Thonburi.ttc", 0, 1, "SansThai", "LeelawUI")
+    ("lao ", "Supplemental/Lao MN.ttc", 0, 1, "SansLao", "LeelawUI")
+    ("arab", "GeezaPro.ttc", 0, 1, "SansArabic", "segoeui")
+    ("hebr", "ArialHB.ttc", 0, 1, "SansHebrew", "segoeui")
+    ("armn", "NotoSansArmenian.ttc", 6, 1, "SansArmenian", "segoeui")
+    ("geor", "Supplemental/Arial Unicode.ttf", 0, 0, "SansGeorgian", "segoeui")
+    ("ethi", "Supplemental/KefaIII.ttf", 0, 0, "SansEthiopic", "ebrima")
+    ("hang", "AppleSDGothicNeo.ttc", 0, 6, "SansCJK", "malgun")
+    ("hani", "Hiragino Sans GB.ttc", 0, 2, "SansCJK", "msyh")
+    ("kana", "Hiragino Sans GB.ttc", 0, 2, "SansCJK", "YuGothM")
+    ("mong", "", 0, 0, "SansMongolian", "monbaiti")
+    ("java", "", 0, 0, "SansJavanese", "javatext")
+    ("nko ", "", 0, 0, "SansNKo", "ebrima")
+    ("bali", "", 0, 0, "SerifBalinese", "")
+    ("mtei", "", 0, 0, "SansMeeteiMayek", "Nirmala")
+    ("cakm", "", 0, 0, "SansChakma", "Nirmala")
+    ("syrc", "", 0, 0, "SansSyriac", "seguihis")
+    ("adlm", "", 0, 0, "SansAdlam", "ebrima")
+    ("", "Supplemental/Arial Unicode.ttf", 0, 0, "Sans", "segoeui")
+]
+
+/// What the Noto fonts call other scripts, which only they know.
+const RARE: [(str, str); 33] = [
+    ("limb", "SansLimbu"), ("lana", "SansTaiTham"), ("sund", "SansSundanese"), ("batk", "SansBatak"), ("lepc", "SansLepcha"), ("bugi", "SansBuginese")
+    ("tglg", "SansTagalog"), ("hano", "SansHanunoo"), ("buhd", "SansBuhid"), ("tagb", "SansTagbanwa"), ("sylo", "SansSylotiNagri"), ("phag", "SansPhagsPa")
+    ("saur", "SansSaurashtra"), ("kali", "SansKayahLi"), ("rjng", "SansRejang"), ("cham", "SansCham"), ("mand", "SansMandaic"), ("mani", "SansManichaean")
+    ("rohg", "SansHanifiRohingya"), ("brah", "SansBrahmi"), ("kthi", "SansKaithi"), ("shrd", "SansSharada"), ("khoj", "SansKhojki"), ("sind", "SansKhudawadi")
+    ("newa", "SansNewa"), ("tirh", "SansTirhuta"), ("sidd", "SansSiddham"), ("modi", "SansModi"), ("takr", "SansTakri"), ("ahom", "SerifAhom")
+    ("bhks", "SansBhaiksuki"), ("marc", "SansMarchen"), ("mult", "SansMultani")
+]
+
+/// Where Linux distributions, Android and macOS keep Noto fonts.
+const NOTO: [(str, str); 9] = [
+    ("/usr/share/fonts/truetype/noto/Noto", "-Regular.ttf"), ("/usr/share/fonts/noto/Noto", "-Regular.ttf"), ("/usr/share/fonts/google-noto/Noto", "-Regular.ttf")
+    ("/usr/share/fonts/opentype/noto/Noto", "-Regular.ttc"), ("/usr/share/fonts/noto-cjk/Noto", "-Regular.ttc"), ("/system/fonts/Noto", "-Regular.ttf")
+    ("/system/fonts/Noto", "-VF.ttf"), ("/System/Library/Fonts/Supplemental/Noto", "-Regular.ttf"), ("/System/Library/Fonts/Supplemental/Noto", "-Regular.otf")
+]
+
+/// The fonts that a computer may have for `script`, in regular and bold, best first. Which ones it has is for
+/// whoever loads them to find out.
+pub fn usual(script: str) -> Vec<Local> {
+    let out: Vec<Local> = []
+    let noto = ""
+    for (name, mac, regular, bold, known, windows) in KNOWN {
+        if name != script { continue }
+        noto = known.clone()
+        if !mac.is_empty() {
+            let url = "/System/Library/Fonts/$mac"
+            out.push(Local { script: script.clone(), url: url.clone(), index: regular })
+            if bold != regular { out.push(Local { script: script.clone(), url, index: bold, bold: true }) }
+        }
+        if !windows.is_empty() {
+            for end in [".ttc", ".ttf"] { out.push(Local { script: script.clone(), url: "C:/Windows/Fonts/$windows$end" }) }
+            for end in ["b.ttc", "b.ttf", "bd.ttf", "bd.ttc"] { out.push(Local { script: script.clone(), url: "C:/Windows/Fonts/$windows$end", bold: true }) }
+        }
+    }
+    for (name, rare) in RARE { if name == script { noto = rare.clone() } }
+    if !noto.is_empty() {
+        // Of the files with all ideographs, the second font is the Korean one and the third the Chinese one.
+        let index: u32 = if script == "hang" { 1 } else if script == "hani" { 2 } else { 0 }
+        for (dir, end) in NOTO {
+            out.push(Local { script: script.clone(), url: "$dir$noto$end", index })
+            if end.starts_with("-Regular") { out.push(Local { script: script.clone(), url: "$dir$noto${end.replace("-Regular", "-Bold")}", index, bold: true }) }
+        }
+    }
+    out
+}
+
+test "every script has somewhere to look" {
+    assert usual("deva")[0].url == "/System/Library/Fonts/Kohinoor.ttc" && usual("newa").any({ f => f.url == "/usr/share/fonts/truetype/noto/NotoSansNewa-Regular.ttf" })
+    assert usual("nope").is_empty() && !usual("").is_empty()
+}

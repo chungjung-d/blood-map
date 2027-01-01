@@ -19,6 +19,14 @@ const WISHES: u64 = 2048
 @derive(Eq, Hash)
 pub struct GlyphRange { pub stack: str, pub from: u32 }
 
+/// A syllable, word or character that takes a font file to draw: `text` in the fonts of `stack`, or
+/// else in any font for the script `family`.
+@derive(Eq, Hash)
+pub struct Group { pub stack: str, pub text: str, pub family: str }
+
+/// What a frame needs to write its labels.
+pub struct Letters { pub ranges: Vec<GlyphRange>, pub groups: Vec<Group> }
+
 priv fn cased(text: str, how: str) -> str {
     match how {
         "uppercase" => std.text.upper(text)
@@ -134,12 +142,92 @@ priv fn thin(all: Vec<Wish>, cells: u64, rivals: u8) -> Vec<Wish> {
     out
 }
 
-/// Glyph ranges the frame needs that `loaded` does not have yet.
-pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<GlyphRange> needs { std.tasks.Tasks } {
+/// Whether a glyph server or a font of the style may have character `c` of `stack`.
+priv fn World.may_have(w: World, stack: str, c: u32) -> bool {
+    if !w.style.glyphs.is_empty() && c <= 0xffff { return true }
+    w.has_font(stack, c)
+}
+
+/// Whether the style itself has a font for `c`.
+priv fn World.has_font(w: World, stack: str, c: u32) -> bool {
+    if w.style.fonts.is_empty() { return false }
+    for name in stack.split(",") { if w.style.fonts.get_view(name) is .Some(files) { if files.any({ f => f.ranges.any({ r => c >= r.0 && c <= r.1 }) }) { return true } } }
+    false
+}
+
+/// Whether fonts may have another shape of `c` for text that runs down: small letters and signs, not ideographs.
+priv fn may_turn(c: u32) -> bool { c >= 0x2010 && !(c >= 0x3400 && c <= 0xfaff) && c < 0x10000 }
+
+/// How that shape is asked for.
+priv fn down(c: u32) -> str {
+    let out = ""
+    std.text.push_scalar(mut out, bloodmap.font.DOWN)
+    std.text.push_scalar(mut out, c)
+    out
+}
+
+/// Whether the characters of piece `p` come as one shape, out of a font, rather than one after the other.
+priv fn World.comes_whole(w: World, stack: str, cps: [u32], p: bloodmap.script.Piece) -> bool {
+    let .Some(s) = p.script else { return false }
+    if s.ways != .Marked || w.has_font(stack, cps[p.from]) { return true }
+    // Letters with marks do without, as long as the glyph server has both: then a label is all in one font.
+    let .Some(font) = w.fonts.get_view(stack) else { return true }
+    cps[p.from..p.to].any({ c => !font.contains(c) })
+}
+
+/// Adds what it takes to write `text`: `loaded` are the ranges that are here already, and text that `falls`
+/// has other punctuation.
+priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: Set<GlyphRange>, mut ranges: Set<GlyphRange>, mut groups: Set<Group>) {
+    let cps = code_points(text)
+    let pieces: Vec<bloodmap.script.Piece> = if bloodmap.script.is_complex(cps) { bloodmap.script.pieces(cps) } else { [] }
+    let left = cps.clone()
+    for p in pieces {
+        if !w.comes_whole(stack, cps, p) { continue }
+        // The server comes first where it may do.
+        if p.script is .Some(s) { if s.ways == .Marked && !w.has_font(stack, cps[p.from]) && cps[p.from..p.to].any({ c => w.may_have(stack, c) && !loaded.contains(GlyphRange { stack: stack.clone(), from: c - c % 256 }) }) { continue } }
+        let t = p.text(cps)
+        match w.group(stack, t) {
+            .None => { let _ = groups.insert(Group { stack: stack.clone(), text: t, family: bloodmap.script.family_of(cps[p.from]) }) }
+            // No font has it all: then one character after the other.
+            .Some(.None) => continue
+            .Some(.Some(_)) => ()
+        }
+        for i in p.from..p.to { left[i] = 0 }
+    }
+    let font = w.fonts.get_view(stack)
+    for c in left {
+        if c == 0 { continue }
+        if falls && may_turn(c) && w.has_font(stack, c) {
+            let t = down(c)
+            if w.group(stack, t).is_none() { let _ = groups.insert(Group { stack: stack.clone(), text: t, family: bloodmap.script.family_of(c) }) }
+        }
+        // Not every font has the shapes of Arabic letters; then the letter has to do.
+        let plain = bloodmap.script.letter_of(c)
+        let waiting = false
+        for k in [c, plain, if falls { turned_down(c) } else { c }] {
+            if !w.may_have(stack, k) { continue }
+            let r = GlyphRange { stack: stack.clone(), from: k - k % 256 }
+            if !loaded.contains(r) {
+                ranges.insert(r)
+                waiting = true
+            }
+        }
+        if waiting || !w.local || c < 0x20 || (is_blank(c) && !w.style.glyphs.is_empty()) || bloodmap.script.is_steering(c) { continue }
+        // Nobody has it: perhaps this computer does.
+        if font is .Some(f) { if f.contains(c) || f.contains(plain) { continue } }
+        let t = ""
+        std.text.push_scalar(mut t, c)
+        if w.group(stack, t).is_none() { let _ = groups.insert(Group { stack: stack.clone(), text: t, family: bloodmap.script.family_of(c) }) }
+    }
+}
+
+/// What the labels of the frame need that is not here yet: glyph ranges that are not in `loaded`, and groups.
+pub fn World.letters(w: World, on: Stage, loaded: Set<GlyphRange>) -> Letters needs { std.tasks.Tasks } {
     let shown = w.shown(on.cam)
     let air = w.air(on.cam)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
-        let want: Set<GlyphRange> = Set.new()
+        let ranges: Set<GlyphRange> = Set.new()
+        let groups: Set<Group> = Set.new()
         let l = w.style.layers[i]
         if l.kind is .Symbol && l.props.contains_str("text-field") {
             let d = w.desk(l, on, air)
@@ -147,24 +235,18 @@ pub fn World.glyph_ranges(w: World, on: Stage, loaded: Set<GlyphRange>) -> Vec<G
             for wish in wishes(w, l, d) {
                 let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
-                for part in words.parts {
-                    for c in code_points(part.text) {
-                        if c > 0xffff && w.style.fonts.is_empty() { continue }
-                        // Not every font has the shapes of Arabic letters; then the letter has to do.
-                        let plain = bloodmap.script.letter_of(c)
-                        for k in [c, plain, if falls { turned_down(c) } else { c }] {
-                            let r = GlyphRange { stack: part.stack.clone(), from: k - k % 256 }
-                            if !loaded.contains(r) { want.insert(r) }
-                        }
-                    }
-                }
+                for part in words.parts { w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups) }
             }
         }
-        want.items()
+        Letters { ranges: ranges.items(), groups: groups.items() }
     })
-    let want: Set<GlyphRange> = Set.new()
-    for part in found { for r in part { want.insert(r.clone()) } }
-    want.items()
+    let ranges: Set<GlyphRange> = Set.new()
+    let groups: Set<Group> = Set.new()
+    for part in found {
+        for r in part.ranges { ranges.insert(r.clone()) }
+        for g in part.groups { groups.insert(g.clone()) }
+    }
+    Letters { ranges: ranges.items(), groups: groups.items() }
 }
 
 /// What preparing a layer's symbols shares.
@@ -290,22 +372,52 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
             out.push(Item { cp: PICTURE, glyph: .None, scale: p.scale, picture: pictures.len().to_u32(), w: i.src.w * k, h: i.src.h * k, tint, align: p.align, level: if levels.is_empty() { 0 } else { levels[at - 1] } })
             continue
         }
-        let .Some(font) = w.fonts.get_view(p.stack) else { return .None }
-        for c in code_points(p.text) {
+        let cps = code_points(p.text)
+        let font = w.fonts.get_view(p.stack)
+        if font.is_none() && cps.any({ c => w.may_have(p.stack, c) }) { return .None }
+        let pieces: Vec<bloodmap.script.Piece> = if bloodmap.script.is_complex(cps) { bloodmap.script.pieces(cps) } else { [] }
+        let next: u64 = 0
+        let i: u64 = 0
+        while i < cps.len() {
+            let c = cps[i]
             let level: u8 = if levels.is_empty() { 0 } else { levels[at] }
+            while next < pieces.len() && pieces[next].from < i { next += 1 }
+            if next < pieces.len() && pieces[next].from == i && w.comes_whole(p.stack, cps, pieces[next]) {
+                let .Some(known) = w.group(p.stack, pieces[next].text(cps)) else { return .None }
+                if known.is_some() {
+                    out.push(Item { cp: c, glyph: known, scale: p.scale, tint, align: p.align, level })
+                    at += pieces[next].to - i
+                    i = pieces[next].to
+                    continue
+                }
+            }
             at += 1
+            i += 1
             if bloodmap.script.is_steering(c) { continue }
             let cp = if level % 2 == 1 { bloodmap.script.mirrored(c) } else { c }
-            let glyph: Option<Glyph> = font.get_cloned(cp)
-            if glyph.is_none() { glyph = font.get_cloned(bloodmap.script.letter_of(cp)) }
+            let glyph: Option<Glyph> = .None
             let turned = turned_down(cp)
             let below: Option<(u32, Glyph)> = .None
-            if turned != cp { if font.get_cloned(turned) is .Some(g) { below = .Some((turned, g)) } }
+            if font is .Some(f) {
+                glyph = f.get_cloned(cp)
+                if glyph.is_none() { glyph = f.get_cloned(bloodmap.script.letter_of(cp)) }
+                if turned != cp { if f.get_cloned(turned) is .Some(g) { below = .Some((turned, g)) } }
+            }
+            if glyph.is_none() && w.local {
+                let t = ""
+                std.text.push_scalar(mut t, cp)
+                glyph = w.group(p.stack, t) ?? .None
+            }
+            // What the font has for it is better than another character.
+            if may_turn(cp) && w.has_font(p.stack, cp) { if w.group(p.stack, down(cp)) is .Some(.Some(g)) { below = .Some((UPRIGHT, g)) } }
             out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level, below })
         }
     }
     .Some(out)
 }
+
+/// Some character that stands upright in text that runs down.
+const UPRIGHT: u32 = 0xfe30
 
 /// The character that stands for a picture.
 const PICTURE: u32 = 0xfffc

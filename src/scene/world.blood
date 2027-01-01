@@ -20,6 +20,9 @@ pub struct World {
     pub rasters: Map<str, u64>
     /// Glyphs by `fontstack`, then code point.
     pub fonts: Map<str, Map<u32, Glyph>>
+    /// Syllables, words and characters that a font file on this computer had to put together, by `fontstack`, then
+    /// text; `.None` for those that none could.
+    pub groups: Map<str, Map<str, Option<Glyph>>>
     pub icons: Map<str, Icon>
     /// The texture all icons are on.
     pub sprite: Option<u64>
@@ -48,6 +51,8 @@ pub struct World {
     pub own: Map<str, Drawing>
     /// What to show of how the map is made.
     pub marks: Marks
+    /// Whether fonts of this computer may stand in for characters that the fonts of the style lack.
+    pub local: bool
     /// An empty layer for evaluating properties that belong to no feature.
     pub nowhere: bloodmap.tile.Layer
 }
@@ -58,6 +63,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         tiles: Map.new(),
         rasters: Map.new(),
         fonts: Map.new(),
+        groups: Map.new(),
         icons: Map.new(),
         sprite: .None,
         shelf: Shelf.new(),
@@ -74,6 +80,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         assets: bloodmap.gfx.Assets.new(),
         own: Map.new(),
         marks: Marks {},
+        local: true,
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }
 }
@@ -186,6 +193,30 @@ pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Err
         }
     }
     w.fonts.insert(stack.clone(), move table)
+}
+
+/// Takes the answer for `g`: its shape, or that no font has one.
+pub fn World.add_group(mut w: World, g: Group, move d: Option<bloodmap.font.Drawn>) {
+    let table = w.groups.take_or(g.stack, Map.new())
+    let glyph: Option<Glyph> = .None
+    if move d is .Some(d) {
+        let sdf: Option<u64> = .None
+        let (wide, high) = (d.w.to_f64(), d.h.to_f64())
+        let (left, top, advance) = (d.left.to_f64(), d.top.to_f64(), d.advance)
+        if d.w > 0 && d.h > 0 {
+            sdf = .Some(w.assets.glyphs.len())
+            w.assets.glyphs.push(bloodmap.gfx.Sdf { w: d.w + 6, h: d.h + 6, dist: d.dist })
+        }
+        glyph = .Some(Glyph { sdf, w: wide, h: high, left, top, advance })
+    }
+    table.insert(g.text.clone(), glyph)
+    w.groups.insert(g.stack.clone(), move table)
+}
+
+/// What is known about `text` in the fonts of `stack`: nothing yet, that no font has it, or its shape.
+pub fn World.group(w: World, stack: str, text: str) -> Option<Option<Glyph>> {
+    let of = w.groups.get_view(stack)?
+    of.get_cloned(text)
 }
 
 /// Texels of padding around every glyph bitmap.

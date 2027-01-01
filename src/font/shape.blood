@@ -1,0 +1,249 @@
+/// From characters to glyphs, for scripts whose letters change with what is around them: which
+/// features of the font apply to which letters, and in what order.
+namespace bloodmap.font
+
+/// Applies to every letter.
+pub const ALL: u32 = 0x8000_0000
+
+/// A font at work on a piece of text in one script.
+pub struct Setter {
+    tables: Tables
+    face: view text.font.Face
+    /// Where the rules for the script start among those for glyphs and those for places.
+    rules: u64
+    places: u64
+    /// Whether the font has rules for the script itself, and what it calls it.
+    own: bool
+    tag: u64
+    /// Whether marks are to be hung on letters even if the font does not say how.
+    hangs: bool
+    work: Work
+}
+
+pub fn Setter.new(face: text.font.Face, move tables: Tables, script: bloodmap.script.Script) -> Setter from { face } {
+    let s = Setter { tables, face, rules: 0, places: 0, own: false, tag: 0, hangs: false, work: Work { run: [] } }
+    s.turn_to(script)
+    s
+}
+
+/// From here on, text in `script`.
+pub fn Setter.turn_to(mut s: Setter, script: bloodmap.script.Script) {
+    let tags = script.tags()
+    s.rules = 0
+    s.places = 0
+    s.own = false
+    s.tag = tag(tags[0])
+    if s.tables.script(false, tags) is .Some((at, name)) {
+        s.rules = at
+        s.own = name != tag("DFLT")
+        s.tag = name
+    }
+    if s.tables.script(true, tags) is .Some((at, _)) { s.places = at }
+}
+
+/// The glyph for `c`, 0 where the font has none.
+pub fn Setter.glyph(s: Setter, c: u32) -> u32 {
+    match s.face.glyph_id(c) {
+        .Some(g) => g.to_u32()
+        .None => 0
+    }
+}
+
+/// The lookups of one feature.
+pub fn Setter.lookups(s: Setter, name: str) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    if s.rules != 0 { s.tables.feature(false, s.rules, name, ALL, mut out) }
+    out
+}
+
+/// Applies features at the same time, each to the letters that have its bit. `loose` ones work across joiners.
+pub fn Setter.stage(mut s: Setter, features: [(str, u32)], loose: bool, leftward: bool) {
+    if s.rules == 0 { return }
+    let all: Vec<(u64, u32)> = []
+    for (name, mask) in features { s.tables.feature(false, s.rules, name, mask, mut all) }
+    s.tables.apply(mut s.work, false, move all, loose, leftward)
+}
+
+/// Takes characters apart into those that fonts have rules for, and nuktas back together with their letters
+/// where the font has a glyph for both.
+priv fn Setter.normal(s: Setter, cps: [u32], ways: bloodmap.script.Ways) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in cps {
+        if c == 0xe33 || c == 0xeb3 {
+            // The ring over the letter belongs under the tone.
+            let at = out.len()
+            while at > 0 && is_sign(out[at - 1]) && out[at - 1] & ~0x80 >= 0xe47 { at -= 1 }
+            put(mut out, at, c + 0x1a)
+            out.push(c - 1)
+            continue
+        }
+        s.take_apart(c, ways, mut out, 0)
+    }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < out.len() {
+        let c = out[i]
+        if n > 0 && bloodmap.script.kind_of(out[n - 1]).0 != bloodmap.script.MATRA && is_sign(c) {
+            if together(out[n - 1], c) is .Some(both) {
+                if s.glyph(both) != 0 {
+                    out[n - 1] = both
+                    i += 1
+                    continue
+                }
+            }
+        }
+        out[n] = c
+        n += 1
+        i += 1
+    }
+    out.truncate(n)
+    out
+}
+
+priv fn is_sign(c: u32) -> bool {
+    let k: Option<std.text.Char> = std.text.Char.check(c)
+    if k is .Some(k) { std.text.mark_kind(k).is_some() } else { false }
+}
+
+priv fn together(a: u32, b: u32) -> Option<u32> {
+    // Unicode leaves this one out, fonts do not.
+    if a == 0x9af && b == 0x9bc { return .Some(0x9df) }
+    let x = std.text.Char.check(a)?
+    let y = std.text.Char.check(b)?
+    let both = std.text.compose(x, y)?
+    let c: u32 = both
+    .Some(c)
+}
+
+priv fn Setter.take_apart(s: Setter, c: u32, ways: bloodmap.script.Ways, mut out: Vec<u32>, depth: u32) {
+    // Signs on both sides of a Khmer syllable: the one in front is always the same.
+    if ways == .Khmer && (c == 0x17be || c == 0x17bf || c == 0x17c0 || c == 0x17c4 || c == 0x17c5) {
+        out.push(0x17c1)
+        out.push(c)
+        return
+    }
+    let whole = c == 0x931 || c == 0x9dc || c == 0x9dd || c == 0xb94 || depth > 4
+    let k: Option<std.text.Char> = std.text.Char.check(c)
+    if !whole {
+        if k is .Some(k) {
+            match std.text.decompose(k) {
+                .Some(.Pair(a, b)) => {
+                    let second: u32 = b
+                    if s.glyph(second) != 0 {
+                        s.take_apart(a, ways, mut out, depth + 1)
+                        out.push(second)
+                        return
+                    }
+                }
+                .Some(.Single(a)) => {
+                    let one: u32 = a
+                    if s.glyph(one) != 0 {
+                        out.push(one)
+                        return
+                    }
+                }
+                .None => ()
+            }
+        }
+    }
+    out.push(c)
+}
+
+/// The glyphs of `cps` with their places, from left to right, or `.None` when the font lacks one of them.
+/// `inside` a word, letters do not take the shape they have at the start of one.
+pub fn Setter.set(mut s: Setter, cps: [u32], script: bloodmap.script.Script, inside: bool) -> Option<Vec<Letter>> {
+    // Without rules for the script, Apple's may do; they take the letters as they come.
+    let other = !s.own && !s.tables.morx.is_empty()
+    let all = if other { cps.to_vec() } else { s.normal(cps, script.ways) }
+    s.work = Work { run: [] }
+    for c in all {
+        let id = s.glyph(c)
+        if id == 0 && c != NON_JOINER_CODE && c != JOINER_CODE && !(c >= 0xfe00 && c <= 0xfe0f) { return .None }
+        s.work.run.push(Letter { id, code: c, mask: ALL })
+    }
+    if s.work.run.is_empty() { return .None }
+    if other {
+        let work = std.mem.replace(mut s.work, Work { run: [] })
+        transform(s.tables.morx, mut work)
+        s.work = move work
+        s.arrange(false, false, true)
+        s.work.run.retain({ l => l.code != NON_JOINER_CODE && l.code != JOINER_CODE })
+        return .Some(std.mem.take(mut s.work.run))
+    }
+    s.hangs = script.ways == .Marked
+    let leftward = (script.ways == .Joining || script.ways == .Marked) && bloodmap.script.runs_left(cps)
+    let early = false
+    let wide = false
+    match script.ways {
+        .Indian => {
+            s.indian(script, inside)
+            wide = true
+        }
+        .Khmer => {
+            s.khmer()
+            wide = true
+        }
+        .Burmese => {
+            s.burmese()
+            early = true
+        }
+        .Syllables => {
+            s.syllables()
+            early = true
+        }
+        .Joining => s.joining(leftward)
+        .Marked => s.stage([("ccmp", ALL), ("locl", ALL), (if leftward { "rtla" } else { "ltra" }, ALL), ("rlig", ALL), ("calt", ALL), ("clig", ALL), ("liga", ALL), ("rclt", ALL)], true, leftward)
+    }
+    s.arrange(leftward, early, wide)
+    .Some(std.mem.take(mut s.work.run))
+}
+
+/// Gives every glyph its width and moves it where the font wants it. Marks take no room, which they lose
+/// `early`, before anything moves, or after; `wide` ones have the width that the font says.
+priv fn Setter.arrange(mut s: Setter, leftward: bool, early: bool, wide: bool) {
+    for i in 0..s.work.run.len() {
+        let l = s.work.run[i]
+        let hidden = !l.changed && (l.code == NON_JOINER_CODE || l.code == JOINER_CODE || (l.code >= 0xfe00 && l.code <= 0xfe0f))
+        s.work.run[i].advance = if hidden { 0 } else if text.font.GlyphId.from_u32(l.id) is .Some(g) { s.face.advance_width(g).to_i64() } else { 0 }
+    }
+    if early && !wide { s.flatten() }
+    let all: Vec<(u64, u32)> = []
+    if s.places != 0 { s.tables.feature(true, s.places, "kern", ALL, mut all) }
+    if all.is_empty() { s.squeeze() }
+    if s.places != 0 {
+        for name in ["abvm", "blwm", "curs", "dist", "mark", "mkmk"] { s.tables.feature(true, s.places, name, ALL, mut all) }
+        s.tables.apply(mut s.work, true, move all, true, leftward)
+    }
+    if !early && !wide { s.flatten() }
+    if s.hangs { s.hang(leftward) }
+    settle(mut s.work.run, leftward)
+    s.work.run.retain({ l => l.changed || !(l.code == NON_JOINER_CODE || l.code == JOINER_CODE || (l.code >= 0xfe00 && l.code <= 0xfe0f)) })
+    if leftward { s.work.run.reverse() }
+}
+
+/// Puts marks that the font knows nothing about in the middle of the letter before them.
+priv fn Setter.hang(mut s: Setter, leftward: bool) {
+    let base: i64 = 0
+    for i in 0..s.work.run.len() {
+        let l = s.work.run[i]
+        if !is_sign(l.code) { base = l.advance } else if !l.changed && l.advance > 0 && s.tables.class_of(l) != MARK {
+            s.work.run[i].x = (base - l.advance) / 2 - if leftward { 0 } else { base }
+            s.work.run[i].advance = 0
+        }
+    }
+}
+
+/// Moves pairs of letters closer as older fonts say it, in a table of pairs.
+priv fn Setter.squeeze(mut s: Setter) {
+    let before: Option<u64> = .None
+    for i in 0..s.work.run.len() {
+        let l = s.work.run[i]
+        if s.tables.class_of(l) == MARK { continue }
+        if before is .Some(p) {
+            if text.font.GlyphId.from_u32(s.work.run[p].id) is .Some(a) && text.font.GlyphId.from_u32(l.id) is .Some(b) { s.work.run[p].advance += if s.tables.kerx.is_empty() { s.face.kern_advance(a, b).to_i64() } else { closer(s.tables.kerx, a.to_u32(), b.to_u32()) } }
+        }
+        before = .Some(i)
+    }
+}
+
+priv fn Setter.flatten(mut s: Setter) { for i in 0..s.work.run.len() { if s.tables.class_of(s.work.run[i]) == MARK { s.work.run[i].advance = 0 } } }

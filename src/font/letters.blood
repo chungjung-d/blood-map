@@ -17,8 +17,14 @@ pub struct Face { pub bytes: Vec<u8>, pub ranges: Vec<(u32, u32)> }
 @derive(Copy)
 priv struct Side { x0: f64, y0: f64, x1: f64, y1: f64 }
 
-/// Takes an outline down as straight pieces. `from` is where the current loop started.
-priv struct Tracer { scale: f64, x: f64, y: f64, from: (f64, f64), sides: Vec<Side> }
+/// Takes an outline down as straight pieces. `from` is where the current loop started, `loops` the first
+/// piece of each, and `by` how far to move everything, in font units.
+priv struct Tracer { scale: f64, x: f64, y: f64, from: (f64, f64), sides: Vec<Side>, loops: Vec<u64>, by: (f64, f64) }
+
+priv fn Tracer.new(scale: f64) -> Tracer { Tracer { scale, x: 0.0, y: 0.0, from: (0.0, 0.0), sides: [], loops: [], by: (0.0, 0.0) } }
+
+/// A point of the outline, in pixels.
+priv fn Tracer.at(t: Tracer, x: f32, y: f32) -> (f64, f64) { ((x.to_f64() + t.by.0) * t.scale, (y.to_f64() + t.by.1) * t.scale) }
 
 priv fn Tracer.to(mut t: Tracer, x: f64, y: f64) {
     t.sides.push(Side { x0: t.x, y0: t.y, x1: x, y1: y })
@@ -31,14 +37,20 @@ priv fn pieces(length: f64) -> u64 { std.f64.clamp(std.f64.ceil(std.f64.sqrt(len
 
 impl text.font.OutlineSink for Tracer {
     fn move_to(mut sink: Tracer, x: f32, y: f32) {
-        sink.x = x.to_f64() * sink.scale
-        sink.y = y.to_f64() * sink.scale
-        sink.from = (sink.x, sink.y)
+        let (px, py) = sink.at(x, y)
+        sink.x = px
+        sink.y = py
+        sink.from = (px, py)
+        sink.loops.push(sink.sides.len())
     }
-    fn line_to(mut sink: Tracer, x: f32, y: f32) { sink.to(x.to_f64() * sink.scale, y.to_f64() * sink.scale) }
+    fn line_to(mut sink: Tracer, x: f32, y: f32) {
+        let (px, py) = sink.at(x, y)
+        sink.to(px, py)
+    }
     fn quad_to(mut sink: Tracer, cx: f32, cy: f32, x: f32, y: f32) {
-        let k = sink.scale
-        let (ax, ay, bx, by, dx, dy) = (sink.x, sink.y, cx.to_f64() * k, cy.to_f64() * k, x.to_f64() * k, y.to_f64() * k)
+        let (ax, ay) = (sink.x, sink.y)
+        let (bx, by) = sink.at(cx, cy)
+        let (dx, dy) = sink.at(x, y)
         let n = pieces(std.f64.hypot(bx - ax, by - ay) + std.f64.hypot(dx - bx, dy - by))
         for i in 1..n + 1 {
             let t = i.to_f64() / n.to_f64()
@@ -47,9 +59,10 @@ impl text.font.OutlineSink for Tracer {
         }
     }
     fn cubic_to(mut sink: Tracer, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
-        let k = sink.scale
-        let (ax, ay, bx, by) = (sink.x, sink.y, c1x.to_f64() * k, c1y.to_f64() * k)
-        let (cx, cy, dx, dy) = (c2x.to_f64() * k, c2y.to_f64() * k, x.to_f64() * k, y.to_f64() * k)
+        let (ax, ay) = (sink.x, sink.y)
+        let (bx, by) = sink.at(c1x, c1y)
+        let (cx, cy) = sink.at(c2x, c2y)
+        let (dx, dy) = sink.at(x, y)
         let n = pieces(std.f64.hypot(bx - ax, by - ay) + std.f64.hypot(cx - bx, cy - by) + std.f64.hypot(dx - cx, dy - cy))
         for i in 1..n + 1 {
             let t = i.to_f64() / n.to_f64()
@@ -60,19 +73,92 @@ impl text.font.OutlineSink for Tracer {
     fn close(mut sink: Tracer) { if sink.x != sink.from.0 || sink.y != sink.from.1 { sink.to(sink.from.0, sink.from.1) } }
 }
 
+/// One loop of an outline: its pieces, and the box around them.
+@derive(Copy)
+priv struct Loop { from: u64, to: u64, x0: f64, y0: f64, x1: f64, y1: f64 }
+
+/// The box around `sides`: left, bottom, right and top.
+priv fn box_of(sides: [Side]) -> (f64, f64, f64, f64) {
+    let x0 = 1.0e9
+    let y0 = 1.0e9
+    let x1 = -1.0e9
+    let y1 = -1.0e9
+    for s in sides {
+        x0 = std.f64.min(x0, std.f64.min(s.x0, s.x1))
+        x1 = std.f64.max(x1, std.f64.max(s.x0, s.x1))
+        y0 = std.f64.min(y0, std.f64.min(s.y0, s.y1))
+        y1 = std.f64.max(y1, std.f64.max(s.y0, s.y1))
+    }
+    (x0, y0, x1, y1)
+}
+
+/// How often an edge that runs down lies to the right of a point, less those that run up.
+priv fn turns_around(sides: [Side], x: f64, y: f64) -> i64 {
+    let turns: i64 = 0
+    for s in sides { if (s.y0 <= y) != (s.y1 <= y) { if s.x0 + (s.x1 - s.x0) * (y - s.y0) / (s.y1 - s.y0) > x { turns += if s.y1 > s.y0 { 1 } else { -1 } } } }
+    turns
+}
+
+/// Longest piece that is either on the rim of everything or not, in pixels.
+const PIECE: f64 = 0.3
+
+/// The pieces of `sides` that are still on the rim when all loops are one shape: letters that join overlap.
+priv fn rim(sides: [Side], starts: [u64]) -> Vec<Side> {
+    let loops: Vec<Loop> = []
+    for i in 0..starts.len() {
+        let to = if i + 1 < starts.len() { starts[i + 1] } else { sides.len() }
+        let (x0, y0, x1, y1) = box_of(sides[starts[i]..to])
+        loops.push(Loop { from: starts[i], to, x0, y0, x1, y1 })
+    }
+    let out: Vec<Side> = []
+    let near: Vec<Loop> = []
+    for l in loops {
+        for i in l.from..l.to {
+            let s = sides[i]
+            // Loops that are nowhere near have no say.
+            near.clear()
+            for o in loops { if std.f64.max(s.x0, s.x1) >= o.x0 && std.f64.min(s.x0, s.x1) <= o.x1 && std.f64.max(s.y0, s.y1) >= o.y0 && std.f64.min(s.y0, s.y1) <= o.y1 { near.push(o) } }
+            if near.len() < 2 {
+                out.push(s)
+                continue
+            }
+            let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0)
+            let length = std.f64.hypot(dx, dy)
+            if length == 0.0 { continue }
+            let n = std.f64.ceil(length / PIECE).to_u64()
+            let (nx, ny) = (-dy / length * 0.01, dx / length * 0.01)
+            for k in 0..n {
+                let a = k.to_f64() / n.to_f64()
+                let b = (k + 1).to_f64() / n.to_f64()
+                let m = (a + b) * 0.5
+                let (x, y) = (s.x0 + dx * m, s.y0 + dy * m)
+                let (left, right) = (0i64, 0i64)
+                for o in near {
+                    left += turns_around(sides[o.from..o.to], x + nx, y + ny)
+                    right += turns_around(sides[o.from..o.to], x - nx, y - ny)
+                }
+                if (left == 0) != (right == 0) { out.push(Side { x0: s.x0 + dx * a, y0: s.y0 + dy * a, x1: s.x0 + dx * b, y1: s.y0 + dy * b }) }
+            }
+        }
+    }
+    out
+}
+
 /// The distance field of an outline over `w` by `h` pixels, the top left one with its corner at
-/// `(left, top)`.
-priv fn field(sides: Vec<Side>, left: f64, top: f64, w: u64, h: u64) -> Vec<u8> {
+/// `(left, top)`. Distances are to `edges`, and inside is what `sides` go around.
+priv fn field(edges: [Side], sides: [Side], left: f64, top: f64, w: u64, h: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(w * h)
     let near: Vec<Side> = []
+    let across: Vec<Side> = []
     for j in 0..h {
         let y = top - j.to_f64() - 0.5
         near.clear()
-        for s in sides { if std.f64.max(s.y0, s.y1) > y - REACH && std.f64.min(s.y0, s.y1) < y + REACH { near.push(s) } }
+        across.clear()
+        for s in edges { if std.f64.max(s.y0, s.y1) > y - REACH && std.f64.min(s.y0, s.y1) < y + REACH { near.push(s) } }
+        for s in sides { if (s.y0 <= y) != (s.y1 <= y) { across.push(s) } }
         for i in 0..w {
             let x = left + i.to_f64() + 0.5
             let best = REACH * REACH
-            let turns: i64 = 0
             for s in near {
                 let dx = s.x1 - s.x0
                 let dy = s.y1 - s.y0
@@ -81,41 +167,138 @@ priv fn field(sides: Vec<Side>, left: f64, top: f64, w: u64, h: u64) -> Vec<u8> 
                 let ex = x - s.x0 - dx * t
                 let ey = y - s.y0 - dy * t
                 best = std.f64.min(best, ex * ex + ey * ey)
-                if (s.y0 <= y) != (s.y1 <= y) {
-                    if s.x0 + dx * (y - s.y0) / dy > x { turns += if dy > 0.0 { 1 } else { -1 } }
-                }
             }
-            let d = std.f64.sqrt(best) * if turns != 0 { 1.0 } else { -1.0 }
+            let d = std.f64.sqrt(best) * if turns_around(across, x, y) != 0 { 1.0 } else { -1.0 }
             out.push(std.f64.clamp(191.25 + d * 255.0 / 8.0 + 0.5, 0.0, 255.0).to_u8())
         }
     }
     out
 }
 
-/// Writes glyph `id` of `face` as the character `code`.
-priv fn letter(face: text.font.Face, id: text.font.GlyphId, code: u32, mut scratch: text.font.Scratch) -> Vec<u8> {
-    let scale = EM / face.metrics().units_per_em.to_f64()
-    let t = Tracer { scale, x: 0.0, y: 0.0, from: (0.0, 0.0), sides: [] }
+/// A shape with its field, as large as it is at 24 pixels to the em. `left` and `top` are where its box
+/// starts, `BORDER` pixels inside the field, the latter below the ascender.
+pub struct Drawn { pub w: u64, pub h: u64, pub left: i64, pub top: i64, pub advance: f64, pub dist: Vec<u8> }
+
+/// Shapes larger than this, in pixels, are not drawn.
+const LARGEST: f64 = 500.0
+
+/// Traces glyph `id`. Says whether all of it could be read.
+priv fn trace(face: text.font.Face, programs: Option<Outlines>, id: text.font.GlyphId, mut scratch: text.font.Scratch, mut t: Tracer) -> bool {
+    if programs is .Some(o) { return o.draw(face, id.to_u32(), mut t) }
     let drawn: Option<()> = try face.outline_into(id, mut scratch, mut t)
-    if drawn.is_none() { t.sides.clear() }
+    drawn.is_some()
+}
+
+/// The one shape that the letters of `run` make.
+priv fn whole(face: text.font.Face, programs: Option<Outlines>, run: [Letter], mut scratch: text.font.Scratch) -> Drawn {
+    let t = Tracer.new(EM / face.metrics().units_per_em.to_f64())
+    let pen: i64 = 0
+    for l in run {
+        t.by = ((pen + l.x).to_f64(), l.y.to_f64())
+        pen += l.advance
+        if text.font.GlyphId.from_u32(l.id) is .Some(id) {
+            let (sides, loops) = (t.sides.len(), t.loops.len())
+            if !trace(face, programs, id, mut scratch, mut t) {
+                t.sides.truncate(sides)
+                t.loops.truncate(loops)
+            }
+        }
+    }
+    let out = Drawn { w: 0, h: 0, left: 0, top: 0, advance: pen.to_f64() * t.scale, dist: [] }
+    let (x0, y0, x1, y1) = box_of(t.sides)
+    if x1 > x0 && y1 > y0 && x1 - x0 < LARGEST && y1 - y0 < LARGEST {
+        let left = std.f64.floor(x0).to_i64()
+        let top = std.f64.ceil(y1).to_i64()
+        out.w = (std.f64.ceil(x1).to_i64() - left).to_u64()
+        out.h = (top - std.f64.floor(y0).to_i64()).to_u64()
+        out.left = left
+        out.top = top - std.f64.round(ASCENDER).to_i64()
+        out.dist = field(rim(t.sides, t.loops), t.sides, (left - BORDER).to_f64(), (top + BORDER).to_f64(), out.w + 6, out.h + 6)
+    }
+    out
+}
+
+/// Says that a syllable stands inside a word, which changes some of them: in front of its characters.
+pub const INSIDE: u32 = JOINER_CODE
+
+/// Says that a character is for text that runs down: in front of it.
+pub const DOWN: u32 = 1
+
+/// What the font has in place of `c` where text runs down, if it is something else.
+priv fn turned(face: text.font.Face, tables: Tables, c: u32) -> Option<Letter> {
+    let id = face.glyph_id(c)?
+    let (rules, _) = tables.script(false, ["kana", "hani", "hang"])?
+    let work = Work { run: [Letter { id: id.to_u32(), code: c }] }
+    let all: Vec<(u64, u32)> = []
+    tables.feature(false, rules, "vert", std.u32.MAX, mut all)
+    if all.is_empty() { tables.feature(false, rules, "vrt2", std.u32.MAX, mut all) }
+    tables.apply(mut work, false, move all, true, false)
+    if work.run.len() != 1 || work.run[0].id == id.to_u32() { return .None }
+    let l = work.run[0]
+    if text.font.GlyphId.from_u32(l.id) is .Some(g) { l.advance = face.advance_width(g).to_i64() }
+    .Some(l)
+}
+
+/// Draws each of `texts`, every one a syllable, a word or a character of `script`, with font number `index` of
+/// the file `bytes`. `.None` for those that the font lacks something for.
+pub fn groups(bytes: [u8], index: u32, script: Option<bloodmap.script.Script>, texts: [str]) -> Vec<Option<Drawn>> {
+    let out: Vec<Option<Drawn>> = []
+    let got: Option<text.font.Face> = try text.font.Face.from_bytes(bytes, index)
+    let .Some(face) = got else { return [Option<Drawn>.None for _ in texts] }
+    let scratch = text.font.Scratch.new()
+    let programs = Outlines.of(face)
+    if script is .Some(s) {
+        let setter = Setter.new(face, Tables.of(face), s)
+        for t in texts {
+            let cps = points(t)
+            let inside = cps.len() > 1 && cps[0] == INSIDE
+            match setter.set(if inside { cps[1..] } else { cps.view_of() }, s, inside) {
+                .Some(run) => out.push(.Some(whole(face, programs, run, mut scratch)))
+                .None => out.push(.None)
+            }
+        }
+        return out
+    }
+    let tables: Option<Tables> = if texts.any({ t => t.starts_with("\u{1}") }) { .Some(Tables.of(face)) } else { .None }
+    for t in texts {
+        let run: Vec<Letter> = []
+        if tables is .Some(has) { if t.starts_with("\u{1}") {
+            out.push(if turned(face, has, points(t)[1]) is .Some(l) { .Some(whole(face, programs, [l], mut scratch)) } else { .None })
+            continue
+        } }
+        for c in points(t) {
+            let .Some(id) = face.glyph_id(c) else { break }
+            if id == text.font.GlyphId.NOTDEF { break }
+            run.push(Letter { id: id.to_u32(), code: c, advance: face.advance_width(id).to_i64() })
+        }
+        out.push(if run.is_empty() { .None } else { .Some(whole(face, programs, run, mut scratch)) })
+    }
+    out
+}
+
+priv fn points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        out.push(cp)
+    }
+    out
+}
+
+/// Writes glyph `id` of `face` as the character `code`.
+priv fn letter(face: text.font.Face, programs: Option<Outlines>, id: text.font.GlyphId, code: u32, mut scratch: text.font.Scratch) -> Vec<u8> {
+    let scale = EM / face.metrics().units_per_em.to_f64()
+    let t = Tracer.new(scale)
+    if !trace(face, programs, id, mut scratch, mut t) { t.sides.clear() }
     let out = proto.Writer.new()
     out.present_uint32(1, code)
-    let x0 = 1.0e9
-    let y0 = 1.0e9
-    let x1 = -1.0e9
-    let y1 = -1.0e9
-    for s in t.sides {
-        x0 = std.f64.min(x0, std.f64.min(s.x0, s.x1))
-        x1 = std.f64.max(x1, std.f64.max(s.x0, s.x1))
-        y0 = std.f64.min(y0, std.f64.min(s.y0, s.y1))
-        y1 = std.f64.max(y1, std.f64.max(s.y0, s.y1))
-    }
+    let (x0, y0, x1, y1) = box_of(t.sides)
     if x1 > x0 && y1 > y0 && x1 - x0 < 250.0 && y1 - y0 < 250.0 {
         let left = std.f64.floor(x0).to_i64()
         let top = std.f64.ceil(y1).to_i64()
         let w = (std.f64.ceil(x1).to_i64() - left).to_u64()
         let h = (top - std.f64.floor(y0).to_i64()).to_u64()
-        let dist = field(t.sides, (left - BORDER).to_f64(), (top + BORDER).to_f64(), w + 6, h + 6)
+        let dist = field(t.sides, t.sides, (left - BORDER).to_f64(), (top + BORDER).to_f64(), w + 6, h + 6)
         out.bytes(2, dist.view_of())
         out.present_uint32(3, w.to_u32())
         out.present_uint32(4, h.to_u32())
@@ -136,12 +319,13 @@ pub fn letters(faces: [Face], from: u32) -> Vec<u8> {
     for f in faces {
         let got: Option<text.font.Face> = try text.font.Face.from_bytes(f.bytes)
         let .Some(face) = got else { continue }
+        let programs = Outlines.of(face)
         for code in from..from + 256 {
             if done.contains(code) || !f.ranges.any({ r => code >= r.0 && code <= r.1 }) { continue }
             let .Some(id) = face.glyph_id(code) else { continue }
             if id == text.font.GlyphId.NOTDEF { continue }
             done.insert(code)
-            stack.message(3, letter(face, id, code, mut scratch).view_of())
+            stack.message(3, letter(face, programs, id, code, mut scratch).view_of())
         }
     }
     let all = proto.Writer.new()
@@ -154,7 +338,25 @@ test "a square makes a field with its edge where it belongs" {
         Side { x0: 0.0, y0: 0.0, x1: 10.0, y1: 0.0 }, Side { x0: 10.0, y0: 0.0, x1: 10.0, y1: 10.0 }
         Side { x0: 10.0, y0: 10.0, x1: 0.0, y1: 10.0 }, Side { x0: 0.0, y0: 10.0, x1: 0.0, y1: 0.0 }
     ]
-    let f = field(sides, -3.0, 13.0, 16, 16)
+    let f = field(sides, sides, -3.0, 13.0, 16, 16)
     // Half a pixel inside and outside the left edge, and the middle.
     assert f[8 * 16 + 3] == 207 && f[8 * 16 + 2] == 175 && f[8 * 16 + 8] == 255 && f[0] < 100
+}
+
+test "where shapes overlap there is no rim" {
+    let sides: Vec<Side> = square(0.0)
+    sides.append_move(square(8.0))
+    let edges = rim(sides, [0, 4])
+    // The two sides that are inside the other shape are gone, and so are the parts above and below each other.
+    assert !edges.any({ s => s.x0 > 0.1 && s.x0 < 7.9 && s.x0 == s.x1 && s.y0 > 0.1 && s.y0 < 9.9 })
+    let f = field(edges, sides, -3.0, 13.0, 24, 16)
+    assert f[8 * 24 + 12] == 255 && f[8 * 24 + 3] == 207
+}
+
+/// Ten by ten, from `x` on.
+priv fn square(x: f64) -> Vec<Side> {
+    [
+        Side { x0: x, y0: 0.0, x1: x + 10.0, y1: 0.0 }, Side { x0: x + 10.0, y0: 0.0, x1: x + 10.0, y1: 10.0 }
+        Side { x0: x + 10.0, y0: 10.0, x1: x, y1: 10.0 }, Side { x0: x, y0: 10.0, x1: x, y1: 0.0 }
+    ]
 }

@@ -1,0 +1,396 @@
+/// Outlines of OpenType fonts that hold them as PostScript programs (the tables `CFF ` and `CFF2`), which most
+/// fonts with ideographs do. Everything a font says is checked against the size of the table.
+namespace bloodmap.font
+
+/// A list of pieces of a font: where its offsets start, how many bytes each has, and where the pieces start.
+@derive(Copy)
+priv struct Shelf { count: u64 = 0, offsets: u64 = 0, size: u64 = 1, base: u64 = 0 }
+
+/// The outlines of a font.
+pub struct Outlines {
+    name: text.font.Tag
+    chars: Shelf
+    shared: Shelf
+    /// The subroutines of every part of the font, and the numbers of variations that parts start with.
+    own: Vec<Shelf>
+    sets: Vec<u64>
+    /// Where the table is that says to which part a glyph belongs, 0 for none.
+    parts: u64
+    /// How many variations each set has. Empty when the font never varies.
+    variations: Vec<u64>
+}
+
+priv fn byte_at(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
+
+priv fn number_at(b: [u8], at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = n << 8 | byte_at(b, at + i) }
+    n
+}
+
+/// The number that 32 bits stand for.
+priv fn signed(n: u64) -> i64 { if n >= 0x8000_0000 { n.to_i64() - 0x1_0000_0000 } else { n.to_i64() } }
+
+/// Reads the list at `at`, whose count has `wide` bytes, and says where it ends.
+priv fn shelf(b: [u8], at: u64, wide: u64) -> (Shelf, u64) {
+    let count = number_at(b, at, wide)
+    if count == 0 { return (Shelf {}, at + wide) }
+    let size = byte_at(b, at + wide)
+    if size == 0 || size > 4 || count > b.len() { return (Shelf {}, at + wide + 1) }
+    let offsets = at + wide + 1
+    let base = offsets + (count + 1) * size - 1
+    (Shelf { count, offsets, size, base }, base + number_at(b, offsets + count * size, size))
+}
+
+/// Where piece `i` starts and ends.
+priv fn Shelf.piece(s: Shelf, b: [u8], i: u64) -> Option<(u64, u64)> {
+    if i >= s.count { return .None }
+    let from = s.base + number_at(b, s.offsets + i * s.size, s.size)
+    let to = s.base + number_at(b, s.offsets + (i + 1) * s.size, s.size)
+    if from > to || to > b.len() { .None } else { .Some((from, to)) }
+}
+
+/// The values of entry `want` of the dictionary between `from` and `to`. Entries of two bytes count from 1200.
+priv fn entry(b: [u8], from: u64, to: u64, want: u64) -> Vec<i64> {
+    let values: Vec<i64> = []
+    let at = from
+    while at < to {
+        let c = byte_at(b, at)
+        at += 1
+        if c < 28 {
+            let op = c
+            if c == 12 {
+                op = 1200 + byte_at(b, at)
+                at += 1
+            }
+            if op == want { return values }
+            // What varies has its usual values first, and nothing that is read here varies.
+            values.clear()
+        } else if c == 28 {
+            values.push(i16_at(b, at))
+            at += 2
+        } else if c == 29 {
+            values.push(signed(number_at(b, at, 4)))
+            at += 4
+        } else if c == 30 {
+            while at < to && byte_at(b, at) & 15 != 15 { at += 1 }
+            at += 1
+            values.push(0)
+        } else if c < 247 {
+            values.push(c.to_i64() - 139)
+        } else if c < 251 {
+            values.push((c.to_i64() - 247) * 256 + byte_at(b, at).to_i64() + 108)
+            at += 1
+        } else if c < 255 {
+            values.push(0 - (c.to_i64() - 251) * 256 - byte_at(b, at).to_i64() - 108)
+            at += 1
+        }
+    }
+    []
+}
+
+priv fn place(values: [i64], i: u64) -> u64 { if i < values.len() && values[i] > 0 { values[i].to_u64() } else { 0 } }
+
+/// The table of `face` that holds its outlines this way, and whether it is of the second kind.
+priv fn programs(face: text.font.Face) -> Option<(text.font.Tag, bool)> {
+    for (name, second) in [("CFF2", true), ("CFF ", false)] {
+        let t = text.font.Tag.from_u32(tag(name).to_u32())
+        if face.table_bytes(t).is_some() { return .Some((t, second)) }
+    }
+    .None
+}
+
+/// The outlines of `face`, if it holds them this way.
+pub fn Outlines.of(face: text.font.Face) -> Option<Outlines> {
+    let (name, second) = programs(face)?
+    let b = face.table_bytes(name)?
+    if second {
+        let from = byte_at(b, 2)
+        let to = from + number_at(b, 3, 2)
+        let (shared, _) = shelf(b, to, 4)
+        return Outlines.read(b, name, from, to, shared, 4)
+    }
+    let (_, tops_at) = shelf(b, byte_at(b, 2), 2)
+    let (tops, names_at) = shelf(b, tops_at, 2)
+    let (_, shared_at) = shelf(b, names_at, 2)
+    let (shared, _) = shelf(b, shared_at, 2)
+    let (from, to) = tops.piece(b, 0)?
+    Outlines.read(b, name, from, to, shared, 2)
+}
+
+/// Reads what the dictionary between `from` and `to` points to.
+priv fn Outlines.read(data: [u8], name: text.font.Tag, from: u64, to: u64, shared: Shelf, wide: u64) -> Option<Outlines> {
+    let (chars, _) = shelf(data, place(entry(data, from, to, 17), 0), wide)
+    if chars.count == 0 { return .None }
+    let own: Vec<Shelf> = []
+    let sets: Vec<u64> = []
+    let fonts = place(entry(data, from, to, 1236), 0)
+    if fonts == 0 {
+        own.push(subroutines(data, from, to, wide))
+        sets.push(0)
+    } else {
+        let (list, _) = shelf(data, fonts, wide)
+        for i in 0..list.count {
+            let (a, c) = list.piece(data, i) ?? (0, 0)
+            own.push(subroutines(data, a, c, wide))
+            let inner = entry(data, a, c, 18)
+            sets.push(place(entry(data, place(inner, 1), place(inner, 1) + place(inner, 0), 22), 0))
+        }
+    }
+    let parts = place(entry(data, from, to, 1237), 0)
+    let variations: Vec<u64> = []
+    let store = place(entry(data, from, to, 24), 0)
+    if store != 0 {
+        // Its length comes first.
+        let at = store + 2
+        for i in 0..number_at(data, at + 6, 2) { variations.push(number_at(data, at + number_at(data, at + 8 + i * 4, 4) + 4, 2)) }
+    }
+    .Some(Outlines { name, chars, shared, own, sets, parts, variations })
+}
+
+/// The subroutines that the dictionary between `from` and `to` has to itself.
+priv fn subroutines(b: [u8], from: u64, to: u64, wide: u64) -> Shelf {
+    let inner = entry(b, from, to, 18)
+    let at = place(inner, 1)
+    let by = place(entry(b, at, at + place(inner, 0), 19), 0)
+    if by == 0 { return Shelf {} }
+    let (list, _) = shelf(b, at + by, wide)
+    list
+}
+
+/// Which part of the font glyph `id` belongs to.
+priv fn Outlines.part(o: Outlines, b: [u8], id: u64) -> u64 {
+    if o.parts == 0 { return 0 }
+    let kind = byte_at(b, o.parts)
+    if kind == 0 { return byte_at(b, o.parts + 1 + id) }
+    // Ranges: where each starts, and its part.
+    let (wide, size): (u64, u64) = if kind == 4 { (4, 2) } else { (2, 1) }
+    let lo: u64 = 0
+    let hi = number_at(b, o.parts + 1, wide)
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if number_at(b, o.parts + 1 + wide + mid * (wide + size), wide) <= id { lo = mid } else { hi = mid }
+    }
+    number_at(b, o.parts + 1 + wide + lo * (wide + size) + wide, size)
+}
+
+/// How many steps a program may take, how deep its calls may go, and how much it may pile up.
+const PATIENCE: u64 = 400_000
+const DEEPEST: u64 = 12
+const PILE: u64 = 520
+
+/// A program at work.
+priv struct Hand {
+    pile: Vec<f64> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    stems: u64 = 0
+    steps: u64 = 0
+    open: bool = false
+    done: bool = false
+    /// How many variations the numbers have.
+    set: u64 = 0
+}
+
+priv fn Hand.move_by<S: text.font.OutlineSink>(mut h: Hand, dx: f64, dy: f64, mut to: S) {
+    if h.open { to.close() }
+    h.open = true
+    h.x += dx
+    h.y += dy
+    to.move_to(h.x.to_f32(), h.y.to_f32())
+}
+
+priv fn Hand.line<S: text.font.OutlineSink>(mut h: Hand, dx: f64, dy: f64, mut to: S) {
+    h.x += dx
+    h.y += dy
+    to.line_to(h.x.to_f32(), h.y.to_f32())
+}
+
+/// A curve, each point of it from the one before.
+priv fn Hand.curve<S: text.font.OutlineSink>(mut h: Hand, a: (f64, f64), b: (f64, f64), c: (f64, f64), mut to: S) {
+    let (x1, y1) = (h.x + a.0, h.y + a.1)
+    let (x2, y2) = (x1 + b.0, y1 + b.1)
+    h.x = x2 + c.0
+    h.y = y2 + c.1
+    to.cubic_to(x1.to_f32(), y1.to_f32(), x2.to_f32(), y2.to_f32(), h.x.to_f32(), h.y.to_f32())
+}
+
+/// Number `i` of the pile, 0 past its end.
+priv fn Hand.nth(h: Hand, i: u64) -> f64 { if i < h.pile.len() { h.pile[i] } else { 0.0 } }
+
+priv fn Hand.pair(h: Hand, i: u64) -> (f64, f64) { (h.nth(i), h.nth(i + 1)) }
+
+priv fn Hand.pop(mut h: Hand) -> f64 { h.pile.pop() ?? 0.0 }
+
+/// Draws glyph `id`, in font units. Says whether it came to its end.
+pub fn Outlines.draw<S: text.font.OutlineSink>(o: Outlines, face: text.font.Face, id: u32, mut to: S) -> bool {
+    let .Some(b) = face.table_bytes(o.name) else { return false }
+    let .Some((from, end)) = o.chars.piece(b, id.to_u64()) else { return false }
+    let part = o.part(b, id.to_u64())
+    let h = Hand { set: if part < o.sets.len() { o.sets[part] } else { 0 } }
+    let own = if part < o.own.len() { o.own[part] } else { Shelf {} }
+    let good = o.run(b, mut h, from, end, own, 0, mut to)
+    if h.open { to.close() }
+    good
+}
+
+/// Runs the program between `from` and `to`.
+priv fn Outlines.run<S: text.font.OutlineSink>(o: Outlines, b: [u8], mut h: Hand, from: u64, to: u64, own: Shelf, depth: u64, mut sink: S) -> bool {
+    let at = from
+    while at < to {
+        h.steps += 1
+        if h.steps > PATIENCE || h.pile.len() > PILE { return false }
+        let c = byte_at(b, at)
+        at += 1
+        if c >= 32 || c == 28 {
+            if c == 28 {
+                h.pile.push(i16_at(b, at).to_f64())
+                at += 2
+            } else if c < 247 {
+                h.pile.push(c.to_f64() - 139.0)
+            } else if c < 251 {
+                h.pile.push((c.to_f64() - 247.0) * 256.0 + byte_at(b, at).to_f64() + 108.0)
+                at += 1
+            } else if c < 255 {
+                h.pile.push((251.0 - c.to_f64()) * 256.0 - byte_at(b, at).to_f64() - 108.0)
+                at += 1
+            } else {
+                h.pile.push(signed(number_at(b, at, 4)).to_f64() / 65536.0)
+                at += 4
+            }
+            continue
+        }
+        let n = h.pile.len()
+        // Moves may have the width of the glyph in front of what they need, which is taken from the end.
+        match c {
+            1 | 3 | 18 | 23 => h.stems += n / 2
+            19 | 20 => {
+                h.stems += n / 2
+                at += (h.stems + 7) / 8
+            }
+            21 => if n >= 2 { h.move_by(h.nth(n - 2), h.nth(n - 1), mut sink) }
+            22 => if n >= 1 { h.move_by(h.nth(n - 1), 0.0, mut sink) }
+            4 => if n >= 1 { h.move_by(0.0, h.nth(n - 1), mut sink) }
+            5 => for i in 0..n / 2 { h.line(h.nth(i * 2), h.nth(i * 2 + 1), mut sink) }
+            6 | 7 => for i in 0..n { if (i % 2 == 0) == (c == 6) { h.line(h.nth(i), 0.0, mut sink) } else { h.line(0.0, h.nth(i), mut sink) } }
+            8 => for i in 0..n / 6 { h.curve(h.pair(i * 6), h.pair(i * 6 + 2), h.pair(i * 6 + 4), mut sink) }
+            24 => if n >= 2 {
+                for i in 0..(n - 2) / 6 { h.curve(h.pair(i * 6), h.pair(i * 6 + 2), h.pair(i * 6 + 4), mut sink) }
+                h.line(h.nth(n - 2), h.nth(n - 1), mut sink)
+            }
+            25 => if n >= 6 {
+                for i in 0..(n - 6) / 2 { h.line(h.nth(i * 2), h.nth(i * 2 + 1), mut sink) }
+                h.curve(h.pair(n - 6), h.pair(n - 4), h.pair(n - 2), mut sink)
+            }
+            26 | 27 => {
+                let i = n % 4 % 2
+                let side = if i == 1 { h.nth(0) } else { 0.0 }
+                while i + 4 <= n {
+                    if c == 26 { h.curve((side, h.nth(i)), h.pair(i + 1), (0.0, h.nth(i + 3)), mut sink) } else { h.curve((h.nth(i), side), h.pair(i + 1), (h.nth(i + 3), 0.0), mut sink) }
+                    side = 0.0
+                    i += 4
+                }
+            }
+            30 | 31 => {
+                let i: u64 = 0
+                let level = c == 31
+                while i + 4 <= n {
+                    let last = if n - i == 5 { h.nth(i + 4) } else { 0.0 }
+                    if level { h.curve((h.nth(i), 0.0), h.pair(i + 1), (last, h.nth(i + 3)), mut sink) } else { h.curve((0.0, h.nth(i)), h.pair(i + 1), (h.nth(i + 3), last), mut sink) }
+                    level = !level
+                    i += 4
+                }
+            }
+            10 | 29 => {
+                let list = if c == 10 { own } else { o.shared }
+                let more: f64 = if list.count < 1240 { 107.0 } else if list.count < 33900 { 1131.0 } else { 32768.0 }
+                let k = h.pop() + more
+                if depth >= DEEPEST || k < 0.0 { return false }
+                let .Some((a, z)) = list.piece(b, k.to_u64()) else { return false }
+                if !o.run(b, mut h, a, z, own, depth + 1, mut sink) { return false }
+                if h.done { return true }
+                continue
+            }
+            11 => return true
+            14 => {
+                h.done = true
+                return true
+            }
+            15 => h.set = h.pop().to_u64()
+            16 => {
+                // The numbers first, then how much each variation adds to them, of which there are none here.
+                let count = h.pop().to_u64()
+                let each = if h.set < o.variations.len() { o.variations[h.set] } else { 0 }
+                let extra = count * each
+                if count > PILE || extra > h.pile.len() { return false }
+                h.pile.truncate(h.pile.len() - extra)
+                continue
+            }
+            12 => {
+                let op = byte_at(b, at)
+                at += 1
+                if op >= 34 && op <= 37 { h.flex(op, mut sink) } else {
+                    if !h.sums(op) { return false }
+                    continue
+                }
+            }
+            _ => ()
+        }
+        h.pile.clear()
+    }
+    true
+}
+
+/// Two curves that were meant to be nearly a line.
+priv fn Hand.flex<S: text.font.OutlineSink>(mut h: Hand, op: u64, mut to: S) {
+    match op {
+        34 => {
+            let up = h.nth(2)
+            h.curve((h.nth(0), 0.0), (h.nth(1), up), (h.nth(3), 0.0), mut to)
+            h.curve((h.nth(4), 0.0), (h.nth(5), -up), (h.nth(6), 0.0), mut to)
+        }
+        35 => {
+            h.curve(h.pair(0), h.pair(2), h.pair(4), mut to)
+            h.curve(h.pair(6), h.pair(8), h.pair(10), mut to)
+        }
+        36 => {
+            let up = h.nth(1) + h.nth(3)
+            h.curve(h.pair(0), h.pair(2), (h.nth(4), 0.0), mut to)
+            h.curve((h.nth(5), 0.0), h.pair(6), (h.nth(8), -(up + h.nth(7))), mut to)
+        }
+        _ => {
+            let dx = h.nth(0) + h.nth(2) + h.nth(4) + h.nth(6) + h.nth(8)
+            let dy = h.nth(1) + h.nth(3) + h.nth(5) + h.nth(7) + h.nth(9)
+            let last = h.nth(10)
+            let end = if std.f64.abs(dx) > std.f64.abs(dy) { (last, -dy) } else { (-dx, last) }
+            h.curve(h.pair(0), h.pair(2), h.pair(4), mut to)
+            h.curve(h.pair(6), h.pair(8), end, mut to)
+        }
+    }
+}
+
+/// The few sums that fonts do.
+priv fn Hand.sums(mut h: Hand, op: u64) -> bool {
+    let last = h.pop()
+    match op {
+        9 => h.pile.push(std.f64.abs(last))
+        10 => { let first = h.pop(); h.pile.push(first + last) }
+        11 => { let first = h.pop(); h.pile.push(first - last) }
+        12 => { let first = h.pop(); h.pile.push(if last == 0.0 { 0.0 } else { first / last }) }
+        14 => h.pile.push(-last)
+        18 => ()
+        24 => { let first = h.pop(); h.pile.push(first * last) }
+        26 => h.pile.push(std.f64.sqrt(std.f64.max(last, 0.0)))
+        27 => {
+            h.pile.push(last)
+            h.pile.push(last)
+        }
+        28 => {
+            let first = h.pop()
+            h.pile.push(last)
+            h.pile.push(first)
+        }
+        _ => return false
+    }
+    true
+}
