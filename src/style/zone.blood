@@ -2,6 +2,7 @@
 namespace bloodmap.style
 
 /// A shape in degrees, sorted by what it is made of.
+@derive(Eq)
 pub struct Zone {
     points: Vec<bloodmap.tile.Pt>
     lines: Vec<Vec<bloodmap.tile.Pt>>

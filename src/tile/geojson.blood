@@ -6,8 +6,7 @@ pub const GEOJSON_EXTENT: f64 = 8192.0
 
 /// Web Mercator, with the world in 0..1 on both axes and y pointing down.
 pub fn mercator(lng: f64, lat: f64) -> Pt {
-    let clamped = std.f64.clamp(lat, -85.051_128_779_806_6, 85.051_128_779_806_6)
-    let s = std.f64.sin(clamped * std.f64.PI / 180.0)
+    let s = std.f64.clamp(std.f64.sin(lat * std.f64.PI / 180.0), -0.996_272_076_220_75, 0.996_272_076_220_75)
     Pt { x: lng / 360.0 + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) }
 }
 

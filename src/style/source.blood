@@ -96,7 +96,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         sparse: false,
         chart: .Mercator,
         finest: 18,
-        margin: 0.25,
+        margin: 0.03125,
         volatile: false,
         mlt: false,
         promote: "",

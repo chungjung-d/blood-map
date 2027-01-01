@@ -1,7 +1,7 @@
 /// Decoded map data. Every source format (MVT, GeoJSON) becomes this one shape.
 namespace bloodmap.tile
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Pt { pub x: f64, pub y: f64 }
 
 @derive(Copy, Eq, Show)

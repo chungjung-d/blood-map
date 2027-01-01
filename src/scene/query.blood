@@ -28,11 +28,10 @@ pub fn Stage.pick(s: Stage, w: World, x: f64, y: f64) -> Option<bloodmap.tile.Pt
     let far = s.cam.distance() / s.metre * std.f64.cos(s.cam.pitch * std.f64.PI / 180.0)
     let above = s.base + far * 0.98
     let below = above
-    let least = s.base - 2000.0
     let found = false
     for i in 1..97u64 {
-        let t = i.to_f64() / 96.0
-        below = s.base + far * 0.98 + (least - s.base - far * 0.98) * t
+        // In even steps to as far below as the camera is above, and ever larger ones from there.
+        below = s.base + far * (if i <= 64 { 0.98 - i.to_f64() / 32.0 } else { -1.02 * std.f64.pow(1.15, (i - 64).to_f64()) })
         let (u, v) = s.level(p, below).inverse().apply(x, y)
         if s.height(w, bloodmap.tile.Pt { x: u, y: v }) >= below {
             found = true

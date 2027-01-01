@@ -311,7 +311,8 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
             // How much longer a mitre is than the line is wide, for this turn.
             let half_cos = std.f64.sqrt(std.f64.max((1.0 + dir.0 * ux + dir.1 * uy) / 2.0, 0.0))
             let sine = std.f64.sqrt(std.f64.max(1.0 - half_cos * half_cos, 0.0))
-            let soft = thin || (half_px * (1.0 - half_cos) < 0.15 * half_cos && s.half * sine < std.f64.min(before, len) * half_cos)
+            // Around a sharp corner that would make the pieces on both sides of it taper.
+            let soft = (thin && (half_cos >= 0.6 || std.f64.min(before, len) < s.half * 4.0)) || (half_px * (1.0 - half_cos) < 0.15 * half_cos && s.half * sine < std.f64.min(before, len) * half_cos)
             if p.left.is_empty() {
                 if seen { corner(mut p, mut out, a, dir.0, dir.1, ux, uy, s) }
             } else if seen && soft {

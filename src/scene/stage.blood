@@ -263,6 +263,8 @@ pub struct Stage {
     priv rise: V3
     pub land: Option<Land>
     pub ball: Option<Ball>
+    /// Places on the edge of what is seen, when there are hills.
+    priv edge: Vec<bloodmap.tile.Pt>
     /// The tiles to draw of each source, once that is settled.
     priv laid: Map<str, Vec<Place>>
 }
@@ -272,7 +274,7 @@ pub fn Stage.flat(cam: Camera) -> Stage {
     let g = cam.matrix(0.0)
     let metre = cam.per_metre()
     let up = cam.matrix(metre)
-    Stage { cam, ground: g, seen: cam.view_box(), metre, base: 0.0, low: 0.0, rise: V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }, land: .None, ball: .None, laid: Map.new() }
+    Stage { cam, ground: g, seen: cam.view_box(), metre, base: 0.0, low: 0.0, rise: V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }, land: .None, ball: .None, edge: [], laid: Map.new() }
 }
 
 /// How round the world is at this zoom: 1 for a globe, 0 for a flat map.
@@ -366,6 +368,19 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
         if from.is_some() { out.ball = .Some(Ball.new(out.cam, round)) }
     }
     out.land = .Some(move land)
+    if out.ball.is_none() { out.edge = out.around(w) }
+    out
+}
+
+/// What is seen of the ground all around the lower half of the screen: with hills that is not where it
+/// would be on a plain.
+priv fn Stage.around(s: Stage, w: World) -> Vec<bloodmap.tile.Pt> {
+    let (wide, tall) = (s.cam.width.to_f64() * s.cam.scale, s.cam.height.to_f64() * s.cam.scale)
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 0..9u64 { if s.pick(w, wide * i.to_f64() / 8.0, tall) is .Some(p) { out.push(p) } }
+    for i in 0..4u64 {
+        for x in [0.0f64, wide] { if s.pick(w, x, tall * (0.5 + i.to_f64() / 8.0)) is .Some(p) { out.push(p) } }
+    }
     out
 }
 
@@ -581,7 +596,7 @@ pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, even:
         return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, even, false) }
     }
     // The higher the camera, the farther one sees.
-    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * 1.1, 150.0)), tile_size, min_zoom, max_zoom, even)
+    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, s.edge, std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * 1.1, 150.0)), tile_size, min_zoom, max_zoom, even)
 }
 
 /// How much more ground than fits a flat screen, as a share of its height, hills can bring into view.

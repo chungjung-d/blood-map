@@ -31,6 +31,50 @@ pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
     if out.pts.len() < 2 { .None } else { .Some(out) }
 }
 
+/// The path `by` to the right of this one, and how far along it the place is that is beside `s`. Stretches
+/// that turn more tightly than that are left out.
+pub fn Path.beside(p: Path, by: f64, s: f64) -> Option<Road> {
+    // Where each stretch that is left starts, and what it is beside.
+    let pts: Vec<bloodmap.tile.Pt> = []
+    let left: Vec<u64> = []
+    let n = p.pts.len() - 1
+    for i in 0..n {
+        let to = p.way(i)
+        let here = bloodmap.tile.Pt { x: p.pts[i].x - to.y * by, y: p.pts[i].y + to.x * by }
+        while !left.is_empty() {
+            let last = left[left.len() - 1]
+            let from = p.way(last)
+            let start = pts[pts.len() - 1]
+            // Where both stretches, moved aside, meet.
+            let cross = from.x * to.y - from.y * to.x
+            let t = (here.x - start.x) * from.x + (here.y - start.y) * from.y
+            if std.f64.abs(cross) > 0.02 { t = ((here.x - start.x) * to.y - (here.y - start.y) * to.x) / cross }
+            if t > 0.0 {
+                here = bloodmap.tile.Pt { x: start.x + from.x * t, y: start.y + from.y * t }
+                break
+            }
+            let _ = left.try_pop()
+            let _ = pts.try_pop()
+        }
+        pts.push(here)
+        left.push(i)
+    }
+    let to = p.way(left[left.len() - 1])
+    let end = p.pts[n]
+    pts.push(bloodmap.tile.Pt { x: end.x - to.y * by, y: end.y + to.x * by })
+    let .Some(path) = Path.new(pts.view_of()) else { return .None }
+    let (x, y, dir) = p.point(s)
+    let (sin, cos) = std.f64.sin_cos(dir)
+    .Some(Road { at: nearest(path, x - sin * by, y + cos * by), path })
+}
+
+/// The direction of stretch `i`.
+priv fn Path.way(p: Path, i: u64) -> bloodmap.tile.Pt {
+    let (a, b) = (p.pts[i], p.pts[i + 1])
+    let len = p.at[i + 1] - p.at[i]
+    bloodmap.tile.Pt { x: (b.x - a.x) / len, y: (b.y - a.y) / len }
+}
+
 /// `line` on screen, measured. `.None` when it reaches behind the camera.
 priv fn project(line: [bloodmap.tile.Pt], mat: bloodmap.gfx.Mat3) -> Option<Path> {
     let pts: Vec<bloodmap.tile.Pt> = []
@@ -184,6 +228,8 @@ pub struct Row {
     pub bend: f64
     /// Only one, in the middle.
     pub middle: bool
+    /// How many times as large as it was made for the tile is shown.
+    pub over: f64 = 1.0
 }
 
 /// Whether the line is straight enough around `s` for the symbol to stand there.
@@ -228,7 +274,7 @@ priv fn stations(line: [bloodmap.tile.Pt], r: Row, box: bloodmap.tile.Box2) -> V
     let continued = start.x == box.x0 || start.x == box.x1 || start.y == box.y0 || start.y == box.y1
     let step = if r.spacing - r.label < r.spacing / 4.0 { r.label + r.spacing / 4.0 } else { r.spacing }
     if step <= 0.0 { return out }
-    let first = if continued { step / 2.0 } else { std.f64.rem_euclid(r.label / 2.0 + r.before, step) }
+    let first = std.f64.rem_euclid(if continued { step / 2.0 * r.over } else { r.label / 2.0 + r.before }, step)
     for start in [first, total / 2.0] {
         let s = start
         while s < total {
@@ -393,6 +439,10 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
     out
 }
 
+/// How much larger than the ground something that lies on it is drawn: it shrinks with distance, but only half
+/// as much as the ground does.
+pub fn grown(p: Pose) -> f64 { std.f64.clamp(0.5 + 0.5 * p.far, 0.0, 4.0) }
+
 /// The transform for something at `a` that is `size` CSS pixels to a unit and turned by `turn`, and
 /// how many device pixels a unit comes to there.
 pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloodmap.gfx.Mat3, f64) {
@@ -400,8 +450,7 @@ pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloo
     let k = size * d.cam.scale
     let p = a.pose(how)
     if how.lies {
-        // Things shrink with distance, but only half as much as the ground does.
-        let grow = std.f64.clamp(0.5 + 0.5 * p.far, 0.0, 4.0)
+        let grow = grown(p)
         let angle = if how.turns { turn } else { turn + bearing }
         return (p.mat.after(bloodmap.gfx.place(a.at.x, a.at.y, angle, size * grow / a.unit)), k * grow / p.far)
     }
