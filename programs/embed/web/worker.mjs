@@ -12,6 +12,9 @@ const AT_ONCE = 16
 const TURN = 12
 /** A picture that takes longer than this is drawn with fewer pixels while the map moves. */
 const SLOW = 60
+/** If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to where
+ * the view has come to: that would bend buildings. */
+const QUICK = 30
 /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
  * for more than pictures of half a map. */
 const PATIENCE = 3
@@ -39,8 +42,10 @@ let drawn = 0 // when that was done
 let later
 let shown // the camera and the scale of the last picture
 let cost = 0 // what a picture with every pixel takes
+let costs = [] // the same for the last few
+let quick = false // whether that is less than QUICK
 let speed = [0, 0] // degrees of longitude and latitude a millisecond
-let looked = 0
+let looked = { when: 0 } // the view that is measured from
 let waiting = [] // addresses nobody fetches yet
 let pen // what draws letters
 let letters = [] // those that it has not drawn yet
@@ -75,11 +80,14 @@ const actions = {
     soon()
   },
   look({ cam, moves, when }) {
-    const past = when - looked
-    // Only what is steady can be foreseen.
-    speed = moves && view.cam && past > 1 && past < 100 ? [(cam[0] - view.cam[0]) / past, (cam[1] - view.cam[1]) / past] : [0, 0]
-    looked = when
+    const past = when - looked.when
+    // Only what is steady can be foreseen, and not from one moment to the next.
+    if (!moves || past > 4) {
+      speed = moves && looked.cam && past < 100 ? [0, 1].map(i => (cam[i] - looked.cam[i]) / past) : [0, 0]
+      looked = { cam, when }
+    }
     view.cam = cam
+    view.when = when
     moving = moves
     soon()
   },
@@ -282,6 +290,14 @@ function ahead(cam) {
   return [cam[0] + speed[0] * time * k, cam[1] + speed[1] * time * k, ...cam.slice(2)]
 }
 
+/** Notes what a picture took. */
+function spend(time) {
+  cost = time
+  costs = [...costs.slice(-4), time]
+  // One that took long by way of exception changes nothing.
+  quick = [...costs].sort((a, b) => a - b)[costs.length >> 1] < QUICK * (quick ? 1.5 : 1)
+}
+
 function draw(cam0, still, state) {
   const margin = still ? 0 : MARGIN
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
@@ -290,7 +306,8 @@ function draw(cam0, still, state) {
   // A crew begins with the next picture while it is at one.
   const each = together ? cost / 2 : cost
   const scale = still || pans || each < SLOW ? view.scale : Math.max(1, view.scale / 2)
-  const cam = still ? cam0 : ahead(cam0)
+  const plain = state.deep && quick
+  const cam = still || plain ? cam0 : ahead(cam0)
   if (!still) map.look(cam)
   if (scale !== map.scale) map.size(view.width, view.height, scale)
   if (!card && chances > 0 && performance.now() - hired > SOON) hire()
@@ -298,19 +315,20 @@ function draw(cam0, still, state) {
   const picture = paint(margin)
   if (!picture) return
   if (scale !== view.scale) map.size(view.width, view.height, view.scale)
-  else if (!together) cost = Math.max(performance.now() - start, lag)
+  else if (!together) spend(Math.max(performance.now() - start, lag))
   lag = 0
   dirty = news = false
   shown = { cam, scale, margin }
   drawn = performance.now()
+  const when = view.when
   let took = drawn - start
   picture.then(picture => {
     if (together) {
       took = performance.now() - start
-      if (scale === view.scale) cost = took
+      if (scale === view.scale) spend(took)
       soon()
     }
-    postMessage({ kind: 'picture', picture, cam, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture])
+    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture])
   })
 }
 

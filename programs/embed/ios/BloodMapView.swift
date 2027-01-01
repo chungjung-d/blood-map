@@ -43,6 +43,9 @@ private struct Shot {
     var cam: [Double]
     var margin: Double
     var round: Double
+    /// Whether it is shown as it is, and when the view was there.
+    var plain: Bool
+    var when: Double
     var credit: String
     var waiting: Int
 }
@@ -57,6 +60,8 @@ private final class Painter {
     private var map: UInt64 = 0
     private var size = (width: 1.0, height: 1.0, scale: 1.0)
     private var cam: [Double]?
+    /// When it was there.
+    private var when = 0.0
     private var moving = false
     private var dirty = true
     /// Something arrived since the last picture, and when that was done.
@@ -64,6 +69,9 @@ private final class Painter {
     private var drawn = 0.0
     private var seen: (cam: [Double], scale: Double, margin: Double)?
     private var cost = 0.0
+    /// The same for the last few pictures, and whether that is less than `brief`.
+    private var costs: [Double] = []
+    private var quick = false
     private var waiting: [String] = []
     private var flying = 0
     private let pen = Pen()
@@ -75,6 +83,9 @@ private final class Painter {
     private static let margin = 64.0
     private static let atOnce = 16
     private static let slow = 0.045
+    /// If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to
+    /// where the view has come to: that would bend buildings.
+    private static let brief = 0.03
     /// Seconds of work on what came in, and as long again on letters, before anything else gets a turn.
     private static let turn = 0.012
     /// While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
@@ -109,8 +120,9 @@ private final class Painter {
     }
 
     func look(_ cam: [Double], moving: Bool) {
+        let when = CACurrentMediaTime()
         queue.async { [self] in
-            self.cam = cam
+            (self.cam, self.when) = (cam, when)
             self.moving = moving
             soon()
         }
@@ -236,7 +248,12 @@ private final class Painter {
         let start = CACurrentMediaTime()
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { map_draw(map, now, UInt32(margin), $0.bindMemory(to: UInt8.self).baseAddress!, w * h * 4) }
-        if scale == size.scale { cost = CACurrentMediaTime() - start } else { resize() }
+        if scale == size.scale {
+            cost = CACurrentMediaTime() - start
+            costs = costs.suffix(4) + [cost]
+            // One that took long by way of exception changes nothing.
+            quick = costs.sorted()[costs.count / 2] < Self.brief * (quick ? 1.5 : 1)
+        } else { resize() }
         dirty = false
         news = false
         drawn = CACurrentMediaTime()
@@ -245,7 +262,7 @@ private final class Painter {
               let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { return }
-        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0)
+        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0)
         DispatchQueue.main.async { [drew] in drew?(shot) }
     }
 }
@@ -278,6 +295,9 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     /// Longitude, latitude, zoom, bearing, pitch, roll, width and height.
     private var cam: [Double]?
     private var seen: Shot?
+    /// Since when the picture is behind the view, and how many seconds it may be before it is moved there, if it is not flat.
+    private var behind: Double?
+    private static let late = 0.1
     private var held: (Double, Double)?
     private var opened = false
     private var rest: DispatchWorkItem?
@@ -341,6 +361,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
 
     private func show(_ shot: Shot) {
         seen = shot
+        behind = shot.cam == cam ? nil : shot.when
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.contents = shot.image
@@ -357,12 +378,15 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     /// Lays the last picture where it belongs in the view as it is now.
     private func place() {
         guard let cam, let seen else { return }
-        picture.transform = Core.over(cam, seen.cam, seen.margin, seen.round)
+        // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
+        let waits = seen.plain && seen.cam[6...] == cam[6...] && behind.map { CACurrentMediaTime() - $0 < Self.late } ?? true
+        picture.transform = waits ? CATransform3DMakeTranslation(-seen.margin, -seen.margin, 0) : Core.over(cam, seen.cam, seen.margin, seen.round)
     }
 
     /// Shows `new`. The map counts as moving until nothing has come for a moment.
     private func aim(_ new: [Double]) {
         cam = new
+        behind = behind ?? CACurrentMediaTime()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         place()

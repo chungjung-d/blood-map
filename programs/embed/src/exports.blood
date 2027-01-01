@@ -63,12 +63,11 @@ pub fn map_give(h: u64, url: [u8], bytes: [u8], status: u32) {
 @export("map_asks")
 pub fn map_asks(h: u64, now: f64) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    provide { std.tasks.Tasks.Deterministic } {
-        let text = p.asks(now)
-        let n = p.say(move text)
-        back(h, move p)
-        n
-    }
+    // Apps have all cores. WebAssembly has one, and would only get larger.
+    let text = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.asks(now) } } else { provide { std.tasks.PoolTasks } { p.asks(now) } }
+    let n = p.say(move text)
+    back(h, move p)
+    n
 }
 
 /// Whether the view still has a use for what is at `url`, an address from `map_asks`. Worth a question before fetching
@@ -87,7 +86,7 @@ pub fn map_take(h: u64) -> u32 {
     let .Some(p) = held(h) else { return 0 }
     let out: u32 = 0
     if p.ready() is .Some((needs, given)) {
-        provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(needs) }
+        if std.os.target() is .Wasm { provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(needs) } } else { provide { Given(given), std.tasks.PoolTasks } { p.take(needs) } }
         out = 1
     }
     back(h, move p)
@@ -98,7 +97,7 @@ pub fn map_take(h: u64) -> u32 {
 @export("map_draw")
 pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) {
     let .Some(p) = held(h) else { return }
-    provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) }
+    if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) } } else { provide { std.tasks.PoolTasks } { p.draw(now, margin.to_u64(), mut out) } }
     back(h, move p)
 }
 
@@ -220,11 +219,10 @@ pub fn map_state(h: u64) -> u32 {
 @export("map_find")
 pub fn map_find(h: u64, x: f64, y: f64) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    provide { std.tasks.Tasks.Deterministic } {
-        let n = p.say(p.found(x, y))
-        back(h, move p)
-        n
-    }
+    let found = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.found(x, y) } } else { provide { std.tasks.PoolTasks } { p.found(x, y) } }
+    let n = p.say(move found)
+    back(h, move p)
+    n
 }
 
 /// Changes the map. `what` is JSON: `{"do": "set_filter", "layer": "roads", ...}`. The answer is empty, or what is wrong.
