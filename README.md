@@ -1,4 +1,9 @@
-# blood-map
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="blood-map" height="72">
+  </picture>
+</h1>
 
 A map renderer written from scratch in [Blood](https://github.com/anomalyco/blood). It reads
 [MapLibre styles](https://maplibre.org/maplibre-style-spec/) and draws them on the CPU, to a PNG or live in a

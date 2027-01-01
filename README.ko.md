@@ -1,4 +1,9 @@
-# blood-map
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="blood-map" height="72">
+  </picture>
+</h1>
 
 [Blood](https://github.com/anomalyco/blood) 언어로 처음부터 새로 짠 지도 렌더러입니다.
 [MapLibre 스타일](https://maplibre.org/maplibre-style-spec/)을 읽어 CPU로 그립니다. PNG로 저장할 수도 있고,
