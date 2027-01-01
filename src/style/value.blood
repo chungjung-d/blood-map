@@ -126,9 +126,19 @@ pub fn Value.field(v: Value, key: str) -> Value {
     values[i].clone()
 }
 
+/// As JSON. What JSON has no word for, like a colour, is text there.
+pub fn Value.json(v: Value) -> str {
+    let out = ""
+    push_json(mut out, v)
+    out
+}
+
+const HEX: str = "0123456789abcdef"
+
 priv fn push_json(mut out: str, v: Value) {
     match v {
         .Null => out.push("null")
+        .Num(n) if !std.f64.is_finite(n) => out.push("null")
         .Bool(_) | .Num(_) => out.push(v.text())
         .List(xs) => {
             out.push("[")
@@ -160,6 +170,12 @@ priv fn push_quoted(mut out: str, s: str) {
             '"' => out.push("\\\"")
             '\\' => out.push("\\\\")
             '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            _ if cp < 32 => {
+                out.push("\\u00")
+                for d in [cp / 16, cp % 16] { out.push(HEX[d.to_u64()..d.to_u64() + 1]) }
+            }
             _ => std.text.push_scalar(mut out, cp)
         }
     }

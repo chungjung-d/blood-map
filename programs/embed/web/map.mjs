@@ -246,8 +246,9 @@ class Map_ {
     return JSON.parse(this.answer(this.x.map_state(this.h)))
   }
 
-  find(x, y) {
-    return JSON.parse(this.answer(this.x.map_find(this.h, x, y)))
+  /** What is in the view, or of a group of points; see `map_find` for `what`. */
+  find(what) {
+    return JSON.parse(this.answer(this.core.lend([JSON.stringify(what)], (p, size) => this.x.map_find(this.h, p, size))))
   }
 
   /** Where `places`, `[longitude, latitude]` each, are in the view of `cam`, with nothing for those that cannot be seen. */

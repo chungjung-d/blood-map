@@ -368,9 +368,10 @@ private final class Painter {
         }
     }
 
-    func find(_ x: Double, _ y: Double, _ done: @escaping ([[String: Any]]) -> Void) {
+    func find(_ what: [String: Any], _ done: @escaping (Any?) -> Void) {
         queue.async { [self] in
-            let found = (try? JSONSerialization.jsonObject(with: Data(answer(map_find(map, x, y)).utf8))) as? [[String: Any]] ?? []
+            let json = Array((try? JSONSerialization.data(withJSONObject: what)) ?? Data())
+            let found = try? JSONSerialization.jsonObject(with: Data(answer(map_find(map, json, json.count)).utf8))
             DispatchQueue.main.async { done(found) }
         }
     }
@@ -868,7 +869,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         guard let onTap else { return }
         let p = g.location(in: self)
-        painter.find(p.x, p.y) { onTap(p, $0) }
+        features(at: p) { onTap(p, $0) }
     }
 
     /// Glides `by` levels closer, with what is at `p`, or in the middle, staying there.
@@ -956,6 +957,33 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     public func setStyle(_ style: URL) {
         self.style = style
         if opened { painter.restyle(style) }
+    }
+
+    /// What is drawn at `p`, or within `reach` points of it, topmost first, as GeoJSON features that also say their `layer`,
+    /// `source` and `sourceLayer`. With `layers`, only what those draw.
+    public func features(at p: CGPoint, reach: Double = 3, layers: [String] = [], done: @escaping ([[String: Any]]) -> Void) {
+        find(["x": Double(p.x), "y": Double(p.y), "reach": reach], layers, done)
+    }
+
+    /// The same for all that is in `area`, or in the whole view. A feature that is in several tiles comes several times, each
+    /// time as what of it is in one.
+    public func features(in area: CGRect? = nil, layers: [String] = [], done: @escaping ([[String: Any]]) -> Void) {
+        let edges = (area ?? bounds).standardized
+        find(["area": [edges.minX, edges.minY, edges.maxX, edges.maxY].map { Double($0) }], layers, done)
+    }
+
+    private func find(_ what: [String: Any], _ layers: [String], _ done: @escaping ([[String: Any]]) -> Void) {
+        let only: [String: Any] = layers.isEmpty ? [:] : ["layers": layers]
+        painter.find(what.merging(only) { $1 }) { done($0 as? [[String: Any]] ?? []) }
+    }
+
+    /// Of a group of points in `source`, by the `cluster_id` among its properties: from which zoom level on it is shown as
+    /// several, and the points in it, at most `limit` after the first `offset`. Nil if there is no such group any more.
+    public func cluster(_ id: Int, in source: String, limit: Int = 10, offset: Int = 0, done: @escaping ((zoom: Double, points: [[String: Any]])?) -> Void) {
+        painter.find(["source": source, "cluster": id, "limit": limit, "offset": offset]) {
+            guard let found = $0 as? [String: Any], let zoom = found["zoom"] as? Double else { return done(nil) }
+            done((zoom, found["points"] as? [[String: Any]] ?? []))
+        }
     }
 
     /// Changes the style, once it is there: `["do": "set_property", "layer": "water", "key": "fill-color", "value": "#48c"]`.

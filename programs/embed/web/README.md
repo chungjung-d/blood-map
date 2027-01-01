@@ -62,6 +62,28 @@ await map.addImage('stop', 'stop.png', { pixelRatio: 2 })
 `open` comes when the style is there, and again after `setStyle`. It also comes again if the map should ever break down:
 it then starts over by itself, where it was, and changes made in `open` are made again.
 
+## What is on the map
+
+`featuresAt` finds what is drawn at a point, `featuresIn` all in a part of the view or in the whole of it. Both give GeoJSON
+features, the topmost first, which also say the `layer` that draws them:
+
+```js
+map.addEventListener('click', async ({ detail: { x, y } }) => {
+  const [stop] = await map.featuresAt(x, y, { layers: ['stops'] })
+  if (stop) show(stop.properties.name, stop.geometry.coordinates)
+})
+const shown = await map.featuresIn(undefined, { layers: ['stops'] })
+```
+
+A GeoJSON source with `cluster` gathers points that are close to each other. `cluster` tells what is in such a group, and
+how close one has to go for it to fall apart:
+
+```js
+const [group] = await map.featuresAt(x, y, { layers: ['groups'] })
+const { zoom, points } = await map.cluster('stops', group.properties.cluster_id)
+map.easeTo({ center: group.geometry.coordinates, zoom })
+```
+
 ## Servers that want a key
 
 `request` is called with every address before it is fetched, and may give back another one, or headers to go with it:

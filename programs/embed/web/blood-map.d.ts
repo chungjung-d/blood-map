@@ -42,14 +42,24 @@ export interface BloodMapOptions extends Partial<View>, Limits {
 /** An address, or one with headers of its own, such as a key. Without `url` it stays what it was. */
 export type Address = string | { url?: string; headers?: Record<string, string>; credentials?: RequestCredentials }
 
+/** A GeoJSON feature, and which layer shows it. */
 export interface Feature {
+  type: 'Feature'
+  id?: number
+  /** Empty for the points of a group. */
   layer: string
   source: string
   sourceLayer: string
-  id: number | null
-  /** Numbers and truth values as text, too. */
-  properties: Record<string, string>
+  properties: Record<string, any>
+  /** What of it is in the tile that it comes from. */
+  geometry: Geometry
 }
+
+export type Geometry =
+  | { type: 'Point'; coordinates: [number, number] }
+  | { type: 'MultiPoint' | 'LineString'; coordinates: [number, number][] }
+  | { type: 'MultiLineString' | 'Polygon'; coordinates: [number, number][][] }
+  | { type: 'MultiPolygon'; coordinates: [number, number][][][] }
 
 /** What a map has taken so far. */
 export interface Used {
@@ -139,8 +149,15 @@ export class BloodMap extends EventTarget {
   setLimits(limits: Limits): void
   /** Does nothing until the map is open. */
   zoomBy(levels: number): void
-  /** The features at a point of the view, topmost first. */
-  featuresAt(x: number, y: number): Promise<Feature[]>
+  /** What is drawn at a point of the view, or within `reach` pixels of it, 3 by default, topmost first. With `layers`, only
+   * what those draw. */
+  featuresAt(x: number, y: number, options?: { layers?: string[]; reach?: number }): Promise<Feature[]>
+  /** The same for all that is in `[[left, top], [right, bottom]]`, or in the whole view. A feature that is in several tiles
+   * comes several times, each time as what of it is in one. */
+  featuresIn(area?: [[number, number], [number, number]], options?: { layers?: string[] }): Promise<Feature[]>
+  /** Of a group of points, by the `cluster_id` among its properties: from which zoom level on it is shown as several, and
+   * the points in it, at most `limit`, 10 by default, after the first `offset`. `null` if there is no such group any more. */
+  cluster(source: string, id: number, options?: { limit?: number; offset?: number }): Promise<{ zoom: number; points: Feature[] } | null>
   /** Has `element` stand on the map at `[longitude, latitude]`, with its `side` there, `'bottom'` by default. It keeps its
    * size, and is hidden while the place cannot be seen, behind the globe or a hill. */
   pin(element: HTMLElement | SVGElement, place: [number, number], side?: 'bottom' | 'middle' | 'top' | 'left' | 'right'): Pin
