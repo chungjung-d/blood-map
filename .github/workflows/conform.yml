@@ -7,7 +7,7 @@ on:
     branches: [main]
     paths: [src/**, programs/conform/**, workspace.blood]
   pull_request:
-    paths: [src/**, programs/conform/**, workspace.blood, .github/workflows/conform.yml, .github/scripts/compare.mjs]
+    paths: [src/**, programs/conform/**, workspace.blood, .github/workflows/conform.yml, .github/scripts/compare.mjs, .github/scripts/reference.mjs]
   workflow_dispatch:
     inputs:
       harm:
@@ -32,11 +32,7 @@ jobs:
       - uses: ./.github/actions/blood
       # First, since Blood looks at everything below.
       - run: blood build --release bloodmap.conform.main -o conform
-      - name: Get the tests
-        run: |
-          git clone -q --depth 1 --filter blob:none --sparse --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
-          test "$(git -C maplibre-gl-js rev-parse HEAD)" = 4598385389ccba024dff049ff39e7925ae555e29
-          git -C maplibre-gl-js sparse-checkout set test/integration
+      - run: node .github/scripts/reference.mjs maplibre-gl-js
       - name: Compare
         run: |
           ./conform --tests "$REFERENCE" --limit -1 > all.txt

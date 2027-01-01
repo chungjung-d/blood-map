@@ -18,7 +18,7 @@ blood run --release bloodmap.demo.main    # three pictures without any network
 Changes to what is drawn should not make the comparison with the reference worse:
 
 ```sh
-git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js ../maplibre-gl-js
+node .github/scripts/reference.mjs ../maplibre-gl-js
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit 0 > after.txt
 ```
 

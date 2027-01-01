@@ -3,6 +3,8 @@
 import fs from 'node:fs'
 
 const was = new Map(JSON.parse(fs.readFileSync(new URL('../../site/tests.json', import.meta.url), 'utf8')).tests)
+// Here letters come from the fonts of the system, which are not the same everywhere.
+const OWN = /^(icon-text-fit\/image-in-text$|is-supported-script\/|regressions\/mapbox-gl-native#11729$|text-local-)/
 const text = fs.readFileSync(0, 'utf8')
 const [worse, better] = [[], []]
 let count = 0
@@ -14,7 +16,7 @@ for (const line of text.split('\n')) {
   // Another system rounds the last digits differently: a few pixels are no change.
   const by = before === undefined ? 0 : +off - before
   was.delete(name)
-  if (Math.abs(by) > 0.02) (by > 0 ? worse : better).push(`${name}: ${before}% → ${+off}%`)
+  if (Math.abs(by) > 0.02 && !OWN.test(name)) (by > 0 ? worse : better).push(`${name}: ${before}% → ${+off}%`)
 }
 const list = (title, names) => names.length ? `\n${title}:\n${names.map(n => `- ${n}`).join('\n')}\n` : ''
 console.log(text.trim().split('\n').slice(-5).join('\n'))
