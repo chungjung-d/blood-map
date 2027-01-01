@@ -182,6 +182,8 @@ private final class Painter {
     /// Something arrived since the last picture, and when that was done.
     private var news = false
     private var drawn = 0.0
+    /// When the last picture was begun.
+    private var begun = 0.0
     private var seen: (cam: [Double], scale: Double, margin: Double)?
     private var cost = 0.0
     /// The same for the last few pictures, and whether that is less than `brief`.
@@ -196,6 +198,7 @@ private final class Painter {
     /// Those that are not drawn yet.
     private var letters: [String] = []
     private var queued = false
+    private var later: DispatchWorkItem?
     private let started = CACurrentMediaTime()
 
     /// In the simulator the processor plays the graphics card, and takes far longer than all cores do without.
@@ -215,6 +218,8 @@ private final class Painter {
     /// While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
     /// for more than pictures of half a map.
     private static let patience = 3.0
+    /// What changes by itself is drawn anew after this many seconds, as long as most screens show a picture.
+    private static let frame = 1.0 / 60
 
     deinit { map_free(map) }
 
@@ -298,6 +303,14 @@ private final class Painter {
         }
     }
 
+    /// The same in so many seconds, and not when it was last asked for.
+    private func soon(in rest: Double) {
+        later?.cancel()
+        let turn = DispatchWorkItem { [weak self] in self?.soon() }
+        later = turn
+        queue.asyncAfter(deadline: .now() + max(rest, 0), execute: turn)
+    }
+
     private func fetch() {
         while !waiting.isEmpty, flying < Self.atOnce {
             let text = waiting.removeFirst()
@@ -362,12 +375,19 @@ private final class Painter {
         let full = seen.map { $0.cam == view && $0.scale == size.scale && (card != nil || $0.margin == 0) } ?? false
         let lacking = state["waiting"] as? Int ?? 0
         let rest = more || lacking > 0 ? drawn + cost * Self.patience - CACurrentMediaTime() : 0
-        if dirty || animated || seen?.cam != view || (still && !full) || (news && rest <= 0) { draw(view, still, state) }
-        if more || animated { soon() } else if news {
-            queue.asyncAfter(deadline: .now() + rest) { [weak self] in self?.soon() }
+        // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
+        let due = dirty || animated || (news && rest <= 0)
+        let draws = seen?.cam != view || (still && !full) || (due && CACurrentMediaTime() >= begun + Self.frame)
+        if draws { draw(view, still, state) }
+        if more {
+            soon()
+        } else if animated || (due && !draws) {
+            soon(in: begun + Self.frame - CACurrentMediaTime())
+        } else if news {
+            soon(in: rest)
         } else if lacking > 0, flying == 0 {
             // The network failed; the map knows when to ask again.
-            queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.soon() }
+            soon(in: 1)
         }
     }
 
@@ -380,6 +400,7 @@ private final class Painter {
         resize(scale)
         let (w, h) = (Int(((size.width + margin * 2) * scale).rounded()), Int(((size.height + margin * 2) * scale).rounded()))
         let start = CACurrentMediaTime()
+        begun = start
         var image: Any?
         do { image = try card?.draw(map, now, margin, w, h) } catch {
             journal.error("the graphics card failed; all cores draw: \((error as? Trouble)?.what ?? "", privacy: .public)")

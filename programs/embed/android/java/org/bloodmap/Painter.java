@@ -62,6 +62,8 @@ final class Painter {
     private static final long PATIENCE = 3;
     /** Milliseconds of work on what came in, and as long again on letters, before anything else gets a turn. */
     private static final long TURN = 12;
+    /** What changes by itself is drawn anew after this many milliseconds, as long as most screens show a picture. */
+    private static final long FRAME = 16;
 
     private final HandlerThread thread = new HandlerThread("blood-map");
     private final Handler work;
@@ -87,6 +89,8 @@ final class Painter {
     /** Something arrived since the last picture, and when that was done. */
     private boolean news;
     private long drawn;
+    /** When the last picture was begun. */
+    private long began;
     private Shot last;
     private long cost;
     /** The same for the last few pictures, and whether that is less than QUICK. */
@@ -291,8 +295,12 @@ final class Painter {
         boolean full = same && (card != null || last.margin == 0) && last.scale == scale;
         int lacking = state.optInt("waiting");
         long rest = more || lacking > 0 ? drawn + cost * PATIENCE - SystemClock.uptimeMillis() : 0;
-        if (dirty || animated || !same || (still && !full) || (news && rest <= 0)) draw(view, still, state);
-        if (more || animated) soon();
+        // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
+        boolean due = dirty || animated || (news && rest <= 0);
+        boolean draws = !same || (still && !full) || (due && SystemClock.uptimeMillis() >= began + FRAME);
+        if (draws) draw(view, still, state);
+        if (more) soon();
+        else if (animated || (due && !draws)) work.postDelayed(turn, Math.max(began + FRAME - SystemClock.uptimeMillis(), 0));
         else if (news) work.postDelayed(turn, rest);
         // When the network fails, the map knows when to ask again.
         else if (lacking > 0 && flying == 0) work.postDelayed(turn, 1000);
@@ -317,7 +325,7 @@ final class Painter {
         if (fine != scale) Core.size(map, (int) width, (int) height, fine);
         int w = (int) Math.round((width + margin * 2) * fine);
         int h = (int) Math.round((height + margin * 2) * fine);
-        long start = SystemClock.uptimeMillis();
+        long start = began = SystemClock.uptimeMillis();
         Shot shot = new Shot();
         if (card != null) {
             shot.buffer = card.draw(map, now(), (int) margin, w, h);

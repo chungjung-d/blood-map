@@ -18,6 +18,10 @@ const QUICK = 30
 /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
  * for more than pictures of half a map. */
 const PATIENCE = 3
+/** How long a picture is on screen, in milliseconds, on most of them. */
+const FRAME = 16
+/** As many levels farther out is a picture drawn at most than the view is, for what comes into it soon. */
+const WIDER = 1
 /** How often in a row a graphics card may go away soon, and how soon that is in milliseconds, which is also how long
  * to wait for it to come back. */
 const CHANCES = 5
@@ -43,11 +47,12 @@ let dirty = true
 let news = false // something arrived since the last picture
 let drawn = 0 // when that was done
 let later
-let shown // the camera and the scale of the last picture
+let shown // the camera and the scale of the last picture, and the view it was asked for
+let paced = false // whether what is on screen has not changed since the last picture was drawn
 let cost = 0 // what a picture with every pixel takes
 let costs = [] // the same for the last few
 let quick = false // whether that is less than QUICK
-let speed = [0, 0] // degrees of longitude and latitude a millisecond
+let speed = [0, 0, 0] // degrees of longitude and latitude and levels a millisecond
 let looked = { when: 0 } // the view that is measured from
 let waiting = [] // addresses nobody fetches yet
 let pen // what draws letters
@@ -94,7 +99,7 @@ const actions = {
     const past = when - looked.when
     // Only what is steady can be foreseen, and not from one moment to the next.
     if (!moves || past > 4) {
-      speed = moves && looked.cam && past < 100 ? [0, 1].map(i => (cam[i] - looked.cam[i]) / past) : [0, 0]
+      speed = moves && looked.cam && past < 100 ? [0, 1, 2].map(i => (cam[i] - looked.cam[i]) / past) : [0, 0, 0]
       looked = { cam, when }
     }
     view.cam = cam
@@ -282,7 +287,9 @@ function turn() {
   const full = shown && same(shown.cam, cam) && shown.scale === view.scale && (card || shown.margin === 0)
   const rest = more || state.waiting ? drawn + cost * PATIENCE - performance.now() : 0
   clearTimeout(later)
-  const wanted = dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)
+  // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
+  const pressing = !shown || !same(shown.asked, cam) || (still && !full)
+  const wanted = pressing || (!paced && (dirty || state.moving || (news && rest <= 0)))
   if (held) lag = performance.now() - begun
   held = wanted && !!(card ?? crews)?.busy
   // Pictures that pile up before the card would only be late. A crew says when it is done.
@@ -292,8 +299,8 @@ function turn() {
     return
   }
   if (wanted) draw(cam, still, state)
-  else if (news && !more) later = setTimeout(soon, rest)
-  if (more || state.moving) soon()
+  else if (news && !more && rest > 0) later = setTimeout(soon, rest)
+  if (more) soon()
   else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
 }
 
@@ -304,14 +311,27 @@ function edge() {
   return n
 }
 
-/** `cam` as it will be while the picture is shown, no further ahead than the margin reaches. */
+/** `cam` as it will be while the picture is shown, no further ahead than what is drawn reaches. Zooming in, that is more
+ * than the view by itself. */
 function ahead(cam) {
-  const time = cost * 1.5
+  const time = Math.max(cost * 1.5, FRAME)
+  const out = Math.min(Math.max(-speed[2], 0) * time, WIDER)
   const px = (512 * 2 ** cam[2]) / 360
   const far = Math.hypot(speed[0], speed[1] / Math.cos((cam[1] * Math.PI) / 180)) * time * px
-  const k = far > MARGIN ? MARGIN / far : 1
-  return [cam[0] + speed[0] * time * k, cam[1] + speed[1] * time * k, ...cam.slice(2)]
+  const reach = MARGIN + (Math.min(view.width, view.height) / 2) * (2 ** out - 1)
+  const k = far > reach ? reach / far : 1
+  return [cam[0] + speed[0] * time * k, cam[1] + speed[1] * time * k, cam[2] - out, ...cam.slice(3)]
 }
+
+/** Notes that a picture was drawn, until the screen shows it. */
+function pace() {
+  paced = true
+  frame(() => {
+    paced = false
+    soon()
+  })
+}
+const frame = globalThis.requestAnimationFrame ?? (f => setTimeout(f, FRAME))
 
 /** Notes what a picture took. */
 function spend(time) {
@@ -327,7 +347,7 @@ function draw(cam0, still, state) {
   // For a card, a canvas of another size is more work than the pixels that nobody sees.
   const margin = bare || (still && !card) ? 0 : edge()
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
-  const pans = !shown || [2, 3, 4, 5].every(i => shown.cam[i] === cam0[i])
+  const pans = !shown || [2, 3, 4, 5].every(i => shown.asked[i] === cam0[i])
   const together = !card && !!crews?.ready
   // A crew begins with the next picture while it is at one.
   const each = together ? cost / 2 : cost
@@ -344,8 +364,9 @@ function draw(cam0, still, state) {
   else if (!together) spend(Math.max(performance.now() - start, lag))
   lag = 0
   dirty = news = false
-  shown = { cam, scale, margin }
+  shown = { cam, asked: cam0, scale, margin }
   drawn = performance.now()
+  pace()
   const when = view.when
   let took = drawn - start
   picture.then(picture => {
