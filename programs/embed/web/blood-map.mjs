@@ -15,9 +15,11 @@ const FADE = 0.02
 export class BloodMap extends EventTarget {
   /**
    * `options`: `style`, the address of a MapLibre style, and where to start, `center` as `[longitude, latitude]`,
-   * `zoom`, `bearing`, `pitch`, by default where the style does.
+   * `zoom`, `bearing`, `pitch`, by default where the style does. A graphics card draws the map if there is one, unless
+   * `gpu` is `false`.
    * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
-   * taken so far: `busy` milliseconds of its thread, `memory` bytes, and `files` with `bytes` of data, unpacked.
+   * taken so far: `busy` milliseconds of its thread, `memory` bytes, `files` with `bytes` of data, unpacked, whether a
+   * graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
    */
   constructor(container, options) {
     super()
@@ -38,14 +40,14 @@ export class BloodMap extends EventTarget {
     this.ready = this.#open(options)
   }
 
-  async #open({ style, center, zoom, bearing, pitch }) {
+  async #open({ style, center, zoom, bearing, pitch, gpu = true }) {
     compiled ??= WebAssembly.compileStreaming(fetch(new URL('blood-map.wasm', here)))
     const module = await compiled
     this.core = await load(module)
     this.worker = new Worker(new URL('worker.mjs', here), { type: 'module' })
     this.worker.onmessage = ({ data }) => this.#heard(data)
     const url = new URL(style, location.href).href
-    this.worker.postMessage({ kind: 'open', module, url, options: { center, zoom, bearing, pitch }, ...this.#measure() })
+    this.worker.postMessage({ kind: 'open', module, url, options: { center, zoom, bearing, pitch }, gpu, ...this.#measure() })
     new ResizeObserver(() => {
       const size = this.#measure()
       if (this.cam) this.#aim([...this.cam.slice(0, 6), size.width, size.height])

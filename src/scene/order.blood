@@ -1,0 +1,522 @@
+/// Orders a frame from a graphics card: every visible style layer, bottom to top, as `bloodmap.card.Orders`.
+namespace bloodmap.scene
+
+/// Like `World.compose`, for a card that keeps `stock`, which belongs to this world alone. `paper` is the colour where
+/// there is nothing.
+pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock: Stock, mut out: bloodmap.card.Orders) needs { std.tasks.Tasks } {
+    let stage = w.stage(cam0)
+    let cam = stage.cam
+    let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
+    let height = std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0)
+    out.clear()
+    stock.sweep(w, mut out)
+    stock.press.begin(width, height, w.assets, mut out)
+    out.tell([bloodmap.card.ORDER_CLEAR, out.here()])
+    out.ink(paper)
+    if !stage.is_flat() || w.marks.overdraw {
+        // Ground that is not level is still somebody else's.
+        let list = stock.lists.another(1, 1)
+        w.recompose(cam0, mut list)
+        stock.press.rest(move list, mut out)
+        stock.press.finish(mut out)
+        return
+    }
+    let air = w.air(stage)
+    let shown = w.shown(cam)
+    w.lay_out(mut stage, shown)
+    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
+    let rim = w.rim(shown)
+    let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    let labels = if symbols.is_empty() { Map.new() } else { w.place_labels(shot, symbols) }
+    for k in 0..shown.len() {
+        if k == rim { w.order_heaven(shot, mut stock, mut out) }
+        shot.above = k >= rim
+        let l = w.style.layers[shown[k]]
+        if l.kind is .Symbol {
+            if labels.get_view(shown[k]) is .Some(mine) {
+                let list = stock.lists.another(width.to_u64(), height.to_u64())
+                w.draw_labels(mine, mut list)
+                w.hand_on(move list, mut stock, mut out)
+            }
+            continue
+        }
+        if w.order_layer(l, shot, mut stock, mut out) { continue }
+        let list = stock.lists.another(width.to_u64(), height.to_u64())
+        paint(w, shown[k], shot, mut list)
+        w.hand_on(move list, mut stock, mut out)
+    }
+    if rim == shown.len() { w.order_heaven(shot, mut stock, mut out) }
+    let list = stock.lists.another(width.to_u64(), height.to_u64())
+    w.mark(shot, mut list)
+    w.hand_on(move list, mut stock, mut out)
+    stock.press.finish(mut out)
+}
+
+/// Has the card draw `list` if it can, and somebody else if not.
+priv fn World.hand_on(w: World, move list: bloodmap.gfx.List, mut stock: Stock, mut out: bloodmap.card.Orders) {
+    if bloodmap.card.can_draw(list) {
+        stock.press.list(list, w.assets, w.sprite, mut out)
+        stock.lists.spare(move list)
+    } else { stock.press.rest(move list, mut out) }
+}
+
+priv fn World.order_heaven(w: World, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) {
+    let list = stock.lists.another(shot.width.to_u64(), shot.height.to_u64())
+    w.heaven(shot, mut list)
+    w.hand_on(move list, mut stock, mut out)
+}
+
+/// Draws `l` from shapes that the card keeps, if that will do.
+priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    let prefix = match l.kind {
+        .Fill => "fill"
+        .Line => "line"
+        .Extrusion => "fill-extrusion"
+        _ => return false
+    }
+    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    let opacity = props.num("$prefix-layer-opacity", 1.0, 0, w.nowhere)
+    let blend = bloodmap.gfx.Blend.named(props.text("$prefix-layer-blend", "normal", 0, w.nowhere))
+    if l.kind is .Extrusion {
+        opacity = 1.0
+        blend = .Normal
+    }
+    if opacity <= 0.0 { return true }
+    stock.press.flush(mut out)
+    let start = out.words.len()
+    let whole = opacity < 1.0 || !(blend is .Normal)
+    if whole { stock.press.open(opacity, blend, mut out) }
+    let done = match l.kind {
+        .Fill => order_fill(w, l, props, shot, mut stock, mut out)
+        .Line => order_line(w, l, props, shot, mut stock, mut out)
+        _ => order_extrusion(w, l, props, shot, mut stock, mut out)
+    }
+    if whole { stock.press.close(mut out) }
+    if !done { out.words.truncate(start) }
+    done
+}
+
+/// How many numbers are set for shapes of tiles, in fours: those of the program, and the air.
+const SETTINGS: u32 = 11
+
+/// The air, which comes after the eight fours of each program. Things `above` the haze fade by themselves.
+priv fn order_air(a: Air, above: bool, at: u32, mut out: bloodmap.card.Orders) {
+    while out.floats.len() < at.to_u64() + 32 { out.floats.push(0.0) }
+    out.four(a.fog.r, a.fog.g, a.fog.b, a.haze)
+    out.four(a.horizon.r, a.horizon.g, a.horizon.b, a.start)
+    out.four(a.turn, a.near, a.far / (a.far - 1.0), if above { 1.0 } else { 0.0 })
+}
+
+/// A piece of the card's shapes on its way to the screen.
+@derive(Copy)
+priv struct Piece { kept: Kept, own: u32 }
+
+/// Where the shapes of `s` are on the screen. With `per`, which is how many CSS pixels wide the world is that pictures on
+/// the ground are sized for, also where they are on those.
+priv fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.card.Orders) -> u32 {
+    let at = out.here()
+    let size = if r.wide > 0.0 { 1.0 / r.wide } else { 1.0 }
+    // Near the middle of the view numbers are small, which keeps them exact.
+    let (x0, y0): (f64, f64) = if r.wide > 0.0 {
+        let p = bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat)
+        let t = s.fit.to_world
+        (std.f64.clamp(std.f64.round((p.x - t.c) / t.a * r.wide), -2.0e9, 2.0e9), std.f64.clamp(std.f64.round((p.y - t.f) / t.e * r.wide), -2.0e9, 2.0e9))
+    } else { (0.0, 0.0) }
+    let to_tile = bloodmap.gfx.Mat3 { a: size, e: size, c: x0 * size, f: y0 * size, ..bloodmap.gfx.IDENTITY }
+    let m = s.fit.mat.after(to_tile)
+    let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
+    // How much ground a pixel takes at the centre, seen at the angle it is.
+    let pad = std.f64.min(1.0 / std.f64.cos(std.f64.min(shot.cam.pitch, 75.0) * std.f64.PI / 180.0), 4.0) / (s.fit.device() * size)
+    let world = s.fit.to_world.after(to_tile)
+    out.four(m.a * x - m.g, m.b * x - m.h, m.c * x - m.i, s.fit.unit * size)
+    out.four(m.g - m.d * y, m.h - m.e * y, m.i - m.f * y, if per > 0.0 { world.a * per } else { pad })
+    out.four(m.g, m.h, m.i, if r.wide > 0.0 { 1.0 } else { 0.125 })
+    let c = s.fit.clip
+    out.four(c.x0 / size - x0, c.y0 / size - y0, c.x1 / size - x0, c.y1 / size - y0)
+    let (xh, yh) = (std.f64.floor(x0 / 65536.0), std.f64.floor(y0 / 65536.0))
+    out.four(xh, yh, x0 - xh * 65536.0, y0 - yh * 65536.0)
+    let (u, v) = (world.c * per, world.f * per)
+    let (uh, vh) = (std.f64.floor(u / 65536.0), std.f64.floor(v / 65536.0))
+    out.four(uh, vh, u - uh * 65536.0, v - vh * 65536.0)
+    at
+}
+
+/// The features of `s` that `l` shows, in the order they are painted.
+priv fn World.all_of(w: World, s: Sheet, l: bloodmap.style.Layer, props: Props, prefix: str, shot: Shot) -> Vec<u32> {
+    let src = w.on(s)
+    let everything = Shot { seen: src_box(src), ..shot.clone() }
+    let whole = Sheet { key: s.key.clone(), layer: s.layer, fit: Fit { view: src_box(src), ..s.fit } }
+    in_order(w.picked(whole, l, everything, 0.0), props, "$prefix-sort-key", src)
+}
+
+priv fn src_box(src: bloodmap.tile.Layer) -> bloodmap.tile.Box2 { bloodmap.tile.Box2 { x0: -src.extent, y0: -src.extent, x1: src.extent * 2.0, y1: src.extent * 2.0 } }
+
+/// How the features of a layer look: what of it there is a table for, and what that was made for.
+priv struct Looks {
+    prefix: str
+    /// Whether there is a table at all.
+    tabled: bool
+    worn: Worn
+    zoom: f64
+}
+
+/// `keys` are the properties that the table of `l` is made of.
+priv fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks {
+    let (zoomed, turned) = (false, false)
+    for k in keys {
+        if l.props.get_view(k) is .Some(e) {
+            let (z, t) = e.reads_view()
+            zoomed = zoomed || z
+            turned = turned || t
+        }
+    }
+    let c = shot.cam
+    Looks {
+        prefix: prefix.clone(), tabled, zoom: c.zoom
+        worn: Worn {
+            zoom: if zoomed { c.zoom } else { 0.0 }, pitch: if turned { c.pitch } else { 0.0 }, bearing: if turned { c.bearing } else { 0.0 }
+            said: w.said, icons: 0, now: if l.is_fading(w.now) { w.now } else { -1.0 }
+        }
+    }
+}
+
+/// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table.
+priv fn World.kept(
+    w: World,
+    s: Sheet,
+    l: bloodmap.style.Layer,
+    props: Props,
+    looks: Looks,
+    shot: Shot,
+    mut stock: Stock,
+    mut out: bloodmap.card.Orders,
+    shape: (bloodmap.tile.Layer, Vec<u32>, mut Kept, mut Stock, mut bloodmap.card.Orders) -> (),
+    wear: (bloodmap.tile.Layer, u64, mut Vec<f32>) -> (),
+) -> Kept {
+    let .Some(t) = w.tiles.get_view(s.key) else { return NONE_KEPT }
+    let src = t.layers[s.layer]
+    // Which features there are goes by the whole zoom level, unless that was settled when the tile came.
+    let level: (f64, u64) = if t.picks.contains(l.serial) { (-1.0, 0u64) } else { (std.f64.floor(shot.cam.zoom), w.said) }
+    if props.has("${looks.prefix}-sort-key") { level = (std.f64.floor(shot.cam.zoom), w.said) }
+    let shelf = stock.tiles.take_or(s.key, Shelf_ { edition: t.edition, all: Map.new() })
+    let have = shelf.all.get_cloned(l.serial)
+    let one = have ?? NONE_KEPT
+    let made = have.is_none() || one.made != level
+    if made || (looks.tabled && one.worn != looks.worn) {
+        let ids = w.all_of(s, l, props, looks.prefix, shot)
+        if made {
+            if ids.is_empty() {
+                for id in [one.shape, one.more, one.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } }
+                one = NONE_KEPT
+            } else { shape(src, ids, mut one, mut stock, mut out) }
+            one.made = level
+        }
+        if looks.tabled && one.shape > 0 {
+            if one.table == 0 { one.table = stock.press.number() }
+            let table = bloodmap.card.Load { id: one.table, layout: bloodmap.card.LAYOUT_TABLE }
+            for i in ids { wear(src, i.to_u64(), mut table.floats) }
+            out.loads.push(move table)
+        }
+        one.worn = looks.worn
+        shelf.all.insert(l.serial, one)
+    }
+    stock.tiles.insert(s.key.clone(), move shelf)
+    one
+}
+
+/// Adds `made` unless it is empty, in which case nothing has its number.
+priv fn give(move made: bloodmap.card.Load, mut out: bloodmap.card.Orders) -> u32 {
+    if made.words.is_empty() { return 0 }
+    let id = made.id
+    out.loads.push(move made)
+    id
+}
+
+/// The number that a new shape in place of `old` gets.
+priv fn Stock.again(mut s: Stock, old: u32) -> u32 { if old > 0 { old } else { s.press.number() } }
+
+priv fn put_ink(mut floats: Vec<f32>, c: bloodmap.color.Rgba) { for v in [c.r * c.a, c.g * c.a, c.b * c.a, c.a] { floats.push(v.to_f32()) } }
+
+priv fn put_four(mut floats: Vec<f32>, a: f64, b: f64, c: f64, d: f64) { for v in [a, b, c, d] { floats.push(v.to_f32()) } }
+
+/// Whether the data of `l` comes in one piece.
+priv fn World.is_whole(w: World, l: bloodmap.style.Layer) -> bool { if w.source(l.source) is .Some(s) { s.kind is .GeoJson } else { false } }
+
+/// Icon `i` for a table: where it is, its texels to a CSS pixel, and whether it is a shape to fill with colour.
+priv fn put_icon(mut floats: Vec<f32>, i: Option<Icon>) {
+    if i is .Some(i) {
+        put_four(mut floats, i.src.x, i.src.y, std.f64.floor(i.src.w), std.f64.floor(i.src.h))
+        put_four(mut floats, i.ratio, if i.sdf { 1.0 } else { 0.0 }, 0.0, 0.0)
+    } else {
+        put_four(mut floats, 0.0, 0.0, 1.0, 1.0)
+        put_four(mut floats, 1.0, 0.0, 0.0, 0.0)
+    }
+}
+
+/// What is laid over the picture of an icon: its opacity, or the colour that fills it.
+priv fn icon_ink(i: Option<Icon>, c: bloodmap.color.Rgba, opacity: f64) -> bloodmap.color.Rgba {
+    let .Some(i) = i else { return bloodmap.color.CLEAR }
+    if i.sdf { faded(c, opacity) } else { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: opacity } }
+}
+
+priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    if props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere) > 0.0 { return false }
+    let patterned = props.has("fill-pattern")
+    if patterned && w.sprite.is_none() { return true }
+    let tint = props.tint("fill-color", bloodmap.color.BLACK)
+    let opacity = props.dial("fill-opacity", 1.0)
+    let lined = props.has("fill-outline-color") && props.flag("fill-antialias", true, 0, w.nowhere)
+    let edge = props.tint("fill-outline-color", bloodmap.color.BLACK)
+    let fixed = !patterned && tint.is_fixed() && opacity.is_fixed() && (!lined || edge.is_fixed())
+    if fixed && opacity.fixed <= 0.0 { return true }
+    let r = Ruler { wide: 0.0 }
+    let whole = w.is_whole(l)
+    let looks = w.looks_of(l, "fill", !fixed, ["fill-color", "fill-opacity", "fill-outline-color", "fill-pattern"], shot)
+    if patterned { looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition }
+    // A picture is as large as it should be for the whole zoom level, and grows from there.
+    let per = if patterned { 512.0 * std.f64.exp2(std.f64.floor(shot.cam.zoom)) } else { 0.0 }
+    let pieces: Vec<(Piece, u32)> = []
+    for s in w.plots(l, props, "fill", shot) {
+        r = Ruler.of(w.on(s), whole)
+        let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
+            k.shape = stock.again(k.shape)
+            out.loads.push(flat_shape(src, ids, k.shape, r, mut stock.ears))
+            if lined {
+                k.more = stock.again(k.more)
+                out.loads.push(line_shape(src, ids, k.more, r))
+            }
+        }, { src, f, mut t =>
+            let c = tint.at(looks.zoom, f, src)
+            let o = opacity.at(looks.zoom, f, src)
+            if patterned {
+                let i = w.icon(props.names("fill-pattern", f, src))
+                put_ink(mut t, icon_ink(i, c, o))
+                put_icon(mut t, i)
+            } else { put_ink(mut t, faded(c, o)) }
+            if lined { put_ink(mut t, faded(edge.at(looks.zoom, f, src), o)) }
+        })
+        if one.shape > 0 { pieces.push((Piece { kept: one, own: own_part(s, r, shot, per, mut out) }, if lined { own_part(s, r, shot, 0.0, mut out) } else { 0 })) }
+    }
+    if pieces.is_empty() { return true }
+    let stride: f64 = if patterned { 3.0 } else { 1.0 }
+    if lined { stride += 1.0 }
+    let set = out.here()
+    out.four(if fixed { 0.0 } else { stride }, if patterned { 1.0 } else { 0.0 }, 0.0, 0.0)
+    out.ink(faded(tint.fixed, opacity.fixed))
+    order_air(shot.air, shot.above, set, mut out)
+    out.tell([bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_FILL, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
+    if patterned { out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, stock.press.texture(w.sprite ?? 0, w.assets, false, mut out)]) }
+    for (p, _) in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
+    if !lined { return true }
+    // Outlines go over every fill of the layer, a pixel wide.
+    let lines = out.here()
+    out.four(if fixed { 0.0 } else { stride }, stride - 1.0, -1.0, 0.0)
+    out.ink(faded(edge.fixed, opacity.fixed))
+    out.four(1.0 / shot.cam.scale, 0.0, 0.0, 0.0)
+    out.four(0.0, 1.0, 2.0, 1.05)
+    order_air(shot.air, shot.above, lines, mut out)
+    out.tell([bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_LINE, bloodmap.card.ORDER_SET, lines, SETTINGS])
+    for (p, own) in pieces { if p.kept.more > 0 { out.tell([bloodmap.card.ORDER_DRAW, p.kept.more, p.kept.table, own]) } }
+    true
+}
+
+priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    if w.is_aloft(l) || !["line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-dasharray"].all({ k => props.is_shared(k) }) { return false }
+    let zoom = shot.cam.zoom
+    let patterned = props.has("line-pattern")
+    if patterned && w.sprite.is_none() { return true }
+    let ramped = props.has("line-gradient")
+    let tint = props.tint("line-color", bloodmap.color.BLACK)
+    let opacity = props.dial("line-opacity", 1.0)
+    let (width, gap, offset, blur) = (props.dial("line-width", 1.0), props.dial("line-gap-width", 0.0), props.dial("line-offset", 0.0), props.dial("line-blur", 0.0))
+    let fixed = !patterned && tint.is_fixed() && opacity.is_fixed() && width.is_fixed() && gap.is_fixed() && offset.is_fixed() && blur.is_fixed()
+    if fixed && ((!ramped && tint.fixed.a <= 0.0) || opacity.fixed <= 0.0 || width.fixed <= 0.0) { return true }
+    // Dashes and pictures are measured in the width at the whole zoom level below, and grow with the map from there.
+    let level = std.f64.floor(zoom)
+    let grown = std.f64.exp2(zoom - level)
+    let dashed = props.has("line-dasharray")
+    let even = if (dashed || patterned) && level != zoom { Props.new(l, bloodmap.style.Moment { zoom: level, ..w.moment(shot.cam) }, w.nowhere).dial("line-width", 1.0) } else { props.dial("line-width", 1.0) }
+    if dashed && !even.is_fixed() { return false }
+    let dash: Vec<f64> = if dashed { [d * even.fixed * grown for d in props.nums("line-dasharray", 0, w.nowhere)] } else { [] }
+    if dash.len() % 2 == 1 { dash.append_copy(dash.clone()) }
+    if dash.len() > 8 { return false }
+    let all = 0.0
+    let on = 0.0
+    for i in 0..dash.len() {
+        all += dash[i]
+        if i % 2 == 0 { on += dash[i] }
+    }
+    if on >= all { dash.clear() }
+    let whole = w.is_whole(l)
+    let r = Ruler { wide: 0.0 }
+    let looks = w.looks_of(l, "line", !fixed, ["line-color", "line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur", "line-pattern"], shot)
+    if patterned {
+        looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition
+        looks.worn.zoom = zoom
+    }
+    let knots: Vec<(f64, u32)> = if ramped { knots_of(props, "line-gradient", w.nowhere) } else { [] }
+    let pieces: Vec<Piece> = []
+    for s in w.plots(l, props, "line", shot) {
+        r = Ruler.of(w.on(s), whole)
+        let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
+            let made = line_shape(src, ids, stock.again(k.shape), r)
+            if made.words.is_empty() && k.shape > 0 { out.tell([bloodmap.card.ORDER_DROP, k.shape]) }
+            k.shape = give(move made, mut out)
+        }, { src, f, mut t =>
+            let c = tint.at(zoom, f, src)
+            let o = opacity.at(zoom, f, src)
+            let i: Option<Icon> = if patterned { w.icon(props.names("line-pattern", f, src)) } else { .None }
+            let bare = patterned && i.is_none() && !props.names("line-pattern", f, src).is_empty()
+            put_ink(mut t, if i.is_some() { icon_ink(i, c, o) } else { faded(c, if bare { 0.0 } else { o }) })
+            put_four(mut t, width.at(zoom, f, src), gap.at(zoom, f, src), offset.at(zoom, f, src), blur.at(zoom, f, src))
+            if patterned {
+                put_icon(mut t, i)
+                // In place of its ratio how many texels go to a CSS pixel along the line: it is as high as the line is wide.
+                let n = t.len()
+                t[n - 4] = if i is .Some(i) { (i.src.h / std.f64.max(even.at(level, f, src) * grown, 1.0e-6)).to_f32() } else { 0.0 }
+            }
+        })
+        if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
+    }
+    if pieces.is_empty() { return true }
+    let set = out.here()
+    out.four(if fixed { 0.0 } else if patterned { 4.0 } else { 2.0 }, 0.0, if fixed { -1.0 } else { 1.0 }, if patterned { 1.0 } else if ramped { 2.0 } else { 0.0 })
+    out.ink(if ramped { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: opacity.fixed } } else { faded(tint.fixed, opacity.fixed) })
+    out.four(width.fixed, gap.fixed, offset.fixed, blur.fixed)
+    out.four(match props.text("line-cap", "butt", 0, w.nowhere) {
+        "square" => 1.0
+        "round" => 2.0
+        _ => 0.0
+    }, match props.text("line-join", "miter", 0, w.nowhere) {
+        "bevel" => 1.0
+        "round" => 2.0
+        _ => 0.0
+    }, props.num("line-miter-limit", 2.0, 0, w.nowhere), props.num("line-round-limit", 1.05, 0, w.nowhere))
+    out.four(dash.len().to_f64(), all, if all > 0.0 { on / all } else { 1.0 }, 0.0)
+    while dash.len() < 8 { dash.push(0.0) }
+    out.four(dash[0], dash[1], dash[2], dash[3])
+    out.four(dash[4], dash[5], dash[6], dash[7])
+    order_air(shot.air, shot.above, set, mut out)
+    out.tell([bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_LINE, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
+    if patterned { out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, stock.press.texture(w.sprite ?? 0, w.assets, false, mut out)]) } else if ramped {
+        out.floats[set.to_u64() + 19] = knots.len().to_f32()
+        out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, stock.press.knots(knots, mut out)])
+    }
+    for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
+    true
+}
+
+/// How many equal parts the colours along a line are looked at in, and how often those get halved where they have to be.
+const PARTS: u64 = 256
+const HALVINGS: u64 = 22
+/// How many more colours may be looked at.
+const MOST_KNOTS: u64 = 4096
+
+/// The colours of `key` from 0 to 1 as places with a straight way between each and the next. A sudden change is two places
+/// that are almost one.
+priv fn knots_of(props: Props, key: str, nowhere: bloodmap.tile.Layer) -> Vec<(f64, u32)> {
+    let all: Vec<(f64, u32)> = []
+    let even = [i.to_f64() / PARTS.to_f64() for i in 0..PARTS + 1]
+    let seen = ramp_at(props, key, even.view_of(), nowhere)
+    for i in 0..even.len() { all.push((even[i], seen[i])) }
+    // Which of them may have more to see before the next.
+    let open: Vec<(u64, u64)> = [(i, i + 1) for i in 0..PARTS]
+    for _ in 0..HALVINGS {
+        if open.is_empty() || all.len() > MOST_KNOTS { break }
+        let mids = [(all[a].0 + all[b].0) / 2.0 for (a, b) in open]
+        let colors = ramp_at(props, key, mids.view_of(), nowhere)
+        let next: Vec<(u64, u64)> = []
+        for i in 0..open.len() {
+            let (a, b) = open[i]
+            if is_between(all[a], all[b], (mids[i], colors[i])) { continue }
+            all.push((mids[i], colors[i]))
+            next.push((a, all.len() - 1))
+            next.push((all.len() - 1, b))
+        }
+        open = move next
+    }
+    all.sort_by_key({ k => (k.0 * 4.0e9).to_u64() })
+    // Leave out what the others say already.
+    let out: Vec<(f64, u32)> = [all[0]]
+    let from: u64 = 0
+    // Whether there was nothing but one colour since.
+    let plain = true
+    for i in 2..all.len() {
+        plain = plain && all[i - 1].1 == all[from].1
+        if if plain { all[i].1 == all[from].1 } else { i - from < 64 && all[from + 1..i].all({ k => is_between(all[from], all[i], k) }) } { continue }
+        out.push(all[i - 1])
+        from = i - 1
+        plain = true
+    }
+    out.push(all[all.len() - 1])
+    out
+}
+
+/// Whether the colour `c` is as good as on the straight way from `a` to `b`.
+priv fn is_between(a: (f64, u32), b: (f64, u32), c: (f64, u32)) -> bool {
+    let t = (c.0 - a.0) / std.f64.max(b.0 - a.0, 1.0e-12)
+    [0u32, 8, 16, 24].all({ s =>
+        let (x, y, z) = (((a.1 >> s) & 255).to_f64(), ((b.1 >> s) & 255).to_f64(), ((c.1 >> s) & 255).to_f64())
+        std.f64.abs(x + (y - x) * t - z) <= 1.0
+    })
+}
+
+priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    let how = build_of(w, l, props, shot)
+    if how.patterned || how.shaped || how.layered || how.bend > 0.0 || how.roof_color.is_some() || how.gloom > 0.0 || !how.opacity.is_fixed() || darkens(w, props, shot) { return false }
+    let opacity = std.f64.clamp(how.opacity.fixed, 0.0, 1.0)
+    if opacity <= 0.0 { return true }
+    let zoom = shot.cam.zoom
+    let fixed = how.color.is_fixed()
+    let looks = w.looks_of(l, "fill-extrusion", true, ["fill-extrusion-color", "fill-extrusion-height", "fill-extrusion-base"], shot)
+    let base = solid(how.color.fixed)
+    let whole = w.is_whole(l)
+    let r = Ruler { wide: 0.0 }
+    let pieces: Vec<Piece> = []
+    for s in w.plots(l, props, "fill-extrusion", shot) {
+        r = Ruler.of(w.on(s), whole)
+        let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
+            k.shape = stock.again(k.shape)
+            k.more = stock.again(k.more)
+            out.loads.push(wall_shape(src, ids, k.shape, r))
+            out.loads.push(flat_shape(src, ids, k.more, r, mut stock.ears))
+        }, { src, f, mut t =>
+            let c = if fixed { base } else { solid(how.color.at(zoom, f, src)) }
+            put_four(mut t, c.r, c.g, c.b, 1.0)
+            put_four(mut t, std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0), 0.0, 0.0)
+        })
+        if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
+    }
+    if pieces.is_empty() { return true }
+    let set = out.here()
+    let (_, rise) = shot.stage.rig(w, bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat))
+    let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
+    let lamp = how.lamp
+    out.four(1.0, 0.0, 0.0, 0.0)
+    out.four(base.r, base.g, base.b, 1.0)
+    out.four(rise.0 * x - rise.2, rise.2 - rise.1 * y, rise.2, 0.0)
+    out.four(lamp.x, lamp.y, lamp.z, lamp.intensity)
+    out.four(lamp.color.r, lamp.color.g, lamp.color.b, 0.0)
+    out.four(lamp.glow.r, lamp.glow.g, lamp.glow.b, lamp.ambient)
+    out.four(if how.upright { 1.0 } else { 0.0 }, if lamp.apart { 1.0 } else { 0.0 }, opacity, 0.0)
+    order_air(how.air, true, set, mut out)
+    let near = bloodmap.card.STATE_NEAREST
+    let passes: Vec<u32> = if opacity < 1.0 { [near | bloodmap.card.STATE_DEEP | bloodmap.card.STATE_UNSEEN, near | bloodmap.card.STATE_BLEND | bloodmap.card.STATE_ONCE] } else { [near | bloodmap.card.STATE_DEEP] }
+    for state in passes {
+        for program in [bloodmap.card.PROGRAM_LID, bloodmap.card.PROGRAM_WALL] {
+            // Roofs seen from below are behind walls.
+            let side = if program == bloodmap.card.PROGRAM_WALL { bloodmap.card.STATE_FRONT } else { 0 }
+            out.tell([bloodmap.card.ORDER_STATE, state | side, bloodmap.card.ORDER_USE, program, bloodmap.card.ORDER_SET, set, SETTINGS])
+            for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, if program == bloodmap.card.PROGRAM_LID { p.kept.more } else { p.kept.shape }, p.kept.table, p.own]) }
+        }
+    }
+    true
+}
+
+test "the colours along a line change where they should" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{},"layers":[{"id":"l","type":"line","source":"s","paint":{"line-gradient":["step",["line-progress"],"red",0.3,"lime",0.7,"blue"]}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let nowhere = bloodmap.tile.Layer.new("", 4096.0)
+    let all = knots_of(Props.new(style.layers[0], bloodmap.style.Moment { zoom: 0.0, pitch: 0.0, bearing: 0.0, state: Map.new(), now: 0.0 }, nowhere), "line-gradient", nowhere)
+    assert all.len() == 6 && all[0] == (0.0, 0xff0000ff) && all[5] == (1.0, 0xffff0000)
+    for (i, at) in [(1u64, 0.3f64), (3, 0.7)] { assert all[i].0 <= at && at <= all[i + 1].0 && all[i + 1].0 - all[i].0 < 1.0e-8 && all[i].1 != all[i + 1].1 }
+}

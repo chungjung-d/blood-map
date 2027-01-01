@@ -75,6 +75,7 @@ priv fn World.paste(mut w: World, t: bloodmap.gfx.Texture) -> (u64, u64) {
     while w.assets.textures[at].px.len() < end * wide { w.assets.textures[at].px.push(0) }
     w.assets.textures[at].h = std.num.max(w.assets.textures[at].h, end)
     for y in 0..t.h { for x in 0..t.w { w.assets.textures[at].px[(y0 + y) * wide + x0 + x] = t.px[y * t.w + x] } }
+    w.assets.renew(at)
     w.shelf.x = x0 + t.w + 1
     w.shelf.h = std.num.max(w.shelf.h, t.h + 1)
     (x0, y0)

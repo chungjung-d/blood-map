@@ -1,0 +1,474 @@
+/// Cuts polygons into triangles, for renderers that can draw nothing else.
+///
+/// One corner after another is cut off, with holes joined to the outline around them first. The way this finds corners
+/// and gets along with outlines that touch or cross themselves is that of Mapbox's earcut; see THIRD-PARTY.md.
+namespace bloodmap.gfx
+
+/// A corner that is still there, between two others.
+@derive(Copy)
+priv struct Corner {
+    x: f64
+    y: f64
+    /// Which point of the polygon it is.
+    at: u32
+    prev: u32
+    next: u32
+    /// Where it is on a curve that visits what is close together one after the other, and who comes before and after it
+    /// there.
+    z: u32
+    less: u32
+    more: u32
+    alone: bool
+}
+
+/// The corners of one polygon, in memory that the next one uses again.
+pub struct Ears { all: Vec<Corner>, rings: Vec<u32>, x0: f64, y0: f64, shrink: f64, order: Vec<u32> }
+
+const NOBODY: u32 = 0xffff_ffff
+
+/// Outlines with more corners than this are worth sorting by place.
+const MANY: u64 = 80
+
+pub fn Ears.new() -> Ears { Ears { all: [], rings: [], x0: 0.0, y0: 0.0, shrink: 0.0, order: [] } }
+
+/// Takes the outline of a polygon, or one of its holes after that. The first point is number `first`. One that is the
+/// same as the first does not have to be at the end.
+pub fn Ears.ring(mut e: Ears, pts: [bloodmap.tile.Pt], first: u32) {
+    let n = pts.len()
+    while n > 1 && pts[n - 1].x == pts[0].x && pts[n - 1].y == pts[0].y { n -= 1 }
+    if n < 3 { return }
+    let twice = 0.0
+    let before = pts[n - 1]
+    for i in 0..n {
+        let p = pts[i]
+        twice += (before.x - p.x) * (p.y + before.y)
+        before = p
+    }
+    // The outline runs one way and holes the other.
+    let forward = (twice > 0.0) == e.rings.is_empty()
+    let base = e.all.len().to_u32()
+    let count = n.to_u32()
+    for i in 0..count {
+        let at = if forward { i } else { count - 1 - i }
+        let p = pts[at.to_u64()]
+        e.all.push(Corner {
+            x: p.x, y: p.y, at: first + at
+            prev: if i == 0 { base + count - 1 } else { base + i - 1 }
+            next: if i + 1 == count { base } else { base + i + 1 }
+            z: 0, less: NOBODY, more: NOBODY, alone: false
+        })
+    }
+    e.rings.push(base)
+}
+
+priv fn Ears.to(e: Ears, i: u32) -> Corner { e.all[i.to_u64()] }
+
+priv fn Ears.drop(mut e: Ears, i: u32) {
+    let c = e.to(i)
+    e.all[c.prev.to_u64()].next = c.next
+    e.all[c.next.to_u64()].prev = c.prev
+    if c.less != NOBODY { e.all[c.less.to_u64()].more = c.more }
+    if c.more != NOBODY { e.all[c.more.to_u64()].less = c.less }
+}
+
+priv fn turn(p: Corner, q: Corner, r: Corner) -> f64 { (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y) }
+
+priv fn same(p: Corner, q: Corner) -> bool { p.x == q.x && p.y == q.y }
+
+/// Whether `p` is in the triangle `a`, `b`, `c` or on its rim.
+priv fn within(a: Corner, b: Corner, c: Corner, x: f64, y: f64) -> bool {
+    (c.x - x) * (a.y - y) >= (a.x - x) * (c.y - y) && (a.x - x) * (b.y - y) >= (b.x - x) * (a.y - y) && (b.x - x) * (c.y - y) >= (c.x - x) * (b.y - y)
+}
+
+/// Adds the triangles of the polygon to `out`, three points each, and forgets it.
+pub fn Ears.cut(mut e: Ears, mut out: Vec<u32>) {
+    if !e.rings.is_empty() {
+        let start = e.rings[0]
+        let n = e.all.len()
+        if e.rings.len() == 1 && n == 3 {
+            for c in e.all { out.push(c.at) }
+        } else {
+            if e.rings.len() > 1 { start = e.join_holes(start) }
+            e.shrink = 0.0
+            if n > MANY {
+                let (x0, y0, x1, y1) = (e.all[0].x, e.all[0].y, e.all[0].x, e.all[0].y)
+                for c in e.all {
+                    x0 = std.f64.min(x0, c.x)
+                    y0 = std.f64.min(y0, c.y)
+                    x1 = std.f64.max(x1, c.x)
+                    y1 = std.f64.max(y1, c.y)
+                }
+                let size = std.f64.max(x1 - x0, y1 - y0)
+                e.x0 = x0
+                e.y0 = y0
+                e.shrink = if size > 0.0 { 32767.0 / size } else { 0.0 }
+            }
+            e.cut_from(start, 0, mut out)
+        }
+    }
+    e.all.clear()
+    e.rings.clear()
+}
+
+/// Cuts off corners from `from` on for as long as there are any. What gets in the way is dealt with in up to three
+/// passes: points that do not matter, sides that cross, and then the polygon is taken apart.
+priv fn Ears.cut_from(mut e: Ears, from: u32, pass: u64, mut out: Vec<u32>) {
+    let here = from
+    if pass == 0 && e.shrink > 0.0 { e.sort_by_place(here) }
+    let stop = here
+    while e.to(here).prev != e.to(here).next {
+        let c = e.to(here)
+        if e.is_ear(here) {
+            out.push(e.to(c.prev).at)
+            out.push(c.at)
+            out.push(e.to(c.next).at)
+            e.drop(here)
+            // Skipping one makes for fewer thin triangles.
+            here = e.to(c.next).next
+            stop = here
+            continue
+        }
+        here = c.next
+        if here != stop { continue }
+        if pass == 0 {
+            let next = e.tidy(here, here)
+            e.cut_from(next, 1, mut out)
+        } else if pass == 1 {
+            let next = e.uncross(here, mut out)
+            e.cut_from(next, 2, mut out)
+        } else { e.take_apart(here, mut out) }
+        return
+    }
+}
+
+/// Whether nothing else of the outline is in the triangle at corner `i`.
+priv fn Ears.is_ear(e: Ears, i: u32) -> bool {
+    let b = e.to(i)
+    let a = e.to(b.prev)
+    let c = e.to(b.next)
+    if turn(a, b, c) >= 0.0 { return false }
+    let x0 = std.f64.min(a.x, std.f64.min(b.x, c.x))
+    let y0 = std.f64.min(a.y, std.f64.min(b.y, c.y))
+    let x1 = std.f64.max(a.x, std.f64.max(b.x, c.x))
+    let y1 = std.f64.max(a.y, std.f64.max(b.y, c.y))
+    if e.shrink <= 0.0 {
+        let k = c.next
+        while k != b.prev {
+            let p = e.to(k)
+            if p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && !same(a, p) && within(a, b, c, p.x, p.y) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
+            k = p.next
+        }
+        return true
+    }
+    let low = e.place(x0, y0)
+    let high = e.place(x1, y1)
+    let k = b.less
+    while k != NOBODY {
+        let p = e.to(k)
+        if p.z < low { break }
+        if k != b.prev && k != b.next && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && !same(a, p) && within(a, b, c, p.x, p.y) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
+        k = p.less
+    }
+    k = b.more
+    while k != NOBODY {
+        let p = e.to(k)
+        if p.z > high { break }
+        if k != b.prev && k != b.next && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && !same(a, p) && within(a, b, c, p.x, p.y) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
+        k = p.more
+    }
+    true
+}
+
+/// Leaves out points that are double or in line with their neighbours, from `from` to `to`.
+priv fn Ears.tidy(mut e: Ears, from: u32, to: u32) -> u32 {
+    let p = from
+    let end = to
+    loop {
+        let again = false
+        let c = e.to(p)
+        if !c.alone && (same(c, e.to(c.next)) || turn(e.to(c.prev), c, e.to(c.next)) == 0.0) {
+            e.drop(p)
+            p = c.prev
+            end = p
+            if p == e.to(p).next { break }
+            again = true
+        } else { p = c.next }
+        if !again && p == end { break }
+    }
+    end
+}
+
+/// Cuts off where two sides next to each other but one cross.
+priv fn Ears.uncross(mut e: Ears, from: u32, mut out: Vec<u32>) -> u32 {
+    let start = e.tidy(from, from)
+    let p = start
+    loop {
+        let c = e.to(p)
+        let ahead = e.to(c.next).next
+        let (a, b) = (e.to(c.prev), e.to(ahead))
+        if !same(a, b) && crosses(a, c, e.to(c.next), b) && e.looks_in(c.prev, ahead) && e.looks_in(ahead, c.prev) {
+            out.push(a.at)
+            out.push(c.at)
+            out.push(b.at)
+            e.drop(p)
+            e.drop(c.next)
+            p = ahead
+            start = ahead
+        }
+        p = e.to(p).next
+        if p == start { break }
+    }
+    e.tidy(p, p)
+}
+
+/// Splits what is left along a line from one corner to another, and goes on with both halves.
+priv fn Ears.take_apart(mut e: Ears, from: u32, mut out: Vec<u32>) {
+    let a = from
+    loop {
+        let b = e.to(e.to(a).next).next
+        while b != e.to(a).prev {
+            if e.to(a).at != e.to(b).at && e.may_split(a, b) {
+                let c = e.split(a, b)
+                let one = e.tidy(a, e.to(a).next)
+                let two = e.tidy(c, e.to(c).next)
+                e.cut_from(one, 0, mut out)
+                e.cut_from(two, 0, mut out)
+                return
+            }
+            b = e.to(b).next
+        }
+        a = e.to(a).next
+        if a == from { return }
+    }
+}
+
+/// Joins every hole to the outline by a cut, from left to right, so that one outline is left.
+priv fn Ears.join_holes(mut e: Ears, from: u32) -> u32 {
+    let lefts: Vec<u32> = []
+    for k in 1..e.rings.len() {
+        let start = e.rings[k]
+        let best = start
+        let p = e.to(start).next
+        while p != start {
+            let (c, b) = (e.to(p), e.to(best))
+            if c.x < b.x || (c.x == b.x && c.y < b.y) { best = p }
+            p = c.next
+        }
+        lefts.push(best)
+    }
+    lefts.sort_by { a, b =>
+        let (p, q) = (e.to(a), e.to(b))
+        if p.x < q.x { .Less } else if p.x > q.x { .Greater } else if p.y < q.y { .Less } else if p.y > q.y { .Greater } else { .Equal }
+    }
+    let outline = from
+    for h in lefts {
+        let .Some(at) = e.bridge(h, outline) else { continue }
+        let back = e.split(at, h)
+        let _ = e.tidy(back, e.to(back).next)
+        outline = e.tidy(at, e.to(at).next)
+    }
+    outline
+}
+
+/// The corner of the outline that the leftmost one of a hole can be joined to.
+priv fn Ears.bridge(e: Ears, hole: u32, outline: u32) -> Option<u32> {
+    let h = e.to(hole)
+    let qx = -1.0e300
+    let found: Option<u32> = .None
+    let p = outline
+    if same(h, e.to(p)) { return .Some(p) }
+    loop {
+        let c = e.to(p)
+        let d = e.to(c.next)
+        if same(h, d) { return .Some(c.next) }
+        if h.y <= c.y && h.y >= d.y && d.y != c.y {
+            let x = c.x + (h.y - c.y) * (d.x - c.x) / (d.y - c.y)
+            if x <= h.x && x > qx {
+                qx = x
+                found = .Some(if c.x < d.x { p } else { c.next })
+                if x == h.x { return found }
+            }
+        }
+        p = c.next
+        if p == outline { break }
+    }
+    let .Some(m0) = found else { return .None }
+    // Corners in the triangle between the hole, where it meets the side and the end of the side are in the way: of
+    // these the one seen at the smallest angle is free.
+    let m = m0
+    let (mx, my) = (e.to(m).x, e.to(m).y)
+    let least = 1.0e300
+    let a = Corner { x: if h.y < my { h.x } else { qx }, y: h.y, ..h }
+    let b = Corner { x: mx, y: my, ..h }
+    let c = Corner { x: if h.y < my { qx } else { h.x }, y: h.y, ..h }
+    p = m0
+    loop {
+        let q = e.to(p)
+        if h.x >= q.x && q.x >= mx && h.x != q.x && within(a, b, c, q.x, q.y) {
+            let slope = std.f64.abs(h.y - q.y) / (h.x - q.x)
+            let best = e.to(m)
+            if e.looks_in(p, hole) && (slope < least || (slope == least && (q.x > best.x || (q.x == best.x && turn(e.to(best.prev), best, e.to(q.prev)) < 0.0 && turn(e.to(q.next), best, e.to(best.next)) < 0.0)))) {
+                m = p
+                least = slope
+            }
+        }
+        p = q.next
+        if p == m0 { break }
+    }
+    .Some(m)
+}
+
+/// Gives the corners their places on the curve, and sorts them by it.
+priv fn Ears.sort_by_place(mut e: Ears, from: u32) {
+    e.order.clear()
+    let p = from
+    loop {
+        let c = e.to(p)
+        e.all[p.to_u64()].z = e.place(c.x, c.y)
+        e.order.push(p)
+        p = c.next
+        if p == from { break }
+    }
+    let order = std.mem.take(mut e.order)
+    order.sort_by { a, b => e.all[a.to_u64()].z.cmp(e.all[b.to_u64()].z) }
+    let last = NOBODY
+    for i in order {
+        e.all[i.to_u64()].less = last
+        if last != NOBODY { e.all[last.to_u64()].more = i }
+        last = i
+    }
+    e.all[last.to_u64()].more = NOBODY
+    e.order = move order
+}
+
+/// The bits of `x`, which is below 2 to the 15, with a zero after each.
+priv fn spread(x0: u32) -> u32 {
+    let x = x0
+    x = (x | (x << 8)) & 0x00ff_00ff
+    x = (x | (x << 4)) & 0x0f0f_0f0f
+    x = (x | (x << 2)) & 0x3333_3333
+    (x | (x << 1)) & 0x5555_5555
+}
+
+priv fn Ears.place(e: Ears, x: f64, y: f64) -> u32 { spread(((x - e.x0) * e.shrink).to_u32()) | (spread(((y - e.y0) * e.shrink).to_u32()) << 1) }
+
+/// Whether a line between two corners stays inside and touches nothing.
+priv fn Ears.may_split(e: Ears, a: u32, b: u32) -> bool {
+    let (p, q) = (e.to(a), e.to(b))
+    if e.to(p.next).at == q.at || e.to(p.prev).at == q.at || e.meets_side(a, b) { return false }
+    let (pp, pn, qp, qn) = (e.to(p.prev), e.to(p.next), e.to(q.prev), e.to(q.next))
+    if e.looks_in(a, b) && e.looks_in(b, a) && e.middle_in(a, b) && (turn(pp, p, qp) != 0.0 || turn(p, qp, q) != 0.0) { return true }
+    same(p, q) && turn(pp, p, pn) > 0.0 && turn(qp, q, qn) > 0.0
+}
+
+priv fn sign(x: f64) -> i64 { if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 } }
+
+/// Whether `q`, in line with `p` and `r`, is between them.
+priv fn between(p: Corner, q: Corner, r: Corner) -> bool { q.x <= std.f64.max(p.x, r.x) && q.x >= std.f64.min(p.x, r.x) && q.y <= std.f64.max(p.y, r.y) && q.y >= std.f64.min(p.y, r.y) }
+
+/// Whether the lines `p`-`q` and `r`-`s` have a point in common.
+priv fn crosses(p: Corner, q: Corner, r: Corner, s: Corner) -> bool {
+    let (a, b, c, d) = (sign(turn(p, q, r)), sign(turn(p, q, s)), sign(turn(r, s, p)), sign(turn(r, s, q)))
+    if a != b && c != d { return true }
+    (a == 0 && between(p, r, q)) || (b == 0 && between(p, s, q)) || (c == 0 && between(r, p, s)) || (d == 0 && between(r, q, s))
+}
+
+priv fn Ears.meets_side(e: Ears, a: u32, b: u32) -> bool {
+    let (p, q) = (e.to(a), e.to(b))
+    let k = a
+    loop {
+        let c = e.to(k)
+        let d = e.to(c.next)
+        if c.at != p.at && d.at != p.at && c.at != q.at && d.at != q.at && crosses(c, d, p, q) { return true }
+        k = c.next
+        if k == a { return false }
+    }
+}
+
+/// Whether the way from corner `a` towards `b` starts out inside.
+priv fn Ears.looks_in(e: Ears, a: u32, b: u32) -> bool {
+    let (p, q) = (e.to(a), e.to(b))
+    let (before, after) = (e.to(p.prev), e.to(p.next))
+    if turn(before, p, after) < 0.0 { turn(p, q, after) >= 0.0 && turn(p, before, q) >= 0.0 } else { turn(p, q, before) < 0.0 || turn(p, after, q) < 0.0 }
+}
+
+priv fn Ears.middle_in(e: Ears, a: u32, b: u32) -> bool {
+    let (x, y) = ((e.to(a).x + e.to(b).x) / 2.0, (e.to(a).y + e.to(b).y) / 2.0)
+    let inside = false
+    let k = a
+    loop {
+        let c = e.to(k)
+        let d = e.to(c.next)
+        if (c.y > y) != (d.y > y) && d.y != c.y && x < (d.x - c.x) * (y - c.y) / (d.y - c.y) + c.x { inside = !inside }
+        k = c.next
+        if k == a { return inside }
+    }
+}
+
+/// Cuts from corner `a` to corner `b`, which makes two outlines of one, or one of two. Gives a corner of the other half.
+priv fn Ears.split(mut e: Ears, a: u32, b: u32) -> u32 {
+    let (p, q) = (e.to(a), e.to(b))
+    let c = e.all.len().to_u32()
+    let d = c + 1
+    e.all.push(Corner { prev: d, next: p.next, z: 0, less: NOBODY, more: NOBODY, ..p })
+    e.all.push(Corner { prev: q.prev, next: c, z: 0, less: NOBODY, more: NOBODY, ..q })
+    e.all[a.to_u64()].next = b
+    e.all[b.to_u64()].prev = a
+    e.all[p.next.to_u64()].prev = c
+    e.all[q.prev.to_u64()].next = d
+    d
+}
+
+priv fn pts_of(xy: Vec<f64>) -> Vec<bloodmap.tile.Pt> { [bloodmap.tile.Pt { x: xy[i * 2], y: xy[i * 2 + 1] } for i in 0..xy.len() / 2] }
+
+/// The area of all triangles together, which is that of the polygon when they neither overlap nor leave a gap.
+priv fn total(pts: Vec<bloodmap.tile.Pt>, out: Vec<u32>) -> f64 {
+    let sum = 0.0
+    for i in 0..out.len() / 3 {
+        let (a, b, c) = (pts[out[i * 3].to_u64()], pts[out[i * 3 + 1].to_u64()], pts[out[i * 3 + 2].to_u64()])
+        sum += std.f64.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0
+    }
+    sum
+}
+
+test "triangles cover a polygon and not its holes" {
+    let e = Ears.new()
+    let out: Vec<u32> = []
+    let all = pts_of([0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 8.0, 8.0, 8.0, 8.0, 6.0, 6.0, 6.0])
+    e.ring(all.view_of()[0..5], 0)
+    e.ring(all.view_of()[5..10], 5)
+    e.ring(all.view_of()[10..15], 10)
+    e.cut(mut out)
+    assert total(all, out) == 92.0
+    // A corner that points inwards.
+    let arrow = pts_of([0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 5.0, 1.0])
+    out.clear()
+    e.ring(arrow.view_of(), 0)
+    e.cut(mut out)
+    assert out.len() == 6 && std.f64.abs(total(arrow, out) - 30.0) < 1.0e-9
+}
+
+test "a polygon of many points is cut up as well" {
+    // A star: every other point is close to the middle.
+    let star: Vec<bloodmap.tile.Pt> = []
+    for i in 0..120u64 {
+        let (s, c) = std.f64.sin_cos(i.to_f64() / 120.0 * std.f64.TAU)
+        let r = if i % 2 == 0 { 1000.0 } else { 400.0 }
+        star.push(bloodmap.tile.Pt { x: c * r, y: s * r })
+    }
+    let out: Vec<u32> = []
+    let e = Ears.new()
+    e.ring(star.view_of(), 0)
+    e.cut(mut out)
+    let want = 60.0 * 1000.0 * 400.0 * std.f64.sin(std.f64.TAU / 120.0)
+    assert out.len() == 118 * 3 && std.f64.abs(total(star, out) - want) < 1.0e-3
+}
+
+test "an outline that crosses itself does not get stuck" {
+    let out: Vec<u32> = []
+    let e = Ears.new()
+    let bow = pts_of([0.0, 0.0, 10.0, 10.0, 10.0, 0.0, 0.0, 10.0])
+    e.ring(bow.view_of(), 0)
+    e.cut(mut out)
+    assert out.len() >= 3
+}

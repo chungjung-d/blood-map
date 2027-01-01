@@ -37,6 +37,9 @@ pub fn Props.value(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Opti
     v
 }
 
+/// Whether `key` is the same for every feature.
+pub fn Props.is_shared(p: Props, key: str) -> bool { if p.map.get_view(key) is .Some(e) { e is .Lit(_) } else { true } }
+
 pub fn Props.has(p: Props, key: str) -> bool { p.map.contains_str(key) }
 
 pub fn Props.num(p: Props, key: str, fallback: f64, f: u64, src: bloodmap.tile.Layer) -> f64 {
@@ -129,6 +132,9 @@ pub fn Props.tint(p: Props, key: str, fallback: bloodmap.color.Rgba) -> Tint {
         _ => Tint { fixed: fallback, by: .Some(e.to_owned()) }
     }
 }
+
+/// Whether the colour is the same for every feature.
+pub fn Tint.is_fixed(t: Tint) -> bool { t.by.is_none() }
 
 pub fn Tint.at(t: Tint, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> bloodmap.color.Rgba { t.along(zoom, f, src, 0.0) }
 

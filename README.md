@@ -7,7 +7,7 @@
 
 A map renderer written from scratch in [Blood](https://github.com/anomalyco/blood). It reads
 [MapLibre styles](https://maplibre.org/maplibre-style-spec/) and draws them on the CPU, to a PNG or live in a
-native window. It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and rasterizer
+native window, and in web pages with the graphics card. It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and rasterizer
 are all here.
 
 **[Try it in your browser](https://chungjung-d.github.io/blood-map/)** · [한국어 README](README.ko.md)
@@ -99,6 +99,7 @@ responsive, `Engine.wants` says what a view still lacks and `Engine.accept` take
 
 [`programs/embed`](programs/embed) is the same map as a library for other languages, with a view for each place it
 goes to. All of them draw on a thread of their own and move, turn and tilt the last picture until the next is there.
+Web pages use the graphics card through WebGL 2 where there is one, and go on without it where not.
 
 ```sh
 # A web page. WebAssembly needs wasm-ld, from LLVM.
@@ -148,7 +149,8 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Drawing on a GPU. The renderer takes a flat list of drawing commands, so another one could take its place.
+- Drawing everything on a GPU. In web pages it draws the flat map; globes, terrain and a few rare properties are still
+  painted on the CPU and shown by it. The window, the apps and the pictures do without it for now.
 
 ### Compared with the reference
 
@@ -173,6 +175,9 @@ curl -fsSL https://registry.npmjs.org/@mapbox/mvt-fixtures/-/mvt-fixtures-4.0.0.
     tar -xz -C maplibre-gl-js/test/integration/assets --strip-components 1 package/real-world
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
+
+That is the CPU. What a graphics card makes of the same tests in Chrome, without smoothing edges, which the expected
+pictures do not either, is off by nothing in 1154 tests, by at most 0.2% in 1578, 1% in 1769 and 5% in 1850.
 
 Of the 645 expression tests of the specification 638 agree. In the other seven a distance that is zero comes out as a
 millimetre or two there.
@@ -218,7 +223,8 @@ lowers its resolution when a frame would take longer than 13 ms, and draws the f
 ```
 style ─┐
        ├─► scene ──► gfx.List ──► gfx.Renderer ──► gfx.Frame
-tile ──┘                          (soft.Cpu)
+tile ──┘      │                   (soft.Cpu)
+              └────► card.Orders ──► a graphics card
 ```
 
 | Namespace | |
@@ -229,6 +235,7 @@ tile ──┘                          (soft.Cpu)
 | `bloodmap.scene` | what is seen: cameras, tile choice, label placement, terrain, globe. Turns a view into a list |
 | `bloodmap.gfx` | the list of drawing commands, and the service that draws one |
 | `bloodmap.soft` | the renderer that comes with it: bands of rows on all cores, exact area coverage |
+| `bloodmap.card` | what a graphics card is told instead: which shapes to keep, and in a few hundred numbers how to draw them |
 | `bloodmap.host` | the engine around it: loading, caching, changing a map while it runs |
 | `bloodmap.web` | bytes over HTTP |
 

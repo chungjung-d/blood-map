@@ -121,7 +121,7 @@ priv enum Job { Paint { layer: u64, above: bool }, Shade { layer: u64, above: bo
 /// A job for one thread, and what comes of it: a list, or the labels of each layer.
 priv struct Turn { job: Job, part: bloodmap.gfx.List, labels: Map<u64, Inked> }
 
-priv fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let l = w.style.layers[i]
     let props = Props.new(l, w.moment(shot.cam), w.nowhere)
     // Some layers are blended as a whole.
@@ -188,17 +188,7 @@ pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) need
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
     // What lies flat on hills or a globe is drawn as a picture first.
     let cloth: Option<Shot> = if drape is .Some(d) { .Some(Shot { cam: d.cam, ground: d.ground, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale, air: still(air), ..shot.clone() }) } else { .None }
-    // Haze goes over the ground but under what stands on it: before the first solid layer, or
-    // after the last flat one.
-    let rim: u64 = 0
-    for k in 0..shown.len() {
-        let kind = w.style.layers[shown[k]].kind
-        if kind is .Extrusion || (kind is .Custom && w.stands(w.style.layers[shown[k]].id)) {
-            rim = k
-            break
-        }
-        if !(kind is .Symbol) { rim = k + 1 }
-    }
+    let rim = w.rim(shown)
     let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
     list.restart(width.to_u64(), height.to_u64())
     list.tally = w.marks.overdraw
@@ -283,6 +273,18 @@ pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) need
     while parts.try_pop() is .Some(p) { list.spare(move p) }
 }
 
+/// Before which of the layers `shown` haze comes. It goes over the ground but under what stands on it: before the first
+/// solid layer, or after the last flat one.
+fn World.rim(w: World, shown: Vec<u64>) -> u64 {
+    let rim: u64 = 0
+    for k in 0..shown.len() {
+        let kind = w.style.layers[shown[k]].kind
+        if kind is .Extrusion || (kind is .Custom && w.stands(w.style.layers[shown[k]].id)) { return k }
+        if !(kind is .Symbol) { rim = k + 1 }
+    }
+    rim
+}
+
 /// Flat layers gathered into one picture to lay over the ground.
 priv struct Pile { cloth: Option<bloodmap.gfx.List>, width: u64, height: u64 }
 
@@ -316,7 +318,7 @@ priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
 }
 
 /// The sky, or the air around a ball.
-priv fn World.heaven(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
+fn World.heaven(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let .Some(b) = shot.stage.ball else {
         shot.air.paint(shot.cam, !list.folds.is_empty(), mut list)
         return

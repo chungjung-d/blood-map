@@ -1,0 +1,142 @@
+/// What a graphics card is told to draw a picture: a list of numbers that says which shapes to keep and, for every
+/// picture, which of them to draw and how.
+///
+/// A display list (`bloodmap.gfx.List`) says where everything is on the screen. This says where things are on their
+/// tiles, which the card keeps from one picture to the next, so that moving the camera takes a few numbers for each of
+/// them. Whoever talks to the card only has to know the handful of orders below, and neither maps nor styles.
+namespace bloodmap.card
+
+/// Fills everything with the colour at `floats[w1..]`.
+pub const ORDER_CLEAR: u32 = 1
+/// Draws with program `w1` from here on.
+pub const ORDER_USE: u32 = 2
+/// How what is drawn meets what is there: the sum of the `STATE_*` in `w1`.
+pub const ORDER_STATE: u32 = 3
+/// The numbers that stay the same for many shapes: `w2` times four from `floats[w1..]`.
+pub const ORDER_SET: u32 = 4
+/// Draws shape `w1`, looking its features up in table `w2` (0 for none), with `OWN` times four numbers from
+/// `floats[w3..]` of its own.
+pub const ORDER_DRAW: u32 = 5
+/// Forgets shape, table or picture `w1`.
+pub const ORDER_DROP: u32 = 6
+/// Draws `w3` corners or pieces of shape `w1` from the one numbered `w2` on, with numbers of its own from `floats[w4..]`.
+pub const ORDER_PART: u32 = 7
+/// Draws the four corners of a box, with numbers of its own from `floats[w1..]`.
+pub const ORDER_BOX: u32 = 8
+/// Puts table or picture `w2` where programs look for the one in slot `w1`.
+pub const ORDER_BIND: u32 = 9
+/// What is drawn until the matching `ORDER_END` makes a picture of its own.
+pub const ORDER_BEGIN: u32 = 10
+/// Lays that picture over the one before, by program `w1` with numbers of its own from `floats[w2..]`. With `w3` of 1
+/// the program sees what is there in `SLOT_UNDER`.
+pub const ORDER_END: u32 = 11
+
+/// How many times four numbers every shape has of its own.
+pub const OWN: u64 = 6
+/// In place of where they are, for those that have none.
+pub const NOTHING: u32 = 0xffff_ffff
+
+/// Colours are laid over what is there by their alpha, which they are multiplied by already.
+pub const STATE_BLEND: u32 = 1
+/// Only what is nearer than what was drawn is drawn.
+pub const STATE_NEAREST: u32 = 2
+/// What is drawn is noted as nearer.
+pub const STATE_DEEP: u32 = 4
+/// Nothing is seen of it.
+pub const STATE_UNSEEN: u32 = 8
+/// No pixel is drawn twice.
+pub const STATE_ONCE: u32 = 16
+/// What faces away is left out.
+pub const STATE_FRONT: u32 = 32
+/// Counts how often what is drawn goes around every pixel, by the way it turns.
+pub const STATE_COUNT: u32 = 64
+/// Only where that is not 0, which it is from then on.
+pub const STATE_COUNTED: u32 = 128
+
+pub const SLOT_TABLE: u32 = 0
+pub const SLOT_PICTURE: u32 = 1
+pub const SLOT_LETTERS: u32 = 2
+/// Where `ORDER_END` puts what is there.
+pub const SLOT_UNDER: u32 = 3
+
+/// Triangles. A point is two words: where it is, and its feature. `index` says which three make a triangle.
+pub const LAYOUT_FILL: u32 = 0
+/// Stretches of line, seven words each: from, to, the points before and after, the way along the line so far and all of
+/// it in eighths of a tile unit, and the feature.
+pub const LAYOUT_LINE: u32 = 1
+/// Walls, three words each: from, to and the feature.
+pub const LAYOUT_WALL: u32 = 2
+/// Four numbers at a time in `floats`, `TABLE_WIDTH` fours in a row.
+pub const LAYOUT_TABLE: u32 = 3
+/// Triangles of points with two `floats`: where they are on the screen.
+pub const LAYOUT_POINTS: u32 = 4
+/// Letters and icons, `MARK` of `floats` each; see `press.blood`.
+pub const LAYOUT_MARKS: u32 = 5
+/// Dots, `DOT` of `floats` each.
+pub const LAYOUT_DOTS: u32 = 6
+/// Triangles of points with five `floats`: where they are on the screen, how near, and their colour in two halves.
+pub const LAYOUT_FACES: u32 = 7
+/// A picture of `w` by `h` pixels: one word each, premultiplied, with red in the low byte. With `x` of 1 it also gets
+/// smaller copies, for being shown from afar.
+pub const LAYOUT_PICTURE: u32 = 8
+/// Letters side by side on a sheet `SHEET` pixels to a side, one byte each, four to a word. `x`, `y`, `w` and `h` are
+/// the part of it that `words` holds. With no words the sheet is made, and empty.
+pub const LAYOUT_LETTERS: u32 = 9
+/// The same as `LAYOUT_FILL`, `LAYOUT_LINE` and `LAYOUT_WALL` with two words for every position, across and down. The
+/// way along a line is in the same steps.
+pub const LAYOUT_WIDE_FILL: u32 = 10
+pub const LAYOUT_WIDE_LINE: u32 = 11
+pub const LAYOUT_WIDE_WALL: u32 = 12
+
+pub const TABLE_WIDTH: u64 = 1024
+pub const SHEET: u64 = 2048
+pub const MARK: u64 = 20
+pub const DOT: u64 = 9
+
+/// Something for the card to keep as `id`, in place of what had that number before. Positions are two signed halves of a
+/// word, across in the lower one. What is `brief` is likely to be replaced soon.
+pub struct Load { pub id: u32, pub layout: u32, pub words: Vec<u32> = [], pub index: Vec<u32> = [], pub floats: Vec<f32> = [], pub x: u32 = 0, pub y: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub brief: bool = false }
+
+/// The orders for one picture. `loads` come first.
+pub struct Orders {
+    pub loads: Vec<Load>
+    pub words: Vec<u32>
+    pub floats: Vec<f32>
+    /// What the card cannot draw, for somebody else to draw as a picture with the number that comes with it, before
+    /// the orders are carried out.
+    pub rest: Vec<(u32, bloodmap.gfx.List)>
+}
+
+pub fn Orders.new() -> Orders { Orders { loads: [], words: [], floats: [], rest: [] } }
+
+pub fn Orders.clear(mut o: Orders) {
+    o.loads.clear()
+    o.words.clear()
+    o.floats.clear()
+    o.rest.clear()
+}
+
+/// Notes four numbers.
+pub fn Orders.four(mut o: Orders, a: f64, b: f64, c: f64, d: f64) {
+    o.floats.push(a.to_f32())
+    o.floats.push(b.to_f32())
+    o.floats.push(c.to_f32())
+    o.floats.push(d.to_f32())
+}
+
+/// Notes a colour, multiplied by its alpha.
+pub fn Orders.ink(mut o: Orders, c: bloodmap.color.Rgba) { o.four(c.r * c.a, c.g * c.a, c.b * c.a, c.a) }
+
+pub fn Orders.here(o: Orders) -> u32 { o.floats.len().to_u32() }
+
+pub fn Orders.tell(mut o: Orders, all: [u32]) { for w in all { o.words.push(w) } }
+
+/// A picture to keep as `id`.
+pub fn picture_load(id: u32, width: u64, height: u64, move px: Vec<u32>) -> Load { Load { id, layout: LAYOUT_PICTURE, words: move px, w: width.to_u32(), h: height.to_u32() } }
+
+/// A position as one word.
+@inline
+pub fn packed_at(x: f64, y: f64) -> u32 { half(x) | (half(y) << 16) }
+
+@inline
+priv fn half(v: f64) -> u32 { std.f64.clamp(std.f64.round(v), -32768.0, 32767.0).to_i32().to_u32() & 0xffff }

@@ -1,0 +1,79 @@
+/// Letters on sheets, for a card that can only look at a few pictures at a time.
+namespace bloodmap.card
+
+/// Where a letter is: on which sheet (by its number, 0 for none), and where its field begins there.
+@derive(Copy)
+pub struct Slot { pub sheet: u32, pub x: u32, pub y: u32 }
+
+/// Letters of about the same height, side by side.
+@derive(Copy)
+priv struct Row { y: u32, h: u32, x: u32 }
+
+/// The sheets, the last of which is still being filled.
+pub struct Pages { slots: Vec<Slot>, sheets: Vec<u32>, rows: Vec<Row>, next: u32 }
+
+/// With more sheets than this it starts all over.
+const SHEETS: u64 = 3
+
+fn Pages.new() -> Pages { Pages { slots: [], sheets: [], rows: [], next: 0 } }
+
+/// Forgets everything if that has become too much. Only between pictures.
+fn Pages.tidy(mut p: Pages, mut out: Orders) {
+    if p.sheets.len() <= SHEETS { return }
+    for id in p.sheets { out.tell([ORDER_DROP, id]) }
+    p.slots.clear()
+    p.sheets.clear()
+    p.rows.clear()
+}
+
+/// Where letter `at` is, which is `g`. It is put on a sheet if it is on none; `last` counts the numbers given out.
+fn Pages.find(mut p: Pages, at: u64, g: bloodmap.gfx.Sdf, mut last: u32, mut out: Orders) -> Slot {
+    while p.slots.len() <= at { p.slots.push(Slot { sheet: 0, x: 0, y: 0 }) }
+    if p.slots[at].sheet > 0 { return p.slots[at] }
+    // With nothing all around, which is what there is beyond the edge of a field.
+    let w = (g.w.to_u32() + 2 + 3) / 4 * 4
+    let h = (g.h.to_u32() + 2 + 3) / 4 * 4
+    let size = SHEET.to_u32()
+    if w > size || h > size { return Slot { sheet: 0, x: 0, y: 0 } }
+    let found: Option<u64> = if p.sheets.is_empty() { .None } else { p.rows.find_index({ r => r.h == h && r.x + w <= size }) }
+    if found.is_none() {
+        if p.sheets.is_empty() || p.next + h > size {
+            last += 1
+            p.sheets.push(last)
+            p.rows.clear()
+            p.next = 0
+            out.loads.push(Load { id: last, layout: LAYOUT_LETTERS })
+        }
+        p.rows.push(Row { y: p.next, h, x: 0 })
+        p.next += h
+        found = .Some(p.rows.len() - 1)
+    }
+    let r = found ?? 0
+    let (x, y) = (p.rows[r].x, p.rows[r].y)
+    p.rows[r].x += w
+    let words: Vec<u32> = Vec.filled((w / 4 * h).to_u64(), 0)
+    for v in 0..g.h {
+        for u in 0..g.w {
+            let i = u + 1
+            let k = (v + 1) * (w / 4).to_u64() + i / 4
+            words[k] = words[k] | (g.dist[v * g.w + u].to_u32() << (i % 4 * 8).to_u32())
+        }
+    }
+    let sheet = p.sheets[p.sheets.len() - 1]
+    out.loads.push(Load { id: sheet, layout: LAYOUT_LETTERS, words, x, y, w, h })
+    p.slots[at] = Slot { sheet, x: x + 1, y: y + 1 }
+    p.slots[at]
+}
+
+test "letters get places of their own" {
+    let p = Pages.new()
+    let out = Orders.new()
+    let last: u32 = 7
+    let g = bloodmap.gfx.Sdf { w: 3, h: 2, dist: [1, 2, 3, 4, 5, 6] }
+    let a = p.find(4, g, mut last, mut out)
+    let b = p.find(0, g, mut last, mut out)
+    assert a.sheet == 8 && b.sheet == 8 && last == 8 && (a.x, a.y) == (1, 1) && (b.x, b.y) == (9, 1)
+    // It is only sent once.
+    assert out.loads.len() == 3 && p.find(4, g, mut last, mut out).x == 1 && out.loads.len() == 3
+    assert out.loads[1].words == [0, 0, 0x03020100, 0, 0x06050400, 0, 0, 0]
+}

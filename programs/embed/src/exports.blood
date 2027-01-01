@@ -101,6 +101,66 @@ pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) {
     back(h, move p)
 }
 
+/// Works out what to tell a graphics card to draw the map. How many orders, numbers and shapes that takes is put into `sizes`.
+@export("map_order")
+pub fn map_order(h: u64, now: f64, margin: u32, mut sizes: [u32]) {
+    let .Some(p) = held(h) else { return }
+    provide { std.tasks.Tasks.Deterministic } { p.order(now, margin.to_u64()) }
+    sizes[0] = p.orders.words.len().to_u32()
+    sizes[1] = p.orders.floats.len().to_u32()
+    sizes[2] = p.orders.loads.len().to_u32()
+    back(h, move p)
+}
+
+/// Forgets what the graphics card has, as it is another one, or there is none any more.
+@export("map_forget")
+pub fn map_forget(h: u64) {
+    let .Some(p) = held(h) else { return }
+    p.stock = bloodmap.scene.Stock.new()
+    p.orders = bloodmap.card.Orders.new()
+    back(h, move p)
+}
+
+/// Copies out the orders and their numbers.
+@export("map_orders")
+pub fn map_orders(h: u64, mut words: [u32], mut floats: [f32]) {
+    let .Some(p) = held(h) else { return }
+    for i in 0..p.orders.words.len() { words[i] = p.orders.words[i] }
+    for i in 0..p.orders.floats.len() { floats[i] = p.orders.floats[i] }
+    back(h, move p)
+}
+
+/// Shape `i` for the card to keep: its number, its layout, how many words, corners and numbers it has, where it goes and
+/// how large it is there, and whether it is replaced soon.
+@export("map_shape")
+pub fn map_shape(h: u64, i: u32, mut head: [u32]) {
+    let .Some(p) = held(h) else { return }
+    let l = p.orders.loads[i.to_u64()]
+    for (k, v) in [(0u64, l.id), (1, l.layout), (2, l.words.len().to_u32()), (3, l.index.len().to_u32()), (4, l.floats.len().to_u32()), (5, l.x), (6, l.y), (7, l.w), (8, l.h), (9, if l.brief { 1 } else { 0 })] { head[k] = v }
+    back(h, move p)
+}
+
+/// Copies that shape out.
+@export("map_shape_data")
+pub fn map_shape_data(h: u64, i: u32, mut words: [u32], mut index: [u32], mut floats: [f32]) {
+    let .Some(p) = held(h) else { return }
+    let l = p.orders.loads[i.to_u64()]
+    for k in 0..l.words.len() { words[k] = l.words[k] }
+    for k in 0..l.index.len() { index[k] = l.index[k] }
+    for k in 0..l.floats.len() { floats[k] = l.floats[k] }
+    back(h, move p)
+}
+
+/// The programs of a graphics card, as JSON.
+@export("map_programs")
+pub fn map_programs(h: u64) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let all: Vec<str> = ["[${std.json.encode(q.vertex)},${std.json.encode(q.fragment)}]" for q in bloodmap.card.programs()]
+    let n = p.say("[${std.text.join(all, ",")}]")
+    back(h, move p)
+    n
+}
+
 /// How the map is doing, as JSON.
 @export("map_state")
 pub fn map_state(h: u64) -> u32 {

@@ -29,6 +29,18 @@ assert.deepEqual(at(50, 100), [0, 0, 255, 255])
 assert.deepEqual(at(350, 100), [0, 255, 0, 255])
 assert.equal(map.find(175, 50)[0].properties.name, '땅')
 assert.ok(map.memory >= width * height * 4)
+
+// The same for a graphics card: what it has to keep comes once.
+const count = () => {
+  const ids = []
+  const { words, floats } = map.order(0, 0, s => ids.push([s.id, s.words.length + s.floats.length]))
+  assert.ok(words.length > 0 && floats.every(Number.isFinite))
+  return ids
+}
+assert.ok(count().length > 0 && count().every(([, n]) => n > 0))
+assert.equal(count().length, 0)
+map.forget()
+assert.ok(count().length > 0)
 map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
 assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
 

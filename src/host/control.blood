@@ -132,6 +132,7 @@ pub fn Engine.set_filter(mut e: Engine, id: str, j: std.json.Value) fails { Cont
 /// `transition` says, by the clock in `Engine.tick`.
 pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) fails { ControlError } {
     let i = e.layer_at(id)?
+    e.world.said += 1
     if key.ends_with("-transition") {
         e.world.style.layers[i].set_glide(key.replace("-transition", ""), j, e.world.style.glide)
         return
@@ -155,6 +156,7 @@ pub fn Engine.set_zoom_range(mut e: Engine, id: str, least: f64, most: f64) fail
 /// Merges the object `j` into the state of feature `id`, which `feature-state` reads.
 pub fn Engine.set_feature_state(mut e: Engine, source: str, layer: str, id: str, j: std.json.Value) {
     let .Object { keys, values } = j else { return }
+    e.world.said += 1
     let place = "$source\n$layer"
     let all = e.world.states.take_or(place, Map.new())
     let mine = all.take_or(id, Map.new())
@@ -168,6 +170,7 @@ pub fn Engine.set_feature_state(mut e: Engine, source: str, layer: str, id: str,
 
 /// Forgets the state of feature `id`, or of every feature of the source layer when that is empty.
 pub fn Engine.remove_feature_state(mut e: Engine, source: str, layer: str, id: str) {
+    e.world.said += 1
     let place = "$source\n$layer"
     let all: Map<str, Map<str, bloodmap.Value>> = e.world.states.take_or(place, Map.new())
     if id.is_empty() { all = Map.new() } else { let _ = all.remove(id) }
@@ -177,6 +180,7 @@ pub fn Engine.remove_feature_state(mut e: Engine, source: str, layer: str, id: s
 
 /// Sets what `global-state` reads; null restores the style's default.
 pub fn Engine.set_global_state(mut e: Engine, key: str, j: std.json.Value) {
+    e.world.said += 1
     if j.is_null() { let _ = e.world.state.remove(key) } else { e.world.state.insert(key.clone(), bloodmap.Value.from_json(j)) }
 }
 
@@ -270,4 +274,36 @@ test "layers, filters and state change while the map is up" {
     e.set_projection(.Null)
     assert e.world.style.projection.is_none()
     assert (try e.set_terrain(std.json.Value.parse(r#"{"source":"nope"}"#)?)).is_err()
+}
+
+/// The orders for a picture of `w` at the zoom `zoom`, with what the card has in `stock`.
+priv fn told(w: bloodmap.scene.World, zoom: f64, mut stock: bloodmap.scene.Stock) -> bloodmap.card.Orders {
+    let out = bloodmap.card.Orders.new()
+    provide { std.tasks.Tasks.Deterministic } { w.order(bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom, width: 64, height: 64, scale: 1.0 }, bloodmap.color.CLEAR, mut stock, mut out) }
+    out
+}
+
+test "a graphics card gets shapes once, and again only what changed" {
+    let bytes = std.bytes.of_str(r##"{"version":8,"sources":{"p":{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-9,-9],[9,-9],[9,9],[-9,9],[-9,-9]]]}}}},
+        "layers":[{"id":"land","type":"fill","source":"p","paint":{"fill-color":["case",["==",["feature-state","hot"],true],"red","blue"]}}]}"##)
+    let style = bloodmap.style.read(bytes) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let stock = bloodmap.scene.Stock.new()
+    let first = told(e.world, 1.0, mut stock)
+    let fills = [l.clone() for l in first.loads if l.layout == bloodmap.card.LAYOUT_WIDE_FILL]
+    // A square is two triangles of four corners, with a colour in the table.
+    assert fills.len() == 1 && fills[0].index.len() == 6 && fills[0].words.len() == 12
+    assert first.loads.any { l => l.layout == bloodmap.card.LAYOUT_TABLE && l.floats == [0.0, 0.0, 1.0, 1.0] }
+    assert first.words.contains(fills[0].id) && first.rest.is_empty()
+    // Moving takes nothing new.
+    assert told(e.world, 1.2, mut stock).loads.len() == 0
+    // A new colour is a new table for the same shape.
+    e.set_property("land", "fill-color", std.json.Value.parse("\"lime\"")?) catch { _ => fail std.Malformed { at: 0 } }
+    let next = told(e.world, 1.2, mut stock)
+    assert next.loads.all { l => l.layout != bloodmap.card.LAYOUT_WIDE_FILL || l.id == fills[0].id }
+    // What is gone is forgotten.
+    e.remove_source("p")
+    let last = told(e.world, 1.2, mut stock)
+    assert last.loads.len() == 0
+    assert last.words[0] == bloodmap.card.ORDER_DROP
 }

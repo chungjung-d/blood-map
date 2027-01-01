@@ -457,6 +457,8 @@ pub struct Texture {
     pub px: Vec<u32>
     /// Ever smaller copies, each half as large as the one before, for showing it from afar. None if it is never small.
     pub halves: Vec<Texture> = []
+    /// Another number each time the picture changes, for renderers that keep a copy; see `Assets.renew`.
+    pub edition: u64 = 0
 }
 
 /// The average of four premultiplied pixels.
@@ -507,6 +509,9 @@ priv fn by(x: u32, a: u32) -> u32 { (x * a + 127) / 255 }
 /// A colour as RGBA bytes, straight alpha, red in the low byte.
 pub fn packed(c: bloodmap.color.Rgba) -> u32 { level(c.r) | (level(c.g) << 8) | (level(c.b) << 16) | (level(c.a) << 24) }
 
+/// The colour that `packed` made `p` of.
+pub fn unpacked(p: u32) -> bloodmap.color.Rgba { bloodmap.color.Rgba { r: (p & 255).to_f64() / 255.0, g: ((p >> 8) & 255).to_f64() / 255.0, b: ((p >> 16) & 255).to_f64() / 255.0, a: (p >> 24).to_f64() / 255.0 } }
+
 priv fn level(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 
 /// A disc with a rim around it. `ink` and `edge` are colours from `packed`; `soft` is how many
@@ -536,9 +541,21 @@ pub struct Spot { pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub inset: u32
 pub struct Sdf { pub w: u64, pub h: u64, pub dist: Vec<u8> }
 
 /// What commands refer to by index.
-pub struct Assets { pub textures: Vec<Texture>, pub glyphs: Vec<Sdf>, pub reliefs: Vec<Relief> }
+pub struct Assets { pub textures: Vec<Texture>, pub glyphs: Vec<Sdf>, pub reliefs: Vec<Relief>, priv editions: u64 }
 
-pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [] } }
+pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [], editions: 0 } }
+
+/// Notes that texture `at` has changed.
+pub fn Assets.renew(mut a: Assets, at: u64) {
+    a.editions += 1
+    a.textures[at].edition = a.editions
+}
+
+/// The same for the shape of the ground.
+pub fn Assets.renew_relief(mut a: Assets, at: u64) {
+    a.editions += 1
+    a.reliefs[at].edition = a.editions
+}
 
 /// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
 pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }

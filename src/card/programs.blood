@@ -1,0 +1,31 @@
+/// The programs a graphics card runs, in GLSL ES 3.00, which browsers and phones take as it is. Without its first line
+/// it is GLSL 3.30 as well.
+namespace bloodmap.card
+
+/// What a program is made of.
+pub struct Program { pub vertex: str, pub fragment: str }
+
+pub const PROGRAM_FILL: u32 = 0
+pub const PROGRAM_LINE: u32 = 1
+pub const PROGRAM_WALL: u32 = 2
+pub const PROGRAM_LID: u32 = 3
+pub const PROGRAM_POINT: u32 = 4
+pub const PROGRAM_COVER: u32 = 5
+pub const PROGRAM_PAPER: u32 = 6
+pub const PROGRAM_ROWS: u32 = 7
+pub const PROGRAM_HEAT: u32 = 8
+pub const PROGRAM_RELIEF: u32 = 9
+pub const PROGRAM_IMAGE: u32 = 10
+pub const PROGRAM_MARK: u32 = 11
+pub const PROGRAM_DOT: u32 = 12
+pub const PROGRAM_FACE: u32 = 13
+pub const PROGRAM_SKIN: u32 = 14
+pub const PROGRAM_LAYER: u32 = 15
+pub const PROGRAM_SHEET: u32 = 16
+
+/// All of them, by their numbers.
+pub fn programs() -> Vec<Program> {
+    let all = shapes()
+    all.append_move(brushes())
+    all
+}

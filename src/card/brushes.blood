@@ -1,0 +1,366 @@
+/// Programs for what is given by its place on the screen, as in a display list. `S[0]` is the size of the picture in
+/// pixels, and positions count from its top left corner.
+namespace bloodmap.card
+
+priv const HEAD: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform vec4 S[8];
+uniform vec4 O[6];
+"#
+
+priv const VERTEX: str = r#"
+vec4 on_screen(vec3 p) { return vec4(p.x / S[0].x * 2.0 - p.z, p.z - p.y / S[0].y * 2.0, 0.0, p.z); }
+// A colour in two halves.
+vec4 color(vec2 halves) { uvec2 h = uvec2(halves); return vec4(h.x & 255u, h.x >> 8, h.y & 255u, h.y >> 8) / 255.0; }
+"#
+
+/// `O[0]` is the box: left, top, right and bottom.
+priv const BOX_VERTEX: str = r#"
+void main() { gl_Position = on_screen(vec3((gl_VertexID & 1) == 0 ? O[0].x : O[0].z, gl_VertexID < 2 ? O[0].y : O[0].w, 1.0)); }
+"#
+
+priv const FRAGMENT: str = r#"
+uniform sampler2D table;
+uniform sampler2D picture;
+uniform sampler2D letters;
+uniform sampler2D under;
+out vec4 ink;
+vec2 here() { return vec2(gl_FragCoord.x, S[0].y - gl_FragCoord.y); }
+"#
+
+/// Looks at the texture `picture`.
+const LOOK: str = r#"
+// `n` is the texel, from the corner of the part `src` of the picture. All around that it is clear.
+vec4 texel(vec4 src, ivec2 n) {
+    if (n.x < 0 || n.y < 0 || n.x >= int(src.z) || n.y >= int(src.w)) return vec4(0.0);
+    return texelFetch(picture, ivec2(src.xy) + n, 0);
+}
+vec4 look(vec4 src, vec2 at, bool solid) {
+    vec2 q = (solid ? clamp(at, vec2(0.5), src.zw - 0.5) : at) - 0.5;
+    ivec2 n = ivec2(floor(q));
+    vec2 k = q - floor(q);
+    return mix(mix(texel(src, n), texel(src, n + ivec2(1, 0)), k.x), mix(texel(src, n + ivec2(0, 1)), texel(src, n + ivec2(1, 1)), k.x), k.y);
+}
+// How much of a pixel a shape covers that is known by the distance to its edge, 8 texels to 255 steps.
+float drawn(float a) { return clamp((a * 255.0 - 191.25) * 8.0 / 255.0 + 0.5, 0.0, 1.0); }
+"#
+
+/// Where a pixel is in a picture, by the rows of a matrix in `O[1]` to `O[3]`.
+priv const PLACED: str = r#"
+vec3 placed() { vec3 p = vec3(here(), 1.0); return vec3(dot(O[1].xyz, p), dot(O[2].xyz, p), dot(O[3].xyz, p)); }
+"#
+
+priv const POINT_VERTEX: str = r#"
+layout(location = 0) in vec2 at;
+void main() { gl_Position = on_screen(vec3(at, 1.0)); }
+"#
+
+priv const POINT_FRAGMENT: str = r#"
+void main() { ink = vec4(0.0); }
+"#
+
+/// One colour, `O[1]`. With `O[4].x` only inside of the four corners in `O[2]` and `O[3]`.
+priv const COVER_FRAGMENT: str = r#"
+void main() {
+    ink = O[1];
+    if (O[4].x <= 0.0) return;
+    vec2 p = here();
+    vec2 corners[4] = vec2[4](O[2].xy, O[2].zw, O[3].xy, O[3].zw);
+    bool inside = false;
+    for (int i = 0; i < 4; i++) {
+        vec2 a = corners[i], b = corners[(i + 1) & 3];
+        if (a.y > b.y) { vec2 c = a; a = b; b = c; }
+        if (a.y > p.y || b.y <= p.y) continue;
+        if (a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) <= p.x) inside = !inside;
+    }
+    if (!inside) ink = vec4(0.0);
+}
+"#
+
+/// A picture over and over, `O[4]` of the sheet. `O[1].w` is the opacity. With `O[2].w` it is a shape in the colour `S[1]`.
+priv const PAPER_FRAGMENT: str = r#"
+void main() {
+    vec3 q = placed();
+    vec2 at = q.xy / q.z;
+    at -= floor(at / O[4].zw) * O[4].zw;
+    vec4 t = look(O[4], at, true);
+    ink = (O[2].w > 0.0 ? S[1] * drawn(t.a) : t) * O[1].w;
+}
+"#
+
+/// Each row with a colour from the table: `O[1]` says which, and how many there are.
+priv const ROWS_FRAGMENT: str = r#"
+void main() {
+    int k = int(clamp(dot(O[1].xyz, vec3(here(), 1.0)), 0.0, O[1].w));
+    ink = texelFetch(table, ivec2(k & 1023, k >> 10), 0);
+}
+"#
+
+/// Numbers on a grid, `O[1].yz` cells of `O[1].x` pixels, in the colours of the picture. `O[1].w` is the opacity.
+priv const HEAT_FRAGMENT: str = r#"
+float cell(ivec2 p) { int i = p.y * int(O[1].y) + p.x; return texelFetch(table, ivec2((i >> 2) & 1023, i >> 12), 0)[i & 3]; }
+void main() {
+    ivec2 most = ivec2(O[1].yz) - 1;
+    vec2 q = clamp(here() / O[1].x - 0.5, vec2(0.0), vec2(most));
+    ivec2 a = ivec2(q), b = min(a + 1, most);
+    vec2 k = q - vec2(a);
+    float v = mix(mix(cell(a), cell(ivec2(b.x, a.y)), k.x), mix(cell(ivec2(a.x, b.y)), cell(b), k.x), k.y);
+    if (v <= 0.0) discard;
+    ink = texelFetch(picture, ivec2(min(v * 255.0 + 0.5, 255.0), 0), 0) * O[1].w;
+}
+"#
+
+/// The shape of the ground, `O[1].w` samples to a side, each with how it rises to the east and to the south and how high
+/// it is, in the colours of the picture: by height with `O[2].w`, else by slope. `O[3].w` shows samples as squares,
+/// `O[4]` is the part to draw, and `S[1].x` the opacity.
+priv const RELIEF_FRAGMENT: str = r#"
+vec4 grid(ivec2 p) { int i = p.y * int(O[1].w) + p.x; return texelFetch(table, ivec2(i & 1023, i >> 10), 0); }
+int entry(float x, float span, float n) {
+    float k = sqrt(min(abs(x) / span, 1.0)) * n * 0.5;
+    return int(clamp(n * 0.5 + (x < 0.0 ? -k : k), 0.0, n - 1.0));
+}
+void main() {
+    vec3 q = placed();
+    if (q.z <= 0.0) discard;
+    vec2 at = q.xy / q.z;
+    if (at.x < O[4].x || at.y < O[4].y || at.x >= O[4].x + O[4].z || at.y >= O[4].y + O[4].w) discard;
+    int most = int(O[1].w) - 1;
+    vec4 v;
+    if (O[3].w > 0.0) v = grid(min(ivec2(at), most));
+    else {
+        vec2 c = clamp(at - 0.5, 0.0, float(most));
+        ivec2 a = ivec2(c), b = min(a + 1, most);
+        vec2 k = c - vec2(a);
+        v = mix(mix(grid(a), grid(ivec2(b.x, a.y)), k.x), mix(grid(ivec2(a.x, b.y)), grid(b), k.x), k.y);
+    }
+    int i = O[2].w > 0.0 ? entry(v.z, 12000.0, 8192.0) : entry(v.y, 4.0, 256.0) * 256 + entry(v.x, 4.0, 256.0);
+    ink = texelFetch(picture, ivec2(i & 255, i >> 8), 0) * S[1].x;
+}
+"#
+
+/// Part `O[4]` of a picture. `O[1].w` is the opacity, `O[2].w` whether it ends hard at its border, and `O[3].w` how
+/// texels are shown: 0 blended, 1 as squares, 2 with fewer of them where it is small. With `S[1].w` above 0, `S[1]` to
+/// `S[3]` change the colours: each row makes one of them from red, green and blue, and `S[4]` is added.
+priv const IMAGE_FRAGMENT: str = r#"
+void main() {
+    vec3 q = placed();
+    if (q.z <= 0.0) discard;
+    vec2 at = q.xy / q.z;
+    bool solid = O[2].w > 0.0;
+    float rim = solid ? 0.0 : 0.5;
+    if (at.x < -rim || at.y < -rim || at.x >= O[4].z + rim || at.y >= O[4].w + rim) discard;
+    vec4 t;
+    if (O[3].w > 1.5) {
+        vec2 size = vec2(textureSize(picture, 0));
+        vec2 dx = (vec2(O[1].x, O[2].x) - at * O[3].x) / q.z, dy = (vec2(O[1].y, O[2].y) - at * O[3].y) / q.z;
+        t = textureGrad(picture, (O[4].xy + clamp(at, vec2(0.5), O[4].zw - 0.5)) / size, dx / size, dy / size);
+    } else t = look(O[4], O[3].w > 0.5 ? floor(at) + 0.5 : at, solid);
+    if (S[1].w > 0.0 && t.a > 0.0) {
+        vec3 c = t.rgb / t.a;
+        t.rgb = clamp(vec3(dot(S[1].xyz, c), dot(S[2].xyz, c), dot(S[3].xyz, c)) + S[4].xyz, 0.0, 1.0) * t.a;
+    }
+    ink = t * O[1].w;
+}
+"#
+
+/// Letters and icons. Of `MARK` numbers the first nine are the rows of a matrix from texels to the screen, the next four
+/// the part of the sheet, then the colour and the kind. A shape also has the pixels to a step of it, how much it is grown,
+/// and half the width of its soft edge; a picture has its opacity.
+priv const MARK_VERTEX: str = r#"
+layout(location = 0) in vec4 a;
+layout(location = 1) in vec4 b;
+layout(location = 2) in vec4 c;
+layout(location = 3) in vec4 d;
+layout(location = 4) in vec4 e;
+out vec2 at;
+flat out vec4 src;
+flat out vec4 tint;
+flat out vec4 edge;
+flat out int kind;
+void main() {
+    src = vec4(c.yzw, d.x);
+    tint = color(d.yz);
+    kind = int(d.w);
+    edge = e;
+    // What ends hard at its border reaches beyond it here, and is cut off pixel by pixel.
+    vec2 pad = (kind & 2) != 0 ? 2.0 * c.x / vec2(length(vec2(a.x, a.w)), length(vec2(a.y, b.x))) : vec2(0.5);
+    at = mix(-pad, src.zw + pad, vec2(gl_VertexID & 1, gl_VertexID >> 1));
+    vec3 p = vec3(at, 1.0);
+    gl_Position = on_screen(vec3(dot(a.xyz, p), dot(vec3(a.w, b.xy), p), dot(vec3(b.zw, c.x), p)));
+}
+"#
+
+priv const MARK_FRAGMENT: str = r#"
+in vec2 at;
+flat in vec4 src;
+flat in vec4 tint;
+flat in vec4 edge;
+flat in int kind;
+const int PICTURE = 1, SOLID = 2, SHAPE = 4, HOLLOW = 8;
+// How much of a pixel `d` pixels inside the edge is covered.
+float rim(float d) {
+    float c = edge.z > 0.0 ? smoothstep(0.0, 1.0, (d + edge.y + edge.z) / (2.0 * edge.z)) : clamp(d + edge.y + 0.5, 0.0, 1.0);
+    // The hole starts a little inside, so that nothing shines through at the edge.
+    return (kind & HOLLOW) != 0 ? min(c, 1.0 - clamp(d - 0.35, 0.0, 1.0)) : c;
+}
+void main() {
+    if ((kind & PICTURE) == 0) {
+        float d = texture(letters, (src.xy + at) / 2048.0).r * 255.0;
+        if (d <= 0.0) discard;
+        ink = vec4(tint.rgb, 1.0) * (tint.a * rim((d - 191.25) * edge.x));
+        return;
+    }
+    bool solid = (kind & SOLID) != 0;
+    if (solid && (at.x < 0.0 || at.y < 0.0 || at.x >= src.z || at.y >= src.w)) discard;
+    vec4 t = look(src, at, solid);
+    if ((kind & SHAPE) != 0) {
+        if (t.a <= 0.0) discard;
+        ink = vec4(tint.rgb, 1.0) * (tint.a * rim((t.a * 255.0 - 191.25) * edge.x));
+    } else ink = t * edge.x;
+}
+"#
+
+/// Dots: where, the radius, how wide the rim is, how soft the edge, and the colours of both.
+priv const DOT_VERTEX: str = r#"
+layout(location = 0) in vec4 a;
+layout(location = 1) in vec4 b;
+layout(location = 2) in float c;
+out vec2 at;
+flat out vec4 size;
+flat out vec4 tint;
+flat out vec4 edge;
+void main() {
+    size = vec4(a.zw, 1.0 / max(b.x, 1.0), 0.0);
+    tint = color(b.yz);
+    edge = color(vec2(b.w, c));
+    at = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * (a.z + a.w);
+    gl_Position = on_screen(vec3(a.xy + at, 1.0));
+}
+"#
+
+priv const DOT_FRAGMENT: str = r#"
+in vec2 at;
+flat in vec4 size;
+flat in vec4 tint;
+flat in vec4 edge;
+void main() {
+    float r = length(at);
+    float full = smoothstep(0.0, 1.0, (size.x + size.y - r) * size.z);
+    if (full <= 0.0) discard;
+    float mid = size.y > 0.0 ? smoothstep(0.0, 1.0, (size.x - r) * size.z) : 1.0;
+    vec4 c = mix(edge, tint, mid);
+    ink = vec4(c.rgb, 1.0) * (c.a * full);
+}
+"#
+
+/// Sides of solids. `S[1].x` is the opacity of all of them.
+priv const FACE_VERTEX: str = r#"
+layout(location = 0) in vec3 at;
+layout(location = 1) in vec2 halves;
+flat out vec4 tint;
+void main() {
+    tint = color(halves);
+    gl_Position = vec4(on_screen(vec3(at.xy, 1.0)).xy, 1.0005001 - 0.1000250 * at.z, 1.0);
+}
+"#
+
+priv const FACE_FRAGMENT: str = r#"
+flat in vec4 tint;
+void main() { ink = vec4(tint.rgb, 1.0) * (tint.a * S[1].x); }
+"#
+
+/// The same with a picture on them over and over, `O[4]` of the sheet, placed by the rows in `O[1]` to `O[3]`, whose last
+/// numbers are what its colours are multiplied by. With `O[0].w` it is a shape in the colour `O[0]`.
+priv const SKIN_FRAGMENT: str = r#"
+flat in vec4 tint;
+void main() {
+    vec3 q = placed();
+    vec2 at = q.xy / q.z;
+    at -= floor(at / O[4].zw) * O[4].zw;
+    vec4 t = look(O[4], at, true);
+    vec3 c = O[0].rgb;
+    float clear = drawn(t.a);
+    if (O[0].w <= 0.0) {
+        c = t.a > 0.0 ? min(t.rgb / t.a * vec3(O[1].w, O[2].w, O[3].w), 1.0) : vec3(0.0);
+        clear = t.a;
+    }
+    ink = vec4(c, 1.0) * (tint.a * clear * S[1].x);
+}
+"#
+
+/// What was drawn on its own, over what is there. `O[1].x` is its opacity, and `O[1].y` the blend mode, counted as in
+/// `bloodmap.gfx.Blend`; 0 leaves the blending to the card.
+priv const LAYER_FRAGMENT: str = r#"
+float luminosity(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipped(vec3 c) {
+    float l = luminosity(c), n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));
+    if (n < 0.0 && l > n) c = l + (c - l) * (l / (l - n));
+    if (x > 1.0 && x > l) c = l + (c - l) * ((1.0 - l) / (x - l));
+    return c;
+}
+vec3 with_luminosity(vec3 c, float l) { return clipped(c + l - luminosity(c)); }
+float saturation(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+vec3 with_saturation(vec3 c, float s) {
+    float span = saturation(c);
+    return span <= 0.0 ? vec3(0.0) : (c - min(c.r, min(c.g, c.b))) * s / span;
+}
+float hard(float b, float s) { return s <= 0.5 ? b * 2.0 * s : b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0); }
+float channel(int how, float b, float s) {
+    if (how == 1) return b * s;
+    if (how == 2) return b + s - b * s;
+    if (how == 3) return hard(s, b);
+    if (how == 4) return min(b, s);
+    if (how == 5) return max(b, s);
+    if (how == 6) return b <= 0.0 ? 0.0 : s >= 1.0 ? 1.0 : min(b / (1.0 - s), 1.0);
+    if (how == 7) return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min((1.0 - b) / s, 1.0);
+    if (how == 8) return hard(b, s);
+    if (how == 9) return s <= 0.5 ? b - (1.0 - 2.0 * s) * b * (1.0 - b) : b + (2.0 * s - 1.0) * ((b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b)) - b);
+    if (how == 10) return abs(b - s);
+    if (how == 11) return b + s - 2.0 * b * s;
+    return s;
+}
+void main() {
+    vec4 top = texelFetch(picture, ivec2(gl_FragCoord.xy), 0) * O[1].x;
+    int how = int(O[1].y);
+    if (how == 0) { ink = top; return; }
+    vec4 low = texelFetch(under, ivec2(gl_FragCoord.xy), 0);
+    if (top.a <= 0.0) { ink = low; return; }
+    if (how == 16) { ink = min(top + low, 1.0); return; }
+    vec3 s = min(top.rgb / top.a, 1.0), b = low.a > 0.0 ? min(low.rgb / low.a, 1.0) : vec3(0.0);
+    vec3 c;
+    if (how == 12) c = with_luminosity(with_saturation(s, saturation(b)), luminosity(b));
+    else if (how == 13) c = with_luminosity(with_saturation(b, saturation(s)), luminosity(b));
+    else if (how == 14) c = with_luminosity(s, luminosity(b));
+    else if (how == 15) c = with_luminosity(b, luminosity(s));
+    else c = vec3(channel(how, b.r, s.r), channel(how, b.g, s.g), channel(how, b.b, s.b));
+    ink = vec4(b * (low.a * (1.0 - top.a)) + s * (top.a * (1.0 - low.a)) + c * (top.a * low.a), top.a + low.a - top.a * low.a);
+}
+"#
+
+/// A picture of the whole view, drawn by somebody else from the top row on.
+priv const SHEET_FRAGMENT: str = r#"
+void main() { ink = texelFetch(picture, ivec2(here()), 0); }
+"#
+
+priv fn on_box(fragment: str) -> Program { Program { vertex: "${HEAD}${VERTEX}${BOX_VERTEX}", fragment: "${HEAD}${FRAGMENT}${LOOK}${fragment}" } }
+
+/// These programs, in the order of their numbers.
+fn brushes() -> Vec<Program> {
+    [
+        Program { vertex: "${HEAD}${VERTEX}${POINT_VERTEX}", fragment: "${HEAD}${FRAGMENT}${POINT_FRAGMENT}" }
+        on_box(COVER_FRAGMENT)
+        on_box("${PLACED}${PAPER_FRAGMENT}")
+        on_box(ROWS_FRAGMENT)
+        on_box(HEAT_FRAGMENT)
+        on_box("${PLACED}${RELIEF_FRAGMENT}")
+        on_box("${PLACED}${IMAGE_FRAGMENT}")
+        Program { vertex: "${HEAD}${VERTEX}${MARK_VERTEX}", fragment: "${HEAD}${FRAGMENT}${LOOK}${MARK_FRAGMENT}" }
+        Program { vertex: "${HEAD}${VERTEX}${DOT_VERTEX}", fragment: "${HEAD}${FRAGMENT}${DOT_FRAGMENT}" }
+        Program { vertex: "${HEAD}${VERTEX}${FACE_VERTEX}", fragment: "${HEAD}${FRAGMENT}${FACE_FRAGMENT}" }
+        Program { vertex: "${HEAD}${VERTEX}${FACE_VERTEX}", fragment: "${HEAD}${FRAGMENT}${LOOK}${PLACED}${SKIN_FRAGMENT}" }
+        on_box(LAYER_FRAGMENT)
+        on_box(SHEET_FRAGMENT)
+    ]
+}

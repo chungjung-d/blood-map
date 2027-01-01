@@ -22,6 +22,9 @@ pub struct Page {
     /// The last picture and what it was drawn from, for their memory.
     last: bloodmap.gfx.Frame
     list: bloodmap.gfx.List
+    /// What a graphics card was told to keep and to draw, if there is one.
+    stock: bloodmap.scene.Stock
+    orders: bloodmap.card.Orders
     /// What is wrong, for people.
     trouble: str
     /// What a call says that says more than a number.
@@ -72,6 +75,8 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         pause: FIRST_PAUSE
         last: bloodmap.gfx.Frame.none()
         list: bloodmap.gfx.List.new(0, 0)
+        stock: bloodmap.scene.Stock.new()
+        orders: bloodmap.card.Orders.new()
         trouble: ""
         answer: ""
     }
@@ -181,11 +186,32 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.
     e.tick(now + 1.0)
     e.world.recompose(cam, mut p.list)
     let f = bloodmap.soft.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
-    let t = std.f64.clamp(e.world.roundness(cam), 0.0, 1.0)
-    // Paper around a flat map, the dark of space around a globe.
-    if f.px.len() * 4 == out.len() { f.lay(((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8()), mut out) }
+    if f.px.len() * 4 == out.len() { f.lay(beyond(e.world.roundness(cam)), mut out) }
     p.last = f
     p.engine = .Some(move e)
+}
+
+/// The same as orders for a graphics card.
+pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return }
+    let cam = p.cam.grown(margin)
+    e.trim(cam)
+    e.tick(now + 1.0)
+    let (r, g, b) = beyond(e.world.roundness(cam))
+    e.world.order(cam, bloodmap.color.Rgba { r: r.to_f64() / 255.0, g: g.to_f64() / 255.0, b: b.to_f64() / 255.0, a: 1.0 }, mut p.stock, mut p.orders)
+    // What the card cannot draw is drawn here.
+    for (id, list) in move std.mem.take(mut p.orders.rest) {
+        let f = bloodmap.soft.picture(list, e.world.assets)
+        p.orders.loads.push(bloodmap.card.picture_load(id, f.width, f.height, f.px))
+        p.stock.spare(move list)
+    }
+    p.engine = .Some(move e)
+}
+
+/// The colour around the map: paper around a flat one, the dark of space around a globe.
+priv fn beyond(roundness: f64) -> (u8, u8, u8) {
+    let t = std.f64.clamp(roundness, 0.0, 1.0)
+    ((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8())
 }
 
 /// How a map is doing.
