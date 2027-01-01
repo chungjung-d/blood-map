@@ -30,6 +30,14 @@ every test:
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit -1 | node .github/scripts/tests.mjs
 ```
 
+Changes to the view for web pages can be tried in browsers, after building `programs/embed/web/blood-map.wasm` as the
+README says. Pull requests have that done in Chrome, Firefox and WebKit, and run both apps:
+
+```sh
+npm install --no-save playwright-core && npx playwright-core install firefox webkit
+node programs/embed/web/browsers.mjs chrome firefox webkit
+```
+
 What a graphics card makes of them takes Chrome, and `npm i playwright-core` wherever this is run from:
 
 ```sh

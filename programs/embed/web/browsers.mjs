@@ -1,0 +1,180 @@
+// Tries the map in the pages of browsers, with what was built. Nothing comes from the network.
+//
+//   npm install --no-save playwright-core && npx playwright-core install firefox webkit
+//   node programs/embed/web/browsers.mjs chrome firefox webkit
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { extname } from 'node:path'
+import * as browsers from 'playwright-core'
+
+const TYPES = { '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' }
+const FILES = {
+  '/': '<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0"><div id="map" style="width:400px;height:300px"></div>',
+  '/style.json': JSON.stringify({
+    version: 8, center: [0, 0], zoom: 1,
+    sources: { land: { type: 'geojson', data: 'land.json' } },
+    layers: [
+      { id: 'sea', type: 'background', paint: { 'background-color': '#0000ff' } },
+      { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': '#00ff00' } },
+    ],
+  }),
+  '/land.json': JSON.stringify({ type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } }),
+}
+const server = createServer(async ({ url }, res) => {
+  const body = FILES[url] ?? (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
+  res.writeHead(body ? 200 : 404, { 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
+})
+await new Promise(done => server.listen(0, done))
+const home = `http://localhost:${server.address().port}/`
+
+const close = (a, b, by = 1) => assert.ok(a && a.every((v, i) => Math.abs(v - b[i]) <= by), `${a} should be ${b}`)
+
+/** Everything that is tried, on a page with a map of 400 by 300 where land is east of the middle and sea west of it. */
+async function tries(page, gpu) {
+  await page.goto(home)
+  await page.evaluate(async gpu => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    window.map = new BloodMap(document.querySelector('#map'), { style: 'style.json', gpu })
+    window.pictures = 0
+    map.addEventListener('picture', e => {
+      window.pictures++
+      window.waiting = e.detail.waiting
+    })
+    map.addEventListener('click', e => (window.clicked = e.detail))
+    map.addEventListener('used', e => (window.used = e.detail))
+    await map.ready
+    /** Resolves when there is nothing left to draw. */
+    window.rest = async () => {
+      for (let seen = -1; seen !== window.pictures || window.waiting !== 0; ) {
+        seen = window.pictures
+        await new Promise(done => setTimeout(done, 400))
+      }
+    }
+    await rest()
+  }, gpu)
+  const view = () => page.evaluate(() => rest().then(() => map.view))
+  /** The colour at a point as it is on screen. */
+  const colour = async (x, y) => {
+    await view()
+    const png = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString('base64')
+    return page.evaluate(async png => {
+      const ink = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d')
+      ink.drawImage(await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), 0, 0)
+      return [...ink.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+    }, png)
+  }
+
+  // Colours may pass through the profile of a screen.
+  close(await colour(100, 150), [0, 0, 255], 40)
+  close(await colour(300, 150), [0, 255, 0], 40)
+  // At rest nothing is drawn.
+  const before = await page.evaluate(() => window.pictures)
+  await page.waitForTimeout(500)
+  assert.equal(await page.evaluate(() => window.pictures), before)
+
+  // What stands on the map is at its place, and hears clicks before the map does.
+  await page.evaluate(() => {
+    const sign = document.createElement('button')
+    sign.id = 'sign'
+    sign.style.cssText = 'width:60px;height:20px;padding:0;border:0'
+    sign.onclick = () => (window.pressed = true)
+    window.pin = map.pin(sign, [45, 0])
+  })
+  const sign = () => page.evaluate(() => {
+    const { x, y, width, height } = document.querySelector('#sign').getBoundingClientRect()
+    return getComputedStyle(document.querySelector('#sign')).visibility === 'visible' ? [x + width / 2, y + height] : null
+  })
+  const placeOf = lngLat => page.evaluate(p => map.project(p), lngLat)
+  await view()
+  close(await placeOf([45, 0]), [328, 150])
+  close(await sign(), [328, 150])
+  await page.mouse.click(328, 140)
+  assert.ok(await page.evaluate(() => window.pressed && !window.clicked))
+  await page.mouse.click(300, 200)
+  await page.waitForFunction(() => window.clicked)
+  close(await page.evaluate(() => map.project(window.clicked.lngLat)), [300, 200])
+  close(await page.evaluate(() => map.unproject([200, 150])), [0, 0], 1e-6)
+  const names = ([x, y]) => page.evaluate(([x, y]) => map.featuresAt(x, y).then(all => all.map(f => f.properties.name)), [x, y])
+  assert.deepEqual([await names([300, 200]), await names([100, 200])], [['땅'], []])
+
+  // Dragging: the ground stays under the pointer, and the sign stands where it stood on it.
+  await page.mouse.move(300, 200)
+  await page.mouse.down()
+  for (let x = 290; x >= 220; x -= 10) await page.mouse.move(x, 200)
+  await page.waitForTimeout(150) // Held still it is not thrown.
+  await page.mouse.up()
+  await view()
+  close(await placeOf([0, 0]), [120, 150])
+  close(await sign(), [248, 150])
+  // The wheel, at a place that stays. A step of 120 is two fifths of a level.
+  await page.mouse.move(120, 150)
+  for (let i = 0; i < 5; i++) {
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(100)
+  }
+  assert.ok(Math.abs((await view()).zoom - 3) < 0.01, `zoom ${(await view()).zoom}`)
+  close(await placeOf([0, 0]), [120, 150])
+
+  // Changing the style, and the other side of a globe.
+  await page.evaluate(() => map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' }))
+  close(await colour(160, 150), [255, 0, 0], 40)
+  await page.evaluate(() => {
+    map.jumpTo({ center: [45, 0], zoom: 0 })
+    return map.change({ do: 'set_projection', value: { type: 'globe' } })
+  })
+  await view()
+  close(await sign(), [200, 150])
+  await page.evaluate(() => pin.moveTo([-135, 0]))
+  await view()
+  assert.equal(await sign(), null)
+  await page.evaluate(() => pin.remove())
+  assert.equal(await page.evaluate(() => document.querySelector('#sign')), null)
+
+  const used = await page.evaluate(() => window.used)
+  assert.ok(used.busy > 0 && (gpu || !used.gpu))
+  await page.evaluate(() => map.remove())
+  assert.equal(await page.evaluate(() => document.querySelector('#map').children.length), 0)
+  return `${used.gpu ? 'a graphics card' : 'the processor'} draws, ${used.threads} threads`
+}
+
+/** Two fingers, as Chrome lets one send them. */
+async function fingers(browser) {
+  const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
+  await page.goto(home)
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    window.map = new BloodMap(document.querySelector('#map'), { style: 'style.json' })
+    await map.ready
+  })
+  const session = await page.context().newCDPSession(page)
+  const put = (type, points) => session.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) })
+  const move = async (from, to) => {
+    await page.evaluate(() => map.jumpTo({ center: [0, 0], zoom: 3, bearing: 0, pitch: 0 }))
+    await put('touchStart', from)
+    for (let k = 1; k <= 10; k++) await put('touchMove', from.map((p, i) => p.map((v, j) => v + ((to[i][j] - v) * k) / 10)))
+    await put('touchEnd', [])
+    return page.evaluate(() => map.view)
+  }
+  const up = await move([[150, 200], [250, 205]], [[150, 100], [250, 105]])
+  assert.deepEqual([up.pitch, up.zoom, up.bearing], [40, 3, 0])
+  const apart = await move([[150, 150], [250, 150]], [[100, 150], [300, 150]])
+  assert.ok(apart.pitch === 0 && apart.zoom > 3.7 && apart.zoom <= 4)
+  const turned = await move([[150, 150], [250, 150]], [[200, 100], [200, 200]])
+  assert.ok(turned.pitch === 0 && Math.abs(turned.bearing - 270) < 20, `bearing ${turned.bearing}`)
+}
+
+for (const name of process.argv.slice(2)) {
+  const browser = name === 'chrome' ? await browsers.chromium.launch({ channel: 'chrome' }) : await browsers[name].launch()
+  for (const gpu of [true, false]) {
+    const page = await browser.newPage({ viewport: { width: 400, height: 300 } })
+    const wrong = []
+    page.on('pageerror', e => wrong.push(e.message))
+    console.log(name, browser.version(), '-', await tries(page, gpu))
+    assert.deepEqual(wrong, [])
+    await page.close()
+  }
+  if (name === 'chrome') await fingers(browser)
+  await browser.close()
+}
+server.close()
