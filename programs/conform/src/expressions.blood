@@ -1,0 +1,259 @@
+/// The expression tests of the style specification, which are in `test/integration/expression/tests` of
+/// its repository, github.com/maplibre/maplibre-style-spec.
+namespace bloodmap.conform
+
+priv fn inside(j: std.json.Value, key: str) -> std.json.Value { if j.get_view(key) is .Some(v) { v.to_owned() } else { .Null } }
+
+/// A style property whose values are of the type the test names.
+priv fn key_for(spec: std.json.Value) -> str {
+    match bloodmap.style.text_of(spec, "type") {
+        "color" => "x-color"
+        "formatted" => "text-field"
+        "string" => if spec.get_view("tokens").is_some() { "text-field" } else { "" }
+        "resolvedImage" => "icon-image"
+        "projectionDefinition" => "projection-type"
+        "colorArray" => "hillshade-shadow-color"
+        "variableAnchorOffsetCollection" => "text-variable-anchor-offset"
+        _ => ""
+    }
+}
+
+priv fn base_named(name: str) -> bloodmap.style.Base {
+    match name {
+        "string" => .String
+        "number" => .Number
+        "boolean" | "filter" => .Boolean
+        "color" => .Color
+        "formatted" => .Formatted
+        "resolvedImage" => .Image
+        "value" => .Value
+        "null" => .Null
+        _ => .Any
+    }
+}
+
+/// What the expression has to give.
+priv fn kind_in(spec: std.json.Value) -> Option<bloodmap.style.Kind> {
+    if !spec.is_object() { return .None }
+    let t = bloodmap.style.text_of(spec, "type")
+    if t != "array" { return .Some(bloodmap.style.Kind { base: base_named(t) }) }
+    let each = bloodmap.style.text_of(spec, "value")
+    let n: Option<u64> = if spec.get_view("length") is .Some(n) { .Some((n.as_f64() ?? 0.0).to_u64()) } else { .None }
+    .Some(bloodmap.style.Kind { base: .Array, each: if each.is_empty() { .Value } else { base_named(each) }, n })
+}
+
+/// `v` as a property of this type takes it, or nothing when that is not its type.
+priv fn taken(spec: std.json.Value, legacy: bool, v: bloodmap.Value, icons: Vec<str>) -> Option<bloodmap.Value> {
+    match bloodmap.style.text_of(spec, "type") {
+        "number" => if v is .Num(_) { .Some(v.clone()) } else { .None }
+        "boolean" => if v is .Bool(_) { .Some(v.clone()) } else { .None }
+        "string" => if legacy && !(v is .Str(_)) { .None } else { .Some(.Str(v.text())) }
+        "enum" => if v is .Str(s) && inside(spec, "values").get_view(s).is_some() { .Some(v.clone()) } else { .None }
+        "color" => if bloodmap.style.color_of(v) is .Some(c) { .Some(.Color(c)) } else { .None }
+        "formatted" => if v is .Rich(_) { .Some(v.clone()) } else { .Some(.Str(v.text())) }
+        "resolvedImage" => {
+            let names: Vec<str> = if v is .Image(all) { all.clone() } else if v is .Str(s) { [s.clone()] } else { return .None }
+            for n in names { if icons.contains(n) { return .Some(.Image([n.clone()])) } }
+            .Some(.Image(names))
+        }
+        "array" => {
+            let .List(xs) = v else { return .None }
+            let each = bloodmap.style.text_of(spec, "value")
+            if inside(spec, "length").as_f64() is .Some(n) { if n != xs.len().to_f64() { return .None } }
+            if xs.any({ x => !each.is_empty() && each != "enum" && each != "value" && x.type_name() != each }) { return .None }
+            .Some(v.clone())
+        }
+        "numberArray" | "padding" => {
+            let xs: Vec<bloodmap.Value> = if v is .List(all) { all.clone() } else { [v.clone()] }
+            if xs.any({ x => !(x is .Num(_)) }) { return .None }
+            if bloodmap.style.text_of(spec, "type") == "padding" {
+                let n = xs.len()
+                if n == 0 || n > 4 { return .None }
+                // Like CSS: what is not told is as on the other side.
+                return .Some(.List([xs[0].clone(), xs[if n > 1 { 1 } else { 0 }].clone(), xs[if n > 2 { 2 } else { 0 }].clone(), xs[if n > 3 { 3 } else if n > 1 { 1 } else { 0 }].clone()]))
+            }
+            .Some(.List(xs))
+        }
+        "colorArray" => {
+            let xs: Vec<bloodmap.Value> = if v is .List(all) { all.clone() } else { [v.clone()] }
+            let out: Vec<bloodmap.Value> = []
+            for x in xs { if bloodmap.style.color_of(x) is .Some(c) { out.push(.Color(c)) } else { return .None } }
+            .Some(.List(out))
+        }
+        "projectionDefinition" => match v { .Str(_) | .List(_) => .Some(v.clone()), _ => .None }
+        _ => .Some(v.clone())
+    }
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1.0e-4 * std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b))) }
+
+/// Whether `v` is what the test expects, which is written as the reference keeps its values.
+priv fn agrees(v: bloodmap.Value, want: std.json.Value) -> bool {
+    if want.get_view("values") is .Some(list) { return agrees(v, list) }
+    match v {
+        .Null => want.is_null() || want.as_str() == .Some("") || want.get_view("sections").is_some()
+        .Bool(b) => want.as_bool() == .Some(b)
+        .Num(n) => if want.as_f64() is .Some(w) { near(n, w) } else { want.is_null() && n.is_nan() }
+        .Str(s) => {
+            if want.as_str() is .Some(w) { return s == w }
+            if want.get_view("r").is_some() || want.len() == 4 { if bloodmap.color.parse(s) is .Some(c) { return agrees(.Color(c), want) } }
+            if want.get_view("from") is .Some(f) { return agrees(v, f) && agrees(v, inside(want, "to")) }
+            let .Some(parts) = want.get_view("sections") else { return false }
+            let all = ""
+            for i in 0..parts.len() { if parts.at_view(i) is .Some(p) { all.push(bloodmap.style.text_of(p, "text")) } }
+            all == s
+        }
+        .Color(c0) => {
+            // Some are told by name, some by parts that the opacity is already in.
+            let c = c0.shown()
+            let w: Vec<f64> = []
+            if want.as_str() is .Some(name) {
+                let .Some(x) = bloodmap.color.parse(name) else { return false }
+                return near(c.r, x.r) && near(c.g, x.g) && near(c.b, x.b) && near(c.a, x.a)
+            }
+            if want.is_object() { for k in ["r", "g", "b", "a"] { w.push(inside(want, k).as_f64() ?? -1.0) } }
+            for i in 0..want.len() { if want.at_view(i) is .Some(x) { w.push(x.as_f64() ?? -1.0) } }
+            if w.len() != 4 { return false }
+            if !near(c.a, w[3]) { return false }
+            (near(c.r, w[0]) && near(c.g, w[1]) && near(c.b, w[2])) || (near(c.r * c.a, w[0]) && near(c.g * c.a, w[1]) && near(c.b * c.a, w[2]))
+        }
+        .List(xs) => {
+            if want.get_view("from") is .Some(f) {
+                // On the way from one projection to another.
+                return xs.len() == 3 && agrees(xs[0], f) && agrees(xs[1], inside(want, "to")) && agrees(xs[2], inside(want, "transition"))
+            }
+            if !want.is_array() || want.len() != xs.len() { return false }
+            for i in 0..xs.len() { if want.at_view(i) is .Some(w) { if !agrees(xs[i], w) { return false } } }
+            true
+        }
+        .Object { keys, values } => {
+            let .Object { keys: others, .. } = want else { return false }
+            if others.len() != keys.len() { return false }
+            for i in 0..keys.len() { if !agrees(values[i], inside(want, keys[i])) { return false } }
+            true
+        }
+        .Image(names) => !names.is_empty() && bloodmap.style.text_of(want, "name") == names[0]
+        .Rich(parts) => {
+            let .Some(all) = want.get_view("sections") else { return false }
+            if all.len() != parts.len() { return false }
+            for i in 0..parts.len() {
+                let .Some(w) = all.at_view(i) else { return false }
+                let p = parts[i]
+                if p.text != bloodmap.style.text_of(w, "text") { return false }
+                let icon = inside(w, "image")
+                if (if p.image.is_empty() { "" } else { p.image[0].clone() }) != bloodmap.style.text_of(icon, "name") { return false }
+                if !near(p.scale, inside(w, "scale").as_f64() ?? 1.0) { return false }
+            }
+            true
+        }
+    }
+}
+
+/// The feature of a test as a layer of its own.
+priv fn layer_of(feature: std.json.Value) -> bloodmap.tile.Layer {
+    let l = bloodmap.tile.from_geojson(feature).layers[0].clone()
+    if l.features.is_empty() {
+        // No geometry: a point nobody asks about.
+        let id = inside(feature, "id").as_f64()
+        l.features.push(bloodmap.tile.Feature { id: id ?? 0.0, has_id: id.is_some(), kind: .Point, tags: (0, 0), parts: (0, 0), bounds: bloodmap.tile.Box2.empty() })
+        let from = l.tags.len()
+        if feature.get_view("properties") is .Some(.Object { keys, values }) { for k in 0..keys.len() { tag(mut l, keys.get(k), bloodmap.Value.from_json(values.get(k))) } }
+        if feature.get_view("id") is .Some(name) {
+            // Tiles have no room for such an id; a property takes its place.
+            if name.as_str().is_some() {
+                tag(mut l, "id", bloodmap.Value.from_json(name))
+                l.promote = "id"
+            }
+        }
+        l.features[0].tags = (from, l.tags.len())
+    }
+    l.origin = bloodmap.tile.Pt { x: 0.0, y: 0.0 }
+    if feature.get_view("featureState") is .Some(.Object { keys, values }) {
+        let mine: Map<str, bloodmap.Value> = Map.new()
+        for k in 0..keys.len() { mine.insert(keys.get(k).clone(), bloodmap.Value.from_json(values.get(k))) }
+        l.features[0].has_id = true
+        l.states.insert(l.name_of(0), mine)
+    }
+    l
+}
+
+priv fn tag(mut l: bloodmap.tile.Layer, key: str, move v: bloodmap.Value) {
+    l.tags.push(l.keys.len().to_u32())
+    l.tags.push(l.values.len().to_u32())
+    l.keys.push(key.clone())
+    l.values.push(move v)
+}
+
+/// What is wrong with the answers to one test, or nothing.
+priv fn examined(j: std.json.Value) -> Option<str> {
+    let spec = inside(j, "propertySpec")
+    let source = inside(j, "expression")
+    let is_filter = bloodmap.style.text_of(spec, "type") == "filter"
+    let want = inside(j, "expected")
+    let refused = bloodmap.style.text_of(inside(want, "compiled"), "result") == "error"
+    let legacy = source.is_object()
+    let made: Option<bloodmap.style.Expr> = if is_filter { try bloodmap.style.filter(source) } else { try bloodmap.style.property(key_for(spec), source) }
+    if source.is_array() { if bloodmap.style.flaw_of(source, kind_in(spec), if is_filter { .Filter } else { .Property }).is_some() { made = .None } }
+    let .Some(e) = made else { return if refused { .None } else { .Some("is refused") } }
+    if refused { return .Some("should be refused") }
+    let inputs = inside(j, "inputs")
+    let outputs = inside(want, "outputs")
+    let state: Map<str, bloodmap.Value> = Map.new()
+    if j.get_view("globalState") is .Some(.Object { keys, values }) { for k in 0..keys.len() { state.insert(keys.get(k).clone(), bloodmap.Value.from_json(values.get(k))) } }
+    for i in 0..inputs.len() {
+        let .Some(one) = inputs.at_view(i) else { continue }
+        let .Some(globals) = one.at_view(0) else { continue }
+        let .Some(feature) = one.at_view(1) else { continue }
+        let .Some(right) = outputs.at_view(i) else { return .Some("has no answer $i") }
+        let m = bloodmap.style.Moment { zoom: num_in(globals, "zoom", 0.0), pitch: num_in(globals, "pitch", 0.0), bearing: num_in(globals, "bearing", 0.0), state: state.clone(), now: 0.0 }
+        let at = bloodmap.style.At {
+            zoom: m.zoom
+            feature: 0
+            input: num_in(globals, "heatmapDensity", 0.0) + num_in(globals, "lineProgress", 0.0) + num_in(globals, "elevation", 0.0)
+            distance: num_in(globals, "distanceFromCamera", 1.0)
+        }
+        let icons: Vec<str> = []
+        let known = inside(globals, "availableImages")
+        for k in 0..known.len() { if known.at_view(k) is .Some(n) { icons.push(n.as_str() ?? "") } }
+        let l = layer_of(feature)
+        let got: Option<bloodmap.Value> = try e.during(m, bloodmap.tile.Layer.new("", 1.0)).eval(at, l)
+        let v: Option<bloodmap.Value> = if got is .Some(x) { taken(spec, legacy, x, icons) } else { .None }
+        // What cannot be used leaves the property as if it were not set.
+        if v.is_none() && legacy {
+            for from in [source.clone(), spec.clone()] { if v.is_none() { if from.get_view("default") is .Some(d) { v = taken(spec, false, bloodmap.Value.from_json(d), icons) } } }
+        }
+        let fine = if right.get_view("error").is_some() { v.is_none() || v is .Some(.Null) } else if v is .Some(x) { agrees(x, right) } else { false }
+        if !fine { return .Some("answer $i is ${if v is .Some(x) { x.text() } else { "an error" }} and not ${bloodmap.Value.from_json(right).text()}") }
+    }
+    .None
+}
+
+/// Every `test.json` under `dir`.
+priv fn answers_in(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let .Some(entries) = all else { return }
+    let names: Vec<str> = [e.name.clone() for e in entries]
+    if names.contains("test.json") {
+        out.push(dir.clone())
+        return
+    }
+    names.sort()
+    for n in names { answers_in("$dir/$n", mut out) }
+}
+
+/// Evaluates the tests under `root` and lists those that turn out differently.
+priv fn answer(root: str, only: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodmap.host.BadArgument, std.sys.IoError } {
+    let all: Vec<str> = []
+    answers_in(root, mut all)
+    if all.is_empty() { fail bloodmap.host.BadArgument { what: "there are no tests in $root" } }
+    let (done, same): (u64, u64) = (0, 0)
+    for dir in all {
+        let name = dir[root.len()..].clone().trim_matches("/")
+        if !name.contains(only) { continue }
+        let j: Option<std.json.Value> = try std.json.Value.parse_bytes(std.sys.Fs.read("$dir/test.json")?)
+        done += 1
+        let flaw: Option<str> = if j is .Some(one) { examined(one) } else { .Some("is not JSON") }
+        if flaw is .Some(why) { std.sys.Stdio.write_out("$name: $why\n")? } else { same += 1 }
+    }
+    std.sys.Stdio.write_out("\n$same of $done expression tests agree.\n")?
+}

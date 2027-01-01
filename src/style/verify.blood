@@ -70,8 +70,36 @@ pub fn flaw_of(j: std.json.Value, want: Option<Kind>, place: Use) -> Option<str>
             if uses(j, "pitch") || uses(j, "bearing") || uses(j, "distance-from-camera") { fail Flaw { what: "`pitch`, `bearing` and `distance-from-camera` are only for the filters of symbol layers" } }
             if curve_in(j)? == 0 && uses(j, "zoom") { fail Flaw { what: "`zoom` may only be the input of a `step` or `interpolate` that is not inside of another expression" } }
         }
+        // What never changes can be tried at once.
+        if is_constant(j) {
+            let made: Option<Expr> = try property("", j)
+            if made is .Some(e) {
+                let v: Option<bloodmap.Value> = try e.eval(At { zoom: 0.0, feature: std.u64.MAX }, bloodmap.tile.Layer.new("", 1.0))
+                if v.is_none() { fail Flaw { what: "`${head_of(j)}` has no value with these arguments" } }
+            }
+        }
         .None
     } catch { Flaw { what } => .Some(what) }
+}
+
+/// Whether an expression gives the same for every feature in every view.
+priv fn is_constant(j: std.json.Value) -> bool {
+    if !j.is_array() { return true }
+    match head_of(j) {
+        "literal" => return true
+        "semiliteral" => {
+            let .Some(all) = j.at_view(1) else { return true }
+            for i in 0..all.len() { if all.at_view(i) is .Some(v) { if !is_constant(v) { return false } } }
+            return true
+        }
+        "get" | "has" => if j.len() < 3 { return false }
+        "zoom" | "pitch" | "bearing" | "distance-from-camera" | "heatmap-density" | "line-progress" | "elevation" | "accumulated" => return false
+        "id" | "properties" | "geometry-type" | "feature-state" | "global-state" | "within" | "distance" => return false
+        "error" | "image" | "collator" | "format" | "var" => return false
+        _ => ()
+    }
+    for i in 1..j.len() { if j.at_view(i) is .Some(v) { if !is_constant(v) { return false } } }
+    true
 }
 
 /// The kind that style property `key` is of, where its name tells.
@@ -461,6 +489,9 @@ priv fn judge(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) ->
                 }
                 let at = if v.get_view("vertical-align") is .Some(a) { a.as_str() ?? "center" } else { "center" }
                 if at != "bottom" && at != "center" && at != "top" { fail Flaw { what: "`vertical-align` must be one of bottom, center, top, not `$at`" } }
+                if v.get_view("text-font") is .Some(f) { let _ = need(f, Kind { base: .Array, each: .String }, scope)? }
+                if v.get_view("font-scale") is .Some(f) { let _ = need(f, NUMBER, scope)? }
+                if v.get_view("text-color") is .Some(f) { let _ = need(f, Kind { base: .Color }, scope)? }
             }
             Kind { base: .Formatted }
         }

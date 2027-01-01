@@ -361,7 +361,8 @@ priv fn stops_function(j: std.json.Value, want: Want, smooth: bool) -> Expr fail
     if !first.is_object() {
         let pairs: Vec<(std.json.Value, std.json.Value)> = []
         for i in 0..list.len() { pairs.push((item(item(list, i)?, 0)?.to_owned(), item(item(list, i)?, 1)?.to_owned())) }
-        return one_function(j, key, pairs, fallback, want, smooth)?
+        // Only what goes by the zoom alone has `{tokens}`.
+        return one_function(j, key, pairs, fallback, if want is .Tokens && !key.is_empty() { .Any } else { want }, smooth)?
     }
     // One function of the property for each zoom, and a ramp between them.
     let zooms: Vec<f64> = []
@@ -381,7 +382,7 @@ priv fn stops_function(j: std.json.Value, want: Want, smooth: bool) -> Expr fail
             i += 1
         }
         zooms.push(zoom)
-        args.push(one_function(j, key, pairs, fallback, want, smooth)?)
+        args.push(one_function(j, key, pairs, fallback, if want is .Tokens { .Any } else { want }, smooth)?)
     }
     .Ramp { curve: if is_smooth { .Exponential(number_of(j, "base", 1.0)) } else { .Step }, space: space_of(text_of(j, "colorSpace")), stops: move zooms, args: move args }
 }
@@ -416,7 +417,10 @@ priv fn one_function(j: std.json.Value, key: str, pairs: Vec<(std.json.Value, st
 /// Compiles the value of style property `key`.
 pub fn property(key: str, j: std.json.Value) -> Expr fails { Unsupported } {
     let want: Want = if key.ends_with("-color") { .Color } else if key == "text-field" || key == "icon-image" { .Tokens } else { .Any }
-    if j.is_object() { return stops_function(j, want, !key.ends_with("dasharray"))? }
+    if j.is_object() {
+        let as_is = takes_list(key) && text_of(j, "type") == "identity"
+        return stops_function(j, if as_is { .Any } else { want }, !key.ends_with("dasharray"))?
+    }
     if j.is_array() {
         // Lists of names, colours or anchors with offsets start with a string too.
         let head = if j.at_view(0) is .Some(h) { h.as_str() ?? "" } else { "" }
