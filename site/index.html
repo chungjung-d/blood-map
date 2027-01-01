@@ -76,24 +76,26 @@
         ...(typed ? { center: [lng, lat], zoom, bearing: bearing || 0, pitch: pitch || 0 } : PLACES.Seoul),
       })
 
+      // A button pressed before the map is there waits for it.
+      const then = what => async () => { await map.ready; what() }
       let round = false
       const mark = name => { for (const b of $('places').children) b.setAttribute('aria-pressed', b.textContent === name) }
       for (const [name, { round: ball = false, ...view }] of Object.entries(PLACES)) {
         const b = $('places').appendChild(document.createElement('button'))
         b.textContent = name
-        b.onclick = () => {
+        b.onclick = then(() => {
           if (ball !== round) map.change({ do: 'set_projection', value: { type: (round = ball) ? 'globe' : 'mercator' } })
           map.jumpTo(view)
           $('about').textContent = ''
           mark(name)
-        }
+        })
       }
       mark(typed ? '' : 'Seoul')
 
-      $('in').onclick = () => map.zoomBy(1)
-      $('out').onclick = () => map.zoomBy(-1)
-      $('north').onclick = () => map.easeTo({ bearing: 0, pitch: 0 })
-      $('tilt').onclick = () => map.easeTo({ pitch: map.view.pitch > 1 ? 0 : 60 })
+      $('in').onclick = then(() => map.zoomBy(1))
+      $('out').onclick = then(() => map.zoomBy(-1))
+      $('north').onclick = then(() => map.easeTo({ bearing: 0, pitch: 0 }))
+      $('tilt').onclick = then(() => map.easeTo({ pitch: map.view.pitch > 1 ? 0 : 60 }))
 
       map.addEventListener('picture', ({ detail: { took } }) => { $('cost').textContent = `The last picture took ${Math.round(took)} ms.` })
       map.addEventListener('trouble', ({ detail }) => { $('cost').textContent = `It stopped: ${detail}` })
