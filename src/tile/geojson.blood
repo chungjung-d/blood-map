@@ -11,6 +11,12 @@ pub fn mercator(lng: f64, lat: f64) -> Pt {
     Pt { x: lng / 360.0 + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) }
 }
 
+/// Where `chart` puts a place.
+pub fn place(chart: bloodmap.style.Chart, lng: f64, lat: f64) -> Pt { if chart == .Plain { Pt { x: lng / 180.0 + 0.5, y: 0.5 - std.f64.clamp(lat, -90.0, 90.0) / 180.0 } } else { mercator(lng, lat) } }
+
+/// Undoes `place`.
+pub fn degrees_at(chart: bloodmap.style.Chart, p: Pt) -> (f64, f64) { if chart == .Plain { ((p.x - 0.5) * 180.0, (0.5 - p.y) * 180.0) } else { unmercator(p) } }
+
 /// Undoes `mercator`.
 pub fn unmercator(p: Pt) -> (f64, f64) {
     let lat = 2.0 * std.f64.atan(std.f64.exp((0.5 - p.y) * 2.0 * std.f64.PI)) - std.f64.PI / 2.0
@@ -23,12 +29,12 @@ priv fn height_of(j: std.json.Value) -> f64 {
     z.as_f64() ?? 0.0
 }
 
-priv fn position(j: std.json.Value) -> Option<Pt> {
+priv fn position(j: std.json.Value, chart: bloodmap.style.Chart) -> Option<Pt> {
     let .Some(x) = j.at_view(0) else { return .None }
     let .Some(y) = j.at_view(1) else { return .None }
     let .Some(lng) = x.as_f64() else { return .None }
     let .Some(lat) = y.as_f64() else { return .None }
-    let p = mercator(lng, lat)
+    let p = place(chart, lng, lat)
     .Some(Pt { x: p.x * GEOJSON_EXTENT, y: p.y * GEOJSON_EXTENT })
 }
 
@@ -50,7 +56,7 @@ priv fn add_run(mut l: Layer, j: std.json.Value, turn: i64, mut bounds: Box2) {
     let tall: Vec<f64> = []
     for i in 0..j.len() {
         let .Some(at) = j.at_view(i) else { continue }
-        if position(at) is .Some(p) {
+        if position(at, l.chart) is .Some(p) {
             bounds = bounds.with(p)
             run.push(p)
             tall.push(height_of(at))
@@ -104,7 +110,7 @@ priv fn add_geometry(mut l: Layer, feature: std.json.Value, g: std.json.Value, m
     let bounds = Box2.empty()
     let kind: Kind = match kind_name {
         "Point" => {
-            if position(c) is .Some(p) {
+            if position(c, l.chart) is .Some(p) {
                 bounds = bounds.with(p)
                 l.pts.push(p)
                 l.heights.push(height_of(c))
@@ -160,7 +166,7 @@ pub fn from_geojson(j: std.json.Value) -> Tile {
 
 /// Reads the GeoJSON `j` as the source `s` wants it: sifted, numbered, grouped.
 pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
-    let l = read_geojson(j, s.generate_id)
+    let l = read_geojson(j, s.generate_id, s.chart)
     l.promote = s.promote.clone()
     if s.height_mode is .None { l.heights = [] } else { l.is_absolute = s.height_mode is .Absolute }
     if s.keep is .Some(e) {
@@ -172,7 +178,7 @@ pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
         l.features = kept
     }
     if s.clustering is .Some(how) { l.cluster(how) } else {
-        l.wrap_around()
+        if s.chart.repeats() { l.wrap_around() }
         l.build_index()
     }
     Tile.new([move l])
@@ -198,8 +204,9 @@ priv fn Layer.wrap_around(mut l: Layer) {
 }
 
 /// All features as one layer. With `number_all` the ids are their places in the document.
-priv fn read_geojson(j: std.json.Value, number_all: bool) -> Layer {
+priv fn read_geojson(j: std.json.Value, number_all: bool, chart: bloodmap.style.Chart = .Mercator) -> Layer {
     let l = Layer.new("", GEOJSON_EXTENT)
+    l.chart = chart
     let keys: Map<str, u64> = Map.new()
     if j.get_view("features") is .Some(list) {
         for i in 0..list.len() {

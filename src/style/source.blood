@@ -52,6 +52,8 @@ pub struct Source {
     pub bounds: Option<(f64, f64, f64, f64)>
     /// Tiles the server does not have are cut out of coarser ones.
     pub sparse: bool
+    /// How its places are drawn.
+    pub chart: Chart
     /// The deepest zoom level at which GeoJSON data, which comes in one piece, counts as cut into tiles.
     pub finest: u64
     /// How far around a tile GeoJSON data counts as part of it, in widths of the tile.
@@ -92,6 +94,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         attribution: "",
         bounds: .None,
         sparse: false,
+        chart: .Mercator,
         finest: 18,
         margin: 0.25,
         volatile: false,

@@ -192,7 +192,7 @@ priv fn stretched(q: [bloodmap.tile.Pt; 4], warp: bloodmap.gfx.Mat3, share: f64,
     bloodmap.tile.Pt { x: u + (a - u) * share, y: v + (b - v) * share }
 }
 
-priv fn at_corner(s: bloodmap.style.Source, i: u64) -> bloodmap.tile.Pt { bloodmap.tile.mercator(s.corners[i].0, s.corners[i].1) }
+priv fn at_corner(s: bloodmap.style.Source, i: u64) -> bloodmap.tile.Pt { bloodmap.tile.place(s.chart, s.corners[i].0, s.corners[i].1) }
 
 test "the unit square reaches the corners it is given" {
     let q: [bloodmap.tile.Pt; 4] = [

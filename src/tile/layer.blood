@@ -79,6 +79,7 @@ pub struct Layer {
     pub levels: Vec<Index>
     /// Where the layer lies: point `p` is at `origin + p * unit` of the world's square.
     pub origin: Pt
+    pub chart: bloodmap.style.Chart
     pub unit: f64
     /// What the application says about features, by their id as text.
     pub states: Map<str, Map<str, bloodmap.Value>>
@@ -94,7 +95,7 @@ pub struct Layer {
 }
 
 pub fn Layer.new(name: str, extent: f64) -> Layer {
-    Layer { name: name.clone(), extent, keys: [], values: [], tags: [], features: [], parts: [0], pts: [], levels: [], origin: Pt { x: 0.0, y: 0.0 }, unit: 1.0 / extent, states: Map.new(), promote: "", spans: [], clusters: .None, heights: [], is_absolute: false }
+    Layer { name: name.clone(), extent, keys: [], values: [], tags: [], features: [], parts: [0], pts: [], levels: [], origin: Pt { x: 0.0, y: 0.0 }, chart: .Mercator, unit: 1.0 / extent, states: Map.new(), promote: "", spans: [], clusters: .None, heights: [], is_absolute: false }
 }
 
 /// The value index of property `key`, if feature `f` carries it.
@@ -133,7 +134,7 @@ pub fn Layer.state(l: Layer, f: u64, key: str) -> bloodmap.Value {
 
 /// Longitude and latitude of a point of the layer.
 pub fn Layer.degrees(l: Layer, p: Pt) -> Pt {
-    let (x, y) = unmercator(Pt { x: l.origin.x + p.x * l.unit, y: l.origin.y + p.y * l.unit })
+    let (x, y) = degrees_at(l.chart, Pt { x: l.origin.x + p.x * l.unit, y: l.origin.y + p.y * l.unit })
     Pt { x, y }
 }
 

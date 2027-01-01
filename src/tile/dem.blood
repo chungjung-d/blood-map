@@ -3,7 +3,7 @@ namespace bloodmap.tile
 
 /// Heights in metres, `side` samples to a side, with a border one sample wide that belongs to the
 /// neighbours.
-pub struct Dem { pub side: u64, priv m: Vec<f32> }
+pub struct Dem { pub side: u64, priv m: Vec<f32>, pub chart: bloodmap.style.Chart = .Mercator }
 
 /// No heights at all.
 pub fn Dem.none() -> Dem { Dem { side: 0, m: [] } }
@@ -70,11 +70,11 @@ pub fn Dem.relief(d: Dem, zoom: u64, y: i64) -> bloodmap.gfx.Relief {
 /// Works out columns `xs` of rows `ys` again, as after a change of the border.
 pub fn Dem.refresh(d: Dem, mut r: bloodmap.gfx.Relief, zoom: u64, y0: i64, xs: (u64, u64), ys: (u64, u64)) {
     // Samples to a metre at the equator, times 8 for the weights below.
-    let k = d.side.to_f64() / std.f64.exp2(28.2562 - zoom.to_f64() - steeper(zoom.to_f64()))
+    let k = d.side.to_f64() / std.f64.exp2((if d.chart == .Plain { std.f64.log2(d.chart.around() * 8.0) } else { 28.2562 }) - zoom.to_f64() - steeper(zoom.to_f64()))
     let tiles = std.f64.exp2(zoom.to_f64())
     for row in ys.0..ys.1 {
-        let (_, lat) = unmercator(Pt { x: 0.0, y: (y0.to_f64() + (row.to_f64() + 0.5) / d.side.to_f64()) / tiles })
-        let s = k / std.f64.max(std.f64.cos(lat * std.f64.PI / 180.0), 0.01)
+        let (_, lat) = degrees_at(d.chart, Pt { x: 0.0, y: (y0.to_f64() + (row.to_f64() + 0.5) / d.side.to_f64()) / tiles })
+        let s = k / std.f64.max(d.chart.girth(lat), 0.01)
         let y = row.to_i64()
         for col in xs.0..xs.1 {
             let x = col.to_i64()

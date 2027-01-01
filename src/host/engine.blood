@@ -73,7 +73,11 @@ pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2
     let notes = std.mem.take(mut style.warnings)
     let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), opening: [], hasty: false, checks: [], films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
-    for i in 0..e.world.style.sources.len() { e.expect(i) }
+    let chart = e.world.style.chart()
+    for i in 0..e.world.style.sources.len() {
+        e.world.style.sources[i].chart = chart
+        e.expect(i)
+    }
     for (prefix, address) in e.world.style.sprites.clone() {
         // The sheet for fine screens or the other one, or whichever there is.
         let at = absolute(base, address)
@@ -470,6 +474,7 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
             let .Some(p) = got else { return .Absent }
             match move bloodmap.tile.Dem.from_rgba(p.w.to_u64(), p.h.to_u64(), p.pixels, how.sources[i].heights) {
                 .Some(d) => {
+                    d.chart = how.sources[i].chart
                     let relief = d.relief(n.id.z, n.id.y)
                     .Heights { dem: move d, relief: move relief }
                 }

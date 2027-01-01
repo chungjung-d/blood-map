@@ -154,6 +154,7 @@ pub fn locate(mut t: bloodmap.tile.Tile, s: bloodmap.style.Source, id: TileId) {
     for l in mut t.layers {
         l.origin = bloodmap.tile.Pt { x: id.x.to_f64() * side, y: id.y.to_f64() * side }
         l.unit = side / l.extent
+        l.chart = s.chart
         l.promote = s.promoted(l.name)
     }
 }

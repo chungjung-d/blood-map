@@ -23,7 +23,8 @@ priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
     fn load(urls: Vec<str>, _how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
         let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
         for u0 in urls {
-            let u = u0.replace("http://localhost:2900/", "local://")
+            // Port 2901 is where the tests have the tiles of the package @mapbox/mvt-fixtures, `real-world`.
+            let u = u0.replace("http://localhost:2900/", "local://").replace("http://localhost:2901/", "local://real-world/")
             // What comes after a question mark is for a server.
             let end = u.find("?") ?? u.len()
             let path = if u.starts_with("local://") { "$root/${u[8..end]}".replace("%20", " ").replace("%2C", ",") } else { u.clone() }
