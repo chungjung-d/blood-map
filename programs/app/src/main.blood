@@ -373,7 +373,7 @@ priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
 priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Gl, bloodmap.gl.Mac } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Gl, bloodmap.gl.Mac, Mac, Windows } {
         provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
                 provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {

@@ -20,13 +20,21 @@ export class Pen {
     this.holes = new Map() // by font, what letters look like that it does not have
   }
 
-  /** The letter that the map asks for at `address`, as it wants it, and nothing if no font has it. */
+  /** The letter that the map asks for at `address`, as it wants it, and nothing if no font has it. Or where the words end
+   * of a text that has no spaces between them. */
   draw(address) {
+    if (address.startsWith('words:')) return new TextEncoder().encode(this.ends(decodeURIComponent(address.slice(6))).join())
     const [stack, text] = address.slice(address.indexOf(':') + 1).split('/').map(decodeURIComponent)
     const font = this.font(stack)
     if (!this.holes.has(font)) this.holes.set(font, this.shape(font, NOBODY))
     const shape = this.shape(font, text)
     return same(shape, this.holes.get(font)) ? new Uint8Array() : shape
+  }
+
+  ends(text) {
+    if (!Intl.Segmenter) return []
+    this.words ??= new Intl.Segmenter(undefined, { granularity: 'word' })
+    return Array.from(this.words.segment(text), w => w.index).slice(1)
   }
 
   font(stack) {

@@ -24,6 +24,8 @@ pub struct Item {
     pub level: u8 = 0
     /// What stands for it in text that runs down, where that is something else.
     pub below: Option<(u32, Glyph)> = .None
+    /// Whether a word or a syllable ends with it, and the next begins without a space.
+    pub ends: bool = false
 }
 
 /// How much lower than the em box pictures sit, so that they line up with the letters in it.
@@ -143,7 +145,7 @@ priv fn break_after(text: Vec<Item>, i: u64, spaced: bool) -> Option<f64> {
     let next = text[i + 1].cp
     let anywhere = wraps_anywhere(c)
     let usual = c == ' ' || c == '&' || c == ')' || c == '+' || c == '-' || c == '/' || c == 0xad || c == 0xb7 || c == 0x200b || c == 0x2010 || c == 0x2013 || c == 0x2027
-    if !(usual || anywhere || text[i].picture > 0 || (next == '(' && i + 2 < text.len())) { return .None }
+    if !(usual || anywhere || text[i].ends || text[i].picture > 0 || (next == '(' && i + 2 < text.len())) { return .None }
     let cost: f64 = 0.0
     // Where a text says itself where it may break, other places are second best.
     if anywhere && spaced { cost += 150.0 }

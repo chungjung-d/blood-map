@@ -420,9 +420,9 @@ private final class Painter {
         }
         let asks = answer(map_asks(map, now)).split(separator: "\n").map(String.init)
         // What the newest view needs comes first.
-        waiting = asks.filter { !$0.hasPrefix("letter:") } + waiting
+        waiting = asks.filter { !Pen.draws($0) } + waiting
         fetch()
-        letters += asks.filter { $0.hasPrefix("letter:") }
+        letters += asks.filter(Pen.draws)
         while !letters.isEmpty, CACurrentMediaTime() - start < Self.turn * 2 {
             let letter = letters.removeFirst()
             give(letter, pen.draw(letter), 200)

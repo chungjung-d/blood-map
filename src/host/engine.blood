@@ -284,6 +284,8 @@ pub fn texture(bytes: [u8]) -> Option<bloodmap.gfx.Texture> {
 
 /// What a missing address holds.
 pub enum What { Tile, Picture, Heights, Glyphs(bloodmap.scene.GlyphRange), Group(bloodmap.scene.Group)
+    /// Where the words of a text end that has no spaces between them.
+    Words(str)
     /// What a source needs before its first tile: a TileJSON or GeoJSON document, a picture or a video.
     Source
     /// Names and pictures of icons, and what their names begin with.
@@ -302,6 +304,8 @@ pub enum Loaded {
     Glyphs(Vec<Vec<u8>>)
     /// `.None` when no font has all of it.
     Group(Option<bloodmap.font.Drawn>)
+    /// After how many characters words end.
+    Words(Vec<u32>)
     Document(std.json.Value)
     Film(bloodmap.film.Player)
     Icons { names: std.json.Value, sheet: bloodmap.gfx.Texture }
@@ -526,6 +530,7 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
         }
         .Glyphs(_) => .Glyphs([move bytes])
         .Group(_) => .Group(bloodmap.font.penned(bytes))
+        .Words(_) => .Words(numbers_in(bytes))
         .Source => {
             let .Some(i) = at else { return .Absent }
             opened(how.sources[i], n, move bytes, how)
@@ -601,6 +606,32 @@ priv fn letter_url(g: bloodmap.scene.Group) -> str {
     url
 }
 
+/// Where the ends of words are asked for from them.
+priv fn words_url(text: str) -> str {
+    let url = "words:"
+    std.url.encode_component(mut url, text)
+    url
+}
+
+/// The numbers in a text like `5,12`.
+priv fn numbers_in(bytes: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n: u32 = 0
+    let any = false
+    for i in 0..bytes.len() + 1 {
+        let c = if i < bytes.len() { bytes[i].to_u32() } else { 0 }
+        if c >= '0' && c <= '9' {
+            n = std.num.min(n, 1_000_000) * 10 + c - '0'
+            any = true
+        } else if any {
+            out.push(n)
+            n = 0
+            any = false
+        }
+    }
+    out
+}
+
 /// What the camera wants that is neither loaded nor known to be missing: tiles nearest the
 /// centre first, then glyphs for the labels in the tiles already here.
 pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs { std.tasks.Tasks } {
@@ -617,6 +648,10 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
         let fonts = e.fonts_for(g.stack, c[c.len() - 1], c[c.len() - 1])
         let urls: Vec<str> = if e.pens && fonts.is_empty() { [letter_url(g)] } else { [] }
         out.push(Need { key: "group/${g.stack}/${g.text}", urls, what: .Group(g.clone()), fonts })
+    }
+    for t in letters.words {
+        let urls: Vec<str> = if e.pens { [words_url(t)] } else { [] }
+        out.push(Need { key: "words/$t", urls, what: .Words(t.clone()) })
     }
     for r in letters.ranges {
         let fonts = e.fonts_for(r.stack, r.from, r.from + 255)
@@ -735,6 +770,7 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
             }
         }
         .Group(d) => { if n.what is .Group(g) { e.world.add_group(g, move d) } }
+        .Words(ends) => { if n.what is .Words(t) { e.world.add_words(t, ends) } }
         .Absent => {
             let _ = e.failed.insert(n.key.clone())
             // A text can do without some of its characters.
@@ -742,6 +778,7 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
         }
         .Unreachable(why) => {
             if n.what is .Group(g) { e.world.add_group(g, .None) }
+            if n.what is .Words(t) { e.world.add_words(t, []) }
             e.miss(n.key, why)
         }
         _ => ()
@@ -756,6 +793,7 @@ pub fn Engine.retry(mut e: Engine) {
     for key in e.flaky.items() {
         e.failed.remove(key)
         if key.starts_with("glyphs/") { e.ranges.retain({ r => "glyphs/${r.stack}/${r.from}" != key }) }
+        if key.starts_with("words/") { e.world.words.retain({ t, _ => "words/$t" != key }) }
         if key.starts_with("group/") { e.world.groups.for_each_mut { stack, of => of.retain({ t, _ => "group/$stack/$t" != key }) } }
     }
     e.flaky = Set.new()

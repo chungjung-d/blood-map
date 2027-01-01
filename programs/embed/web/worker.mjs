@@ -69,6 +69,8 @@ let queued = false
 const used = { busy: 0, bytes: 0, files: 0 } // milliseconds of work on this thread, and what was fetched
 let telling
 let told = 0
+/** What the pen answers. */
+const WRITING = /^(letter|words):/
 const started = performance.now()
 const now = () => performance.now() - started
 
@@ -302,9 +304,9 @@ function turn() {
   }
   const lacks = map.asks(now())
   // What the newest view needs comes first.
-  waiting = lacks.filter(url => !url.startsWith('letter:')).concat(waiting)
+  waiting = lacks.filter(url => !WRITING.test(url)).concat(waiting)
   fetchMore()
-  letters.push(...lacks.filter(url => url.startsWith('letter:')))
+  letters.push(...lacks.filter(url => WRITING.test(url)))
   while (letters.length && performance.now() - start < TURN * 2) {
     const url = letters.shift()
     map.give(url, pen.draw(url), 200)

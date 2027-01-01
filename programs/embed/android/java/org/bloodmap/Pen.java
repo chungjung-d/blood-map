@@ -5,12 +5,16 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.icu.text.BreakIterator;
 import android.net.Uri;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.regex.Pattern;
 
 /** Draws letters with the fonts of the phone, for a map to keep. */
@@ -30,8 +34,17 @@ final class Pen {
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.LINEAR_TEXT_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Rect box = new Rect();
 
-    /** The letter that the map asks for at `address`, as it wants it, and nothing if the phone has none. */
+    /** Whether the pen answers what the map asks for at `address`. */
+    static boolean draws(String address) {
+        return address.startsWith("letter:") || address.startsWith("words:");
+    }
+
+    /**
+     * The letter that the map asks for at `address`, as it wants it, and nothing if the phone has none. Or where the words
+     * end of a text that has no spaces between them.
+     */
     byte[] draw(String address) {
+        if (address.startsWith("words:")) return ends(Uri.decode(address.substring(6))).getBytes(StandardCharsets.US_ASCII);
         String[] parts = address.substring(address.indexOf(':') + 1).split("/", 2);
         if (parts.length < 2) return NOTHING;
         String text = Uri.decode(parts[1]);
@@ -57,6 +70,15 @@ final class Pen {
         picture.recycle();
         for (int y = 0; y < h; y++) out.put(all.array(), y * row, w);
         return out.array();
+    }
+
+    private static String ends(String text) {
+        BreakIterator lines = BreakIterator.getLineInstance(Locale.ROOT);
+        lines.setText(text);
+        StringJoiner out = new StringJoiner(",");
+        lines.first();
+        for (int at; (at = lines.next()) != BreakIterator.DONE && at < text.length(); ) out.add(Integer.toString(at));
+        return out.toString();
     }
 
     /** The phone's own font, as thick and as slanted as `stack` says. It borrows letters that it does not have. */

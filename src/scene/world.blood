@@ -58,6 +58,13 @@ pub struct World {
     /// back without a shape is asked of the server after all.
     pub eastern: bool
     pub indian: bool
+    /// Whether who shows the map knows where words end in scripts that have no spaces between them, such as Thai, which
+    /// takes a dictionary. Lines end there if so. Hosts that draw letters are asked at `words:` addresses with the text,
+    /// and say how many characters there are before each end but the last, such as `5,12`. Others find needs without an
+    /// address.
+    pub splits: bool
+    /// What they said, by text.
+    pub words: Map<str, Vec<u32>>
     /// Glyph ranges that there has been an answer for, whatever it was.
     answered: Set<GlyphRange>
     /// How many tiles there have been, and how often the application said something about features or global state.
@@ -104,6 +111,8 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         local: true,
         eastern: false,
         indian: false,
+        splits: false,
+        words: Map.new(),
         answered: Set.new(),
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }
@@ -264,6 +273,13 @@ pub fn World.add_group(mut w: World, g: Group, move d: Option<bloodmap.font.Draw
     let font = w.fonts.take_or(g.stack, Map.new())
     if glyph is .Some(d) { font.insert(cps[0], d) }
     w.fonts.insert(g.stack.clone(), move font)
+}
+
+/// Takes the answer for the words of `text`: they end after so many characters each.
+pub fn World.add_words(mut w: World, text: str, ends: Vec<u32>) {
+    w.letters_edition += 1
+    let cps = code_points(text)
+    w.words.insert(text.clone(), [e for e in ends if e > 0 && e.to_u64() < cps.len() && bloodmap.script.may_begin(cps[e.to_u64()])])
 }
 
 /// What is known about `text` in the fonts of `stack`: nothing yet, that no font has it, or its shape.
