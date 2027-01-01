@@ -43,7 +43,7 @@ priv fn World.marked_source(w: World, cam: Camera) -> Option<str> {
     for i in w.shown(cam) {
         let .Some(s) = w.source(w.style.layers[i].source) else { continue }
         let vector = s.kind is .Vector
-        let depth = if s.kind is .GeoJson { 18 } else { s.max_zoom }
+        let depth = if s.kind is .GeoJson { s.finest } else { s.max_zoom }
         let better = if best is .Some((v, d, _)) { (vector && !v) || (vector == v && depth > d) } else { true }
         if better { best = .Some((vector, depth, s.name.clone())) }
     }
@@ -134,7 +134,7 @@ priv fn World.mark_tiles(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let .Some(name) = w.marked_source(shot.cam) else { return }
     let .Some(s) = w.source(name) else { return }
     let stage = shot.stage
-    let tiles = if s.kind is .GeoJson { stage.cover(512.0, 0, 18, false) } else { covered(s, stage) }
+    let tiles = if s.kind is .GeoJson { stage.cover(512.0, 0, s.finest, false) } else { covered(s, stage) }
     let ideal = std.f64.floor(std.f64.max(shot.cam.zoom + std.f64.log2(512.0 / s.tile_size), 0.0)).to_u64()
     let pieces: u64 = if stage.is_flat() { 8 } else { 32 }
     let from = list.mark()

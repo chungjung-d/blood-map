@@ -52,6 +52,8 @@ pub struct Source {
     pub bounds: Option<(f64, f64, f64, f64)>
     /// Tiles the server does not have are cut out of coarser ones.
     pub sparse: bool
+    /// The deepest zoom level at which GeoJSON data, which comes in one piece, counts as cut into tiles.
+    pub finest: u64
     /// How far around a tile GeoJSON data counts as part of it, in widths of the tile.
     pub margin: f64
     /// Not to be kept on disk.
@@ -90,6 +92,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         attribution: "",
         bounds: .None,
         sparse: false,
+        finest: 18,
         margin: 0.25,
         volatile: false,
         mlt: false,
@@ -151,6 +154,7 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
 
 priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupported } {
     s.max_zoom = 0
+    s.finest = std.f64.clamp(number_of(j, "maxzoom", 18.0), 0.0, 24.0).to_u64()
     s.url = text_of(j, "data")
     if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = .Some(d.to_owned()) } }
     s.generate_id = flag_of(j, "generateId")
