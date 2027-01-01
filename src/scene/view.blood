@@ -18,10 +18,10 @@ pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool 
 priv fn coarse(on: Stage) -> f64 { if on.ball.is_some() { 2.0 } else { 4.0 } }
 
 /// The tiles of `s` that cover what `on` shows, nearest first, without those outside its bounds.
-pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size, s.min_zoom, s.max_zoom, s.kind is .Raster || s.kind is .Dem)) }
+pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size, s.min_zoom, s.max_zoom, if s.kind is .Raster || s.kind is .Dem { .Pictures } else { .Shapes })) }
 
 /// The same for heights that shape the ground.
-pub fn covered_land(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size * coarse(on), s.min_zoom, s.max_zoom, false)) }
+pub fn covered_land(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> { within(s, on.cover(s.tile_size * coarse(on), s.min_zoom, s.max_zoom, .Ground)) }
 
 /// Those of `all` that the source has anything to say about.
 priv fn within(s: bloodmap.style.Source, move all: Vec<TileId>) -> Vec<TileId> {

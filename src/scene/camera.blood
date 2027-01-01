@@ -308,24 +308,44 @@ priv fn overlaps(ring: Vec<bloodmap.tile.Pt>, b: bloodmap.tile.Box2) -> bool {
 /// Up to this pitch all tiles are of one level, as the far ones are not much smaller than the others.
 pub fn Camera.leaning(c: Camera) -> f64 { std.f64.clamp(78.5 - c.fov / 2.0, 0.0, 60.0) }
 
+/// How many levels finer than the centre's a tile over `cell` has to be to look as good. `eye` is the place below the camera.
+pub fn Camera.finer(c: Camera, cell: bloodmap.tile.Box2, eye: bloodmap.tile.Pt) -> f64 {
+    let far = c.distance() / c.world()
+    // How high the camera is, as a share of its distance.
+    let cp = std.f64.max(std.f64.cos(c.pitch * std.f64.PI / 180.0) + c.altitude * c.per_metre() / c.distance(), 0.087)
+    let aside = std.f64.hypot(std.f64.clamp(eye.x, cell.x0, cell.x1) - eye.x, std.f64.clamp(eye.y, cell.y0, cell.y1) - eye.y) / far
+    let away = std.f64.hypot(aside, cp)
+    // Twice as far is half as large both ways, and a slant takes some more off the height.
+    c.widening() - std.f64.log2(away) - std.f64.log2(away / cp) / 2.0
+}
+
 /// By how much tiles are finer because the edges of the view are farther away than its middle.
 pub fn Camera.widening(c: Camera) -> f64 { -std.f64.log2(std.f64.max(std.f64.cos(c.fov * std.f64.PI / 360.0), 0.5)) }
 
-/// Ground this much farther away than the centre of the view still gets tiles of the full level.
+/// What tiles are for, which says how much coarser they may be far away.
+@derive(Copy, Eq)
+pub enum Use {
+    /// Pictures, and heights to shade. Every tile takes up about as much of the screen as any other: those near the
+    /// camera are finer than the centre's, those far away or seen at a slant coarser.
+    Pictures
+    /// Shapes and labels: the same, but rather too coarse than too fine, as they can be drawn at any size.
+    Shapes
+    /// The ground itself, which has an outline that shows.
+    Ground
+}
+
+/// Ground this much farther away than the centre of the view still has its full shape.
 pub const SHARP: f64 = 2.4
 
 /// Tiles covering the view for a source with `tile_size` pixel tiles, nearest the centre first.
 /// Distant ground in a tilted view gets coarser tiles, as it is drawn smaller.
-pub fn Camera.cover(c: Camera, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> { c.cover_with(0.0, [], FAR, tile_size, min_zoom, max_zoom, false) }
+pub fn Camera.cover(c: Camera, tile_size: f64, min_zoom: u64, max_zoom: u64) -> Vec<TileId> { c.cover_with(0.0, [], FAR, tile_size, min_zoom, max_zoom, .Shapes) }
 
 /// The same with that share of the height more on every side, for ground that is not flat, out to the places
-/// `more` and ground up to `edge` times as far away as the centre. With
-/// `even`, as suits pictures, every tile takes up about as much of the screen as any other: those
-/// near the camera are finer than the centre's, those seen at a slant coarser.
-pub fn Camera.cover_with(c: Camera, slack: f64, more: Vec<bloodmap.tile.Pt>, edge: f64, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool) -> Vec<TileId> {
+/// `more` and ground up to `edge` times as far away as the centre.
+pub fn Camera.cover_with(c: Camera, slack: f64, more: Vec<bloodmap.tile.Pt>, edge: f64, tile_size: f64, min_zoom: u64, max_zoom: u64, use: Use) -> Vec<TileId> {
     let ideal = c.zoom + std.f64.log2(512.0 / tile_size)
-    // Pictures round to the nearest zoom; vector tiles never go above the camera's.
-    let level = if even { ideal + 0.5 } else { ideal }
+    let level = if use == .Pictures { ideal + 0.5 } else { ideal }
     let top = std.num.min(std.f64.floor(std.f64.max(level, 0.0)).to_u64(), max_zoom)
     if top < min_zoom { return [] }
     let tall = c.height.to_f64()
@@ -335,12 +355,8 @@ pub fn Camera.cover_with(c: Camera, slack: f64, more: Vec<bloodmap.tile.Pt>, edg
     for p in ring { view = view.with(p) }
     let ground = c.matrix(0.0)
     let at = bloodmap.tile.place(c.chart, c.lng, c.lat)
-    let far = c.distance() / c.world()
-    // How high the camera is, as a share of its distance.
-    let cp = std.f64.max(std.f64.cos(c.pitch * std.f64.PI / 180.0) + c.altitude * c.per_metre() / c.distance(), 0.087)
     let eye = c.foot()
     let level_all = slack == 0.0 && c.pitch <= c.leaning()
-    let wide = c.widening()
     let found: Vec<(f64, TileId)> = []
     let open: Vec<TileId> = []
     let x = std.f64.floor(view.x0)
@@ -361,13 +377,8 @@ pub fn Camera.cover_with(c: Camera, slack: f64, more: Vec<bloodmap.tile.Pt>, edg
             std.f64.min(ground.w(cell.x0, cell.y0), ground.w(cell.x1, cell.y0)),
             std.f64.min(ground.w(cell.x0, cell.y1), ground.w(cell.x1, cell.y1)),
         )
-        let want = if level_all { level } else if even {
-            let aside = std.f64.hypot(std.f64.clamp(eye.x, cell.x0, cell.x1) - eye.x, std.f64.clamp(eye.y, cell.y0, cell.y1) - eye.y) / far
-            let away = std.f64.hypot(aside, cp)
-            // Twice as far is half as large both ways, and a slant takes some more off the height.
-            level - std.f64.log2(away) - std.f64.log2(away / cp) / 2.0 + wide
-        } else { level - std.f64.log2(std.f64.max(near / SHARP, 1.0)) }
-        if t.z >= std.num.clamp(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), min_zoom, if even { max_zoom } else { top }) {
+        let want = level + if level_all { 0.0 } else if use != .Ground { c.finer(cell, eye) } else { -std.f64.log2(std.f64.max(near / SHARP, 1.0)) }
+        if t.z >= std.num.clamp(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), min_zoom, if use == .Ground { top } else { max_zoom }) {
             found.push((std.f64.hypot(x0 + s / 2.0 - at.x, y0 + s / 2.0 - at.y), t))
             continue
         }
