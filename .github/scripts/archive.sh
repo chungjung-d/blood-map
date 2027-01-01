@@ -10,7 +10,13 @@ trap 'rm -rf "$made"' EXIT
 name=${2%.tar.gz}
 name=${name%.zip}
 ending=
-case "$2" in *.zip) ending=.exe ;; esac
+case "$2" in
+    *.zip)
+        ending=.exe
+        # Blood unpacks with the tar that it finds, and only that of Windows opens zip files.
+        PATH="$(cygpath "$SYSTEMROOT")/System32:$PATH"
+        ;;
+esac
 
 mkdir -p "$made/$name/licenses"
 blood build --release bloodmap.render.main -o "$made/$name/blood-map$ending"
