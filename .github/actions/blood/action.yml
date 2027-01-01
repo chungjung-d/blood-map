@@ -21,7 +21,11 @@ runs:
         got=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
         test -n "$want" && test "$want" = "$got"
         case "$file" in
-          *.zip) unzip -q "$file" && cd bin ;;
+          *.zip)
+            # Windows has no unzip, but its own tar opens these.
+            "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$file"
+            cd bin
+            ;;
           *) tar -xzf "$file" ;;
         esac
         ./blood --version
