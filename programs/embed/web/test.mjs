@@ -40,5 +40,8 @@ assert.ok(Math.hypot(place[0] - again[0], place[1] - again[1]) < 1e-9)
 const [a, b, c, d, e, f, g, h, i] = core.over(moved, cam, 0, 0)
 const w = g * 300 + h * 400 + i
 assert.ok(Math.hypot((a * 300 + b * 400 + c) / w - 500, (d * 300 + e * 400 + f) / w - 250) < 1e-6)
+// What stands on the ground is not drawn out when the view is laid flat.
+const flat = core.over([...cam.slice(0, 4), 0, 0, 800, 600], cam, 0, 0)
+assert.ok(flat.every((v, i) => Math.abs(v / flat[8] - (i % 4 ? 0 : 1)) < 1e-9))
 map.free()
 console.log('ok')
