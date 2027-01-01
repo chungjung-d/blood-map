@@ -9,6 +9,8 @@ const TABLE_WIDTH = 1024, SHEET = 2048, OWN = 24, NOTHING = 0xffffffff
 const COPIES = 5
 /** What was not drawn on for this many pictures is given back. */
 const IDLE = 60
+/** A picture drawn aside that has more pixels than this is for a fine screen, where two samples a pixel do. */
+const FINE = 4e6
 /** Groups within such a picture have targets of their own, from this one on. */
 const WITHIN = 16
 /** Programs that most maps need, in the order they do. */
@@ -193,13 +195,14 @@ export class Card {
   /** Surfaces to draw on, and the pictures named, which have `levels` of smaller copies and what is drawn is copied to. */
   #surface(width, height, depth, point, names, levels = 1) {
     const { gl } = this
+    const samples = levels > 1 && width * height > FINE ? Math.min(this.samples, 2) : this.samples
     const buffer = format => {
       const b = gl.createRenderbuffer()
       gl.bindRenderbuffer(gl.RENDERBUFFER, b)
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, format, width, height)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
       return b
     }
-    const it = { width, height, names, last: this.turns, frame: gl.createFramebuffer(), color: buffer(gl.RGBA8), depth: buffer(depth) }
+    const it = { width, height, samples, names, last: this.turns, frame: gl.createFramebuffer(), color: buffer(gl.RGBA8), depth: buffer(depth) }
     gl.bindFramebuffer(gl.FRAMEBUFFER, it.frame)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, it.color)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, it.depth)
@@ -454,9 +457,10 @@ export class Card {
   /** Bytes that everything on the card takes, about. */
   get memory() {
     const { drawingBufferWidth: w, drawingBufferHeight: h } = this.gl
-    // A colour, and how near it is, for every sample, and a picture or two of what came of them.
-    const picture = (w, h, more) => w * h * (Math.max(this.samples, 1) * 8 + more)
-    return this.bytes + picture(w, h, 4) + this.targets.reduce((n, t) => n + picture(t.width, t.height, 8), 0) + [...this.asides.values()].reduce((n, t) => n + picture(t.width, t.height, 5.4), 0)
+    // Every sample has a colour and how near it is, aside only a colour and a count, and then there is what came of them.
+    const picture = (w, h, samples, each, more) => w * h * (Math.max(samples, 1) * each + more)
+    const all = (of, each, more) => of.reduce((n, t) => n + picture(t.width, t.height, t.samples, each, more), 0)
+    return this.bytes + picture(w, h, this.samples, 8, 4) + all(this.targets, 8, 8) + all([...this.asides.values()], 5, 5.4)
   }
 
   /** Gives everything back. */
