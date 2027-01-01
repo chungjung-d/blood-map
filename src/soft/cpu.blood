@@ -21,7 +21,7 @@ priv fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
 
 /// One band's working state: rows `top..top + h` of a picture `w` wide. When it is `layered` there
 /// are several solid groups, and `past` says how near those painted so far come.
-pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain>, layered: bool, past: Vec<f32> }
+pub struct Band { pub w: u64, pub h: u64, pub top: u64, pub mask: Mask, saved: Vec<Saved>, solid: Solid, pub floor: Vec<Floor>, pub grains: Vec<Grain>, layered: bool, past: Vec<f32>, line: Vec<f32> }
 
 /// Where the faces of a solid group collect: allocated once, and cleared only where touched.
 pub struct Solid { px: Vec<u32>, depth: Vec<Front>, top: u64, bottom: u64, veiled: bool }
@@ -293,6 +293,11 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
                         if a > 0 { px[y * w + x] = over(px[y * w + x], src, std.num.min(a, 256)) }
                     }
                 }
+                return
+            }
+            if inv.b == 0.0 && inv.d == 0.0 && inv.a > 0.0 {
+                let (u, v) = inv.apply(x0.to_f64() + 0.5, y0.to_f64() + 0.5 + top)
+                letter(mut px, w, assets.glyphs[glyph], Letter { u, v, du: inv.a, dv: inv.e, src, alpha, steps, rim: shade }, x0, y0, x1, y1, mut b.line)
                 return
             }
             for y in y0..y1 {
@@ -640,7 +645,7 @@ priv struct Rim { grow: f32, half: f32, hollow: bool }
 priv fn Rim.new(grow: f64, blur: f64, hollow: bool) -> Rim { Rim { grow: grow.to_f32(), half: if blur > 0.0 { (blur * 1.19 + 0.8).to_f32() } else { 0.0 }, hollow } }
 
 /// How much of a pixel `d` pixels inside the edge is covered.
-priv fn Rim.at(r: Rim, d: f32) -> f32 {
+fn Rim.at(r: Rim, d: f32) -> f32 {
     let c = if r.half > 0.0 {
         let t = std.f32.clamp((d + r.grow + r.half) / (2.0 * r.half), 0.0, 1.0)
         t * t * (3.0 - 2.0 * t)
@@ -676,7 +681,7 @@ priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets
     let h = rows.len() / w
     let y0 = top.to_f32()
     let y1 = (top + h).to_f32()
-    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [], layered, past: [] }
+    let b = Band { w, h, top, mask: Mask.new(w, h), saved: [], solid: Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false }, floor: [], grains: [], layered, past: [], line: [] }
     // A command that was cut up is put back together before it runs.
     let split: Vec<u32> = []
     let last: u32 = 0
