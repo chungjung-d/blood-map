@@ -1,0 +1,133 @@
+// The WebAssembly half of a map, as functions with strings and arrays. Everything happens when it is called; whoever
+// calls fetches what `asks` names. Runs in pages, workers and Node.
+
+/** Makes the module at `source`, a compiled `WebAssembly.Module` or its bytes, ready. */
+export async function load(source) {
+  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source)
+  const { exports } = await WebAssembly.instantiate(module, {})
+  exports.__wasm_call_ctors?.()
+  return new Core(exports)
+}
+
+class Core {
+  constructor(exports) {
+    this.x = exports
+    this.text = new TextEncoder()
+    this.back = new TextDecoder()
+  }
+
+  /** Runs `f` with pointers to copies of `parts`, which are strings, byte arrays or numbers of bytes. */
+  lend(parts, f) {
+    const bytes = parts.map(p => (typeof p === 'string' ? this.text.encode(p) : p))
+    const sizes = bytes.map(b => (typeof b === 'number' ? b : b.byteLength))
+    const at = sizes.map(n => this.x.blood_alloc(Math.max(n, 1), 16) >>> 0)
+    if (at.includes(0)) throw new Error('out of memory')
+    bytes.forEach((b, i) => {
+      if (typeof b !== 'number') new Uint8Array(this.x.memory.buffer, at[i], sizes[i]).set(new Uint8Array(b.buffer, b.byteOffset, b.byteLength))
+    })
+    try {
+      return f(...at.flatMap((p, i) => [p, sizes[i]]))
+    } finally {
+      at.forEach((p, i) => this.x.blood_free(p, Math.max(sizes[i], 1)))
+    }
+  }
+
+  /** A copy of `n` numbers at `p`. */
+  numbers(p, n) {
+    return Array.from(new Float64Array(this.x.memory.buffer, p, n))
+  }
+
+  /** `cam` is `[lng, lat, zoom, bearing, pitch, roll, width, height]` in what follows, `round` how much of a ball the
+   * world is. The place on the ground under a point of the view, or nothing where that is sky. */
+  grip(cam, round, x, y) {
+    return this.lend([new Float64Array(cam), 16], (c, n, out, size) => (this.x.view_grip(c, n / 8, round, x, y, out, size / 8) ? this.numbers(out, 2) : undefined))
+  }
+
+  /** The view with `place`, from `grip`, under a point. */
+  drag(cam, round, place, x, y) {
+    return this.lend([new Float64Array(cam)], (c, n) => (this.x.view_drag(c, n / 8, round, place[0], place[1], x, y), this.numbers(c, 8)))
+  }
+
+  /** The view `by` levels closer, with what is under a point staying there. */
+  zoom(cam, round, by, x, y) {
+    return this.lend([new Float64Array(cam)], (c, n) => (this.x.view_zoom(c, n / 8, round, by, x, y), this.numbers(c, 8)))
+  }
+
+  /** A 3 by 3 matrix, row by row, that lays the picture of `seen` (drawn `margin` pixels larger all around) into `cam`. */
+  over(cam, seen, margin, round) {
+    return this.lend([new Float64Array(cam), new Float64Array(seen), 72], (c, n, s, m, out, size) =>
+      this.x.view_over(c, n / 8, s, m / 8, margin, round, out, size / 8) ? this.numbers(out, 9) : undefined)
+  }
+
+  /** A map in the style at `url`. */
+  open(url, options = {}) {
+    const h = this.lend([url, JSON.stringify(options)], (u, n, o, m) => this.x.map_new(u, n, o, m))
+    if (!h) throw new Error('no room for another map')
+    return new Map_(this, h)
+  }
+}
+
+class Map_ {
+  constructor(core, handle) {
+    this.core = core
+    this.x = core.x
+    this.h = handle
+  }
+
+  answer(n) {
+    return this.core.lend([n], (p, size) => (this.x.map_answer(this.h, p, n), this.core.back.decode(new Uint8Array(this.x.memory.buffer, p, n))))
+  }
+
+  size(width, height, scale) {
+    this.scale = scale
+    this.x.map_size(this.h, width, height, scale)
+  }
+
+  look([lng, lat, zoom, bearing, pitch, roll]) {
+    this.x.map_look(this.h, lng, lat, zoom, bearing, pitch, roll)
+  }
+
+  /** The addresses to fetch that were not named before. */
+  asks(now) {
+    const n = this.x.map_asks(this.h, now)
+    return n ? this.answer(n).split('\n') : []
+  }
+
+  /** What came from `url`. `status` is 0 if nothing did. */
+  give(url, bytes, status) {
+    this.core.lend([url, bytes], (u, n, b, m) => this.x.map_give(this.h, u, n, b, m, status))
+  }
+
+  /** Works one thing that was fetched into the map. */
+  take() {
+    return this.x.map_take(this.h) === 1
+  }
+
+  /** Draws the map `margin` pixels larger all around. */
+  draw(now, margin, width, height) {
+    const w = Math.round((width + margin * 2) * this.scale)
+    const h = Math.round((height + margin * 2) * this.scale)
+    return this.core.lend([w * h * 4], (p, n) => {
+      this.x.map_draw(this.h, now, margin, p, n)
+      return { width: w, height: h, data: new Uint8ClampedArray(this.x.memory.buffer.slice(p, p + n)) }
+    })
+  }
+
+  state() {
+    return JSON.parse(this.answer(this.x.map_state(this.h)))
+  }
+
+  find(x, y) {
+    return JSON.parse(this.answer(this.x.map_find(this.h, x, y)))
+  }
+
+  /** Changes the style: `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */
+  change(what) {
+    const n = this.core.lend([JSON.stringify(what)], (p, size) => this.x.map_change(this.h, p, size))
+    if (n) throw new Error(this.answer(n))
+  }
+
+  free() {
+    this.x.map_free(this.h)
+  }
+}

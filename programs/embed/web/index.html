@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Blood Map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+    <style>
+      html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; }
+      #map { position: fixed; inset: 0; }
+      #keys { position: fixed; top: 12px; right: 12px; display: flex; flex-direction: column; background: #fffffff0; border-radius: 6px; box-shadow: 0 1px 4px #0003; overflow: hidden; }
+      #keys button { width: 34px; height: 34px; border: 0; background: none; font: 16px system-ui, sans-serif; color: #333; cursor: pointer; }
+      #keys button:hover { background: #0001; }
+      #about { position: fixed; left: 12px; bottom: 12px; max-width: 320px; padding: 6px 9px; background: #ffffffe6; border-radius: 5px; color: #333; white-space: pre-line; }
+      #about:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <div id="keys">
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="out" aria-label="Zoom out">−</button>
+      <button id="north" aria-label="Reset north and tilt">N</button>
+      <button id="tilt" aria-label="Toggle tilt">3D</button>
+      <button id="globe" aria-label="Toggle globe">◍</button>
+    </div>
+    <div id="about" role="status"></div>
+    <script type="module">
+      import { BloodMap } from './blood-map.mjs'
+
+      // `?style=address` shows another style, and `#zoom/latitude/longitude/bearing/pitch` another place.
+      const asked = new URLSearchParams(location.search)
+      const [zoom, lat, lng, bearing, pitch] = location.hash.slice(1).split('/').map(Number)
+      const $ = id => document.getElementById(id)
+      const map = new BloodMap($('map'), {
+        style: asked.get('style') ?? 'https://tiles.openfreemap.org/styles/liberty',
+        ...(Number.isFinite(lng) ? { center: [lng, lat], zoom, bearing: bearing || 0, pitch: pitch || 0 } : { center: [126.978, 37.5665], zoom: 14 }),
+      })
+      $('in').onclick = () => map.zoomBy(1)
+      $('out').onclick = () => map.zoomBy(-1)
+      $('north').onclick = () => map.easeTo({ bearing: 0, pitch: 0 })
+      $('tilt').onclick = () => map.easeTo({ pitch: map.view.pitch > 1 ? 0 : 60 })
+      let round = false
+      $('globe').onclick = () => map.change({ do: 'set_projection', value: { type: (round = !round) ? 'globe' : 'mercator' } })
+      map.addEventListener('move', () => {
+        clearTimeout(map.noted)
+        map.noted = setTimeout(() => {
+          const { center, zoom, bearing, pitch } = map.view
+          history.replaceState(null, '', `#${[zoom.toFixed(2), center[1].toFixed(5), center[0].toFixed(5), bearing.toFixed(1), pitch.toFixed(1)].join('/')}`)
+        }, 200)
+      })
+      map.addEventListener('click', async ({ detail: { x, y } }) => {
+        const [top] = await map.featuresAt(x, y)
+        $('about').textContent = top ? [top.layer, ...Object.entries(top.properties).filter(([k]) => !k.startsWith('name:')).slice(0, 9).map(([k, v]) => `${k}: ${v}`)].join('\n') : ''
+      })
+      window.map = map
+    </script>
+  </body>
+</html>

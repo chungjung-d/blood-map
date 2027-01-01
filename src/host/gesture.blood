@@ -1,5 +1,5 @@
 /// Turning pointer, wheel and key input into camera moves. Knows nothing about windows.
-namespace bloodmap.app
+namespace bloodmap.host
 
 /// What a held button does while the pointer moves.
 @derive(Copy)

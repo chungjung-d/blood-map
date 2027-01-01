@@ -32,7 +32,7 @@ priv enum Msg { Input(ui.InputEvent), Zoom(f64), North, Tilt, Globe, Pan { dx: f
 
 priv struct State {
     cam: bloodmap.scene.Camera
-    grab: Grab = .None
+    grab: bloodmap.host.Grab = .None
     /// The latest picture's timing and outstanding downloads, for the corner readout.
     ms: f64 = 0.0
     waiting: u64 = 0
@@ -46,7 +46,8 @@ priv struct State {
     asks: Option<(f64, f64)> = .None
     /// Whether the world is to become a globe or flat, when somebody just asked for that.
     globe: Option<bool> = .None
-    /// What the picture shows, and how it lies in the window.
+    /// The picture, what it shows, and how it lies in the window.
+    image: ui.ImageId = ui.ImageId.external(SLOT)
     seen: bloodmap.scene.Camera
     lie: bloodmap.scene.Lie = bloodmap.scene.Lie { x: 0.0, y: 0.0, scale: 1.0 }
     /// What keeps the map from opening. Empty once it is open.
@@ -56,7 +57,7 @@ priv struct State {
     pressed_y: f64 = 0.0
 }
 
-priv fn State.hold(s: State) -> Hold { Hold { cam: s.cam, round: s.round } }
+priv fn State.hold(s: State) -> bloodmap.host.Hold { bloodmap.host.Hold { cam: s.cam, round: s.round } }
 
 const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
@@ -73,7 +74,7 @@ priv fn picture(s: State, mut v: ui.View<Msg>) {
     let more = std.f32.max(-y, 0.0)
     v.row("ground", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v =>
         v.col("sheet", ui.Box { w: .Fixed(size.w), h: .Fixed(h + more * 2.0), pad: ui.Insets { top: y + more } }) { mut v =>
-            v.image("map", size, ui.ImageId.external(SLOT))
+            v.image("map", size, s.image)
             v.describe_image("Map")
         }
         v.margin_x(x, 0.0)
@@ -101,13 +102,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("keys", ui.Box { w: .Fixed(34.0), style: card }) { mut v =>
                     v.button_box("in", "+", .Fill, .Fixed(32.0), key, .Zoom(1.0))
                     v.describe_label("Zoom in")
-                    v.button_box("out", "−", .Fill, .Fixed(32.0), key, .Zoom(-1.0))
+                    v.button_box("out", "-", .Fill, .Fixed(32.0), key, .Zoom(-1.0))
                     v.describe_label("Zoom out")
                     v.button_box("north", "N", .Fill, .Fixed(32.0), key, .North)
                     v.describe_label("Reset north and tilt")
                     v.button_box("tilt", "3D", .Fill, .Fixed(32.0), key, .Tilt)
                     v.describe_label("Toggle tilt")
-                    v.button_box("globe", "◍", .Fill, .Fixed(32.0), key, .Globe)
+                    v.button_box("globe", "G", .Fill, .Fixed(32.0), key, .Globe)
                     v.describe_label("Toggle globe")
                 }
             }
@@ -157,7 +158,7 @@ priv fn input(mut s: State, e: ui.InputEvent) {
         }
         .Move => match s.grab {
             .Pan(p) => { s.cam = s.hold().dragged(p, x, y) }
-            .Turn { .. } => { s.cam = turned(s.cam, s.grab, x, y) }
+            .Turn { .. } => { s.cam = bloodmap.host.turned(s.cam, s.grab, x, y) }
             .None => ()
         }
         .Up { .. } => {
@@ -264,7 +265,9 @@ priv fn window_loop(
         }
         let got = shots.try_recv()
         if move got is .Ok(shot) {
-            let _ = sh.upload_external(SLOT, shot.rgba, shot.w, shot.h, .Rgba8)
+            // Not every system can keep one texture for pictures that come and go.
+            if s.image == ui.ImageId.external(SLOT) { if !sh.upload_external(SLOT, shot.rgba, shot.w, shot.h, .Rgba8) { s.image = ui.ImageId.none() } }
+            if s.image != ui.ImageId.external(SLOT) { s.image = sh.replace_image(s.image, shot.rgba, shot.w, shot.h) }
             if fly > 0.0 { flight.note(shot) }
             s.ms = shot.ms
             s.waiting = shot.waiting
@@ -320,31 +323,6 @@ priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
 }
 
 priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
-
-priv fn credits(style: bloodmap.style.Style) -> str {
-    let out = ""
-    for s in style.sources {
-        let text = plain(s.attribution)
-        if text.is_empty() || out.contains(text) { continue }
-        out = if out.is_empty() { text } else { "$out  $text" }
-    }
-    out
-}
-
-/// Attribution text without its HTML tags.
-priv fn plain(html: str) -> str {
-    let out = ""
-    // Every tag ends at `>`; what follows it up to the next `<` is text.
-    for part in html.split("<") {
-        let end: Option<u64> = try part.find_from(">", 0)
-        out = if end is .Some(i) { "$out${part[i + 1..]}" } else if out.is_empty() { part.clone() } else { "$out<$part" }
-    }
-    out.replace("&copy;", "©").replace("&nbsp;", " ").trim()
-}
-
-test "attribution loses its markup" {
-    assert plain("<a href=\"https://x.org\">&copy; OpenMapTiles</a> Data") == "© OpenMapTiles Data"
-}
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost } {

@@ -1,0 +1,306 @@
+// A map in a web page.
+//
+//   import { BloodMap } from './blood-map.mjs'
+//   const map = new BloodMap(document.querySelector('#map'), { style: 'https://tiles.openfreemap.org/styles/liberty' })
+//
+// The map is drawn on a thread of its own. Until a new picture is there, the page moves, turns and tilts the last one.
+import { load } from './map.mjs'
+
+const here = new URL('.', import.meta.url)
+let compiled
+
+/** How fast a throw fades: the share of its speed that is left after a second. */
+const FADE = 0.02
+
+export class BloodMap extends EventTarget {
+  /**
+   * `options`: `style`, the address of a MapLibre style, and where to start, `center` as `[longitude, latitude]`,
+   * `zoom`, `bearing`, `pitch`, by default where the style does.
+   * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`.
+   */
+  constructor(container, options) {
+    super()
+    this.box = document.createElement('div')
+    this.box.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;touch-action:none;cursor:grab;outline:none;background:#ebebe6'
+    this.box.tabIndex = 0
+    this.box.setAttribute('role', 'application')
+    this.box.setAttribute('aria-label', 'Map')
+    this.canvas = document.createElement('canvas')
+    this.canvas.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform'
+    this.ink = this.canvas.getContext('bitmaprenderer')
+    this.credit = document.createElement('div')
+    this.credit.style.cssText = 'position:absolute;right:0;bottom:0;padding:2px 6px;font:11px system-ui,sans-serif;background:#ffffffcc;color:#333'
+    this.box.append(this.canvas, this.credit)
+    container.append(this.box)
+    this.round = 0
+    this.calls = new Map()
+    this.ready = this.#open(options)
+  }
+
+  async #open({ style, center, zoom, bearing, pitch }) {
+    compiled ??= WebAssembly.compileStreaming(fetch(new URL('blood-map.wasm', here)))
+    const module = await compiled
+    this.core = await load(module)
+    this.worker = new Worker(new URL('worker.mjs', here), { type: 'module' })
+    this.worker.onmessage = ({ data }) => this.#heard(data)
+    const url = new URL(style, location.href).href
+    this.worker.postMessage({ kind: 'open', module, url, options: { center, zoom, bearing, pitch }, ...this.#measure() })
+    new ResizeObserver(() => {
+      const size = this.#measure()
+      if (this.cam) this.#aim([...this.cam.slice(0, 6), size.width, size.height])
+      this.worker.postMessage({ kind: 'size', ...size })
+    }).observe(this.box)
+    this.#listen()
+    return new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+  }
+
+  #measure() {
+    return { width: Math.max(this.box.clientWidth, 1), height: Math.max(this.box.clientHeight, 1), scale: window.devicePixelRatio || 1 }
+  }
+
+  #heard(data) {
+    if (data.kind === 'opened') {
+      this.cam = data.cam
+      this.dispatchEvent(new Event('open'))
+    } else if (data.kind === 'picture') {
+      this.seen = data
+      this.round = data.round
+      const { picture, margin } = data
+      this.canvas.width = picture.width
+      this.canvas.height = picture.height
+      this.canvas.style.width = `${data.cam[6] + margin * 2}px`
+      this.canvas.style.height = `${data.cam[7] + margin * 2}px`
+      this.ink.transferFromImageBitmap(picture)
+      if (this.credit.textContent !== data.credit) this.credit.textContent = data.credit
+      this.#place()
+      this.dispatchEvent(new CustomEvent('picture', { detail: { took: data.took, waiting: data.waiting, notes: data.notes } }))
+    } else if (data.kind === 'trouble') {
+      this.credit.textContent = data.what
+      this.dispatchEvent(new CustomEvent('trouble', { detail: data.what }))
+    } else {
+      const call = this.calls.get(data.id)
+      this.calls.delete(data.id)
+      if (data.wrong) call.reject(new Error(data.wrong))
+      else call.resolve(data.found)
+    }
+  }
+
+  /** Lays the last picture where it belongs in the view as it is now. */
+  #place() {
+    const { cam, margin } = this.seen
+    const m = this.core.over(this.cam, cam, margin, this.round) ?? [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
+    const [a, b, c, d, e, f, g, h, i] = m.map(v => v / m[8])
+    this.canvas.style.transform = `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join()})`
+  }
+
+  /** Shows `cam`. The map counts as moving until nothing has come for a moment. */
+  #aim(cam) {
+    this.cam = cam
+    if (this.seen) this.#place()
+    clearTimeout(this.rest)
+    this.rest = setTimeout(() => this.worker.postMessage({ kind: 'look', cam: this.cam, moves: false, when: performance.now() }), 90)
+    if (!this.told) {
+      // Once for every picture on screen is enough.
+      this.told = requestAnimationFrame(() => {
+        this.told = 0
+        this.worker.postMessage({ kind: 'look', cam: this.cam, moves: true, when: performance.now() })
+      })
+    }
+    this.dispatchEvent(new Event('move'))
+  }
+
+  /** Where the map is: `{ center, zoom, bearing, pitch }`. */
+  get view() {
+    const [lng, lat, zoom, bearing, pitch] = this.cam
+    return { center: [lng, lat], zoom, bearing, pitch }
+  }
+
+  /** Goes to a place at once. What is left out stays. */
+  jumpTo({ center, zoom, bearing, pitch }) {
+    const c = this.cam
+    this.#aim([center?.[0] ?? c[0], center?.[1] ?? c[1], zoom ?? c[2], bearing ?? c[3], pitch ?? c[4], c[5], c[6], c[7]])
+  }
+
+  /** Goes there in `ms` milliseconds. */
+  easeTo(target, ms = 400) {
+    const from = this.cam
+    const to = [target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4]]
+    to[3] = from[3] + ((((to[3] - from[3]) % 360) + 540) % 360) - 180
+    this.#run(t => {
+      const k = Math.min(t / ms, 1)
+      const s = k * k * (3 - 2 * k)
+      this.#aim([...to.map((v, i) => from[i] + (v - from[i]) * s), from[5], from[6], from[7]])
+      return k < 1
+    })
+  }
+
+  /** Calls `step` with the time since now for every picture on screen, until it says no or something else starts. */
+  #run(step) {
+    const mine = (this.running = {})
+    const start = performance.now()
+    const next = () => {
+      if (this.running === mine && step(performance.now() - start)) requestAnimationFrame(next)
+    }
+    requestAnimationFrame(next)
+  }
+
+  #zoomAt(by, x, y) {
+    this.#aim(this.core.zoom(this.cam, this.round, by, x, y))
+  }
+
+  #glide(by, x, y) {
+    let done = 0
+    this.#run(t => {
+      const k = Math.min(t / 200, 1)
+      const s = by * k * (2 - k)
+      this.#zoomAt(s - done, x, y)
+      done = s
+      return k < 1
+    })
+  }
+
+  #listen() {
+    const held = new Map() // pointers that are down
+    let grab
+    let turn
+    let pinch
+    let trail = []
+    let pressed
+    const at = e => {
+      const r = this.box.getBoundingClientRect()
+      return [e.clientX - r.left, e.clientY - r.top]
+    }
+    const pair = () => {
+      const [a, b] = [...held.values()]
+      return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.hypot(b[0] - a[0], b[1] - a[1]), angle: Math.atan2(b[1] - a[1], b[0] - a[0]) }
+    }
+    const begin = () => {
+      if (held.size >= 2) {
+        pinch = { ...pair(), cam: this.cam }
+        pinch.place = this.core.grip(this.cam, this.round, pinch.x, pinch.y)
+        grab = undefined
+      } else if (held.size === 1) {
+        pinch = undefined
+        grab = this.core.grip(this.cam, this.round, ...[...held.values()][0])
+      }
+    }
+    const on = (name, f, how) => this.box.addEventListener(name, f, how)
+    on('pointerdown', e => {
+      if (!this.cam || e.target !== this.canvas && e.target !== this.box) return
+      this.running = undefined
+      this.box.setPointerCapture(e.pointerId)
+      const p = at(e)
+      held.set(e.pointerId, p)
+      pressed = p
+      trail = []
+      if (held.size === 1 && (e.button === 2 || e.ctrlKey)) turn = { p, cam: this.cam }
+      else begin()
+      this.box.style.cursor = 'grabbing'
+    })
+    on('pointermove', e => {
+      if (!held.has(e.pointerId)) return
+      const p = at(e)
+      held.set(e.pointerId, p)
+      if (turn) {
+        const c = [...turn.cam]
+        c[3] = (c[3] + (p[0] - turn.p[0]) * 0.5 + 360) % 360
+        c[4] = Math.min(Math.max(c[4] - (p[1] - turn.p[1]) * 0.4, 0), 85)
+        this.#aim(c)
+      } else if (pinch && held.size >= 2) {
+        const q = pair()
+        const c = [...pinch.cam]
+        c[2] = Math.min(Math.max(c[2] + Math.log2(q.far / pinch.far), -2), 22)
+        c[3] = (c[3] - ((q.angle - pinch.angle) * 180) / Math.PI + 720) % 360
+        this.#aim(pinch.place ? this.core.drag(c, this.round, pinch.place, q.x, q.y) : c)
+      } else if (grab) {
+        this.#aim(this.core.drag(this.cam, this.round, grab, ...p))
+        trail.push([performance.now(), ...p])
+        if (trail.length > 6) trail.shift()
+      }
+    })
+    const up = e => {
+      if (!held.delete(e.pointerId)) return
+      const p = at(e)
+      const click = pressed && Math.hypot(p[0] - pressed[0], p[1] - pressed[1]) < 4 && !turn && !pinch
+      if (held.size) return begin()
+      this.box.style.cursor = 'grab'
+      // Let go in full swing, the map flies on for a while.
+      const first = trail[0]
+      const last = trail.at(-1)
+      if (grab && first && performance.now() - last[0] < 50 && last[0] - first[0] > 5) {
+        const place = grab
+        const [vx, vy] = [(last[1] - first[1]) / (last[0] - first[0]), (last[2] - first[2]) / (last[0] - first[0])]
+        const reach = -1000 / Math.log(FADE)
+        if (Math.hypot(vx, vy) > 0.1) {
+          this.#run(t => {
+            const s = reach * (1 - FADE ** (t / 1000))
+            this.#aim(this.core.drag(this.cam, this.round, place, last[1] + vx * s, last[2] + vy * s))
+            return Math.hypot(vx, vy) * FADE ** (t / 1000) > 0.01
+          })
+        }
+      }
+      turn = pinch = grab = undefined
+      if (click) this.dispatchEvent(new CustomEvent('click', { detail: { x: p[0], y: p[1], place: this.core.grip(this.cam, this.round, ...p) } }))
+    }
+    on('pointerup', up)
+    on('pointercancel', up)
+    on('contextmenu', e => e.preventDefault())
+    on('dblclick', e => this.cam && this.#glide(e.shiftKey ? -1 : 1, ...at(e)))
+    on('wheel', e => {
+      e.preventDefault()
+      if (!this.cam) return
+      this.running = undefined
+      const lines = e.deltaMode === 1 ? 40 : 1
+      // Pinching on a trackpad comes as a wheel with Ctrl.
+      this.#zoomAt(Math.min(Math.max((-e.deltaY * lines) / (e.ctrlKey ? 60 : 300), -1), 1), ...at(e))
+    }, { passive: false })
+    on('keydown', e => {
+      if (!this.cam) return
+      const [, , , bearing, pitch, , w, h] = this.cam
+      const middle = [w / 2, h / 2]
+      const pan = (dx, dy) => {
+        const place = this.core.grip(this.cam, this.round, ...middle)
+        if (place) this.#run(t => (this.#aim(this.core.drag(this.cam, this.round, place, middle[0] + dx * Math.min(t / 200, 1), middle[1] + dy * Math.min(t / 200, 1))), t < 200))
+      }
+      const does = {
+        '+': () => this.#glide(1, ...middle),
+        '=': () => this.#glide(1, ...middle),
+        '-': () => this.#glide(-1, ...middle),
+        ArrowLeft: () => (e.shiftKey ? this.easeTo({ bearing: bearing - 15 }) : pan(120, 0)),
+        ArrowRight: () => (e.shiftKey ? this.easeTo({ bearing: bearing + 15 }) : pan(-120, 0)),
+        ArrowUp: () => (e.shiftKey ? this.easeTo({ pitch: Math.min(pitch + 10, 85) }) : pan(0, 120)),
+        ArrowDown: () => (e.shiftKey ? this.easeTo({ pitch: Math.max(pitch - 10, 0) }) : pan(0, -120)),
+      }[e.key]
+      if (!does) return
+      e.preventDefault()
+      does()
+    })
+  }
+
+  zoomBy(by) {
+    this.#glide(by, this.cam[6] / 2, this.cam[7] / 2)
+  }
+
+  #call(kind, what) {
+    return new Promise((resolve, reject) => {
+      const id = (this.last = (this.last ?? 0) + 1)
+      this.calls.set(id, { resolve, reject })
+      this.worker.postMessage({ kind, id, ...what })
+    })
+  }
+
+  /** The features at a point of the view, topmost first. */
+  featuresAt(x, y) {
+    return this.#call('find', { x, y })
+  }
+
+  /** Changes the style, for instance `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */
+  change(what) {
+    return this.#call('change', { what })
+  }
+
+  remove() {
+    this.worker?.postMessage({ kind: 'close' })
+    this.box.remove()
+  }
+}

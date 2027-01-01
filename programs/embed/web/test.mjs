@@ -1,0 +1,44 @@
+// Draws a map with what was built, without a browser: node programs/embed/web/test.mjs
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { load } from './map.mjs'
+
+const core = await load(await readFile(new URL('blood-map.wasm', import.meta.url)))
+const style = {
+  version: 8,
+  sources: { land: { type: 'geojson', data: 'land.json' } },
+  layers: [
+    { id: 'sea', type: 'background', paint: { 'background-color': '#0000ff' } },
+    { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': '#00ff00' } },
+  ],
+}
+const files = {
+  'https://m.org/style.json': style,
+  'https://m.org/land.json': { type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } },
+}
+const map = core.open('https://m.org/style.json', { center: [0, 0], zoom: 1 })
+map.size(200, 100, 2)
+for (let asks; (asks = map.asks(0)).length; ) {
+  for (const url of asks) map.give(url, new TextEncoder().encode(JSON.stringify(files[url])), 200)
+  while (map.take());
+}
+const { width, height, data } = map.draw(0, 0, 200, 100)
+const at = (x, y) => [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 4)]
+assert.deepEqual([width, height], [400, 200])
+assert.deepEqual(at(50, 100), [0, 0, 255, 255])
+assert.deepEqual(at(350, 100), [0, 255, 0, 255])
+assert.equal(map.find(175, 50)[0].properties.name, '땅')
+map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
+assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
+
+// Moving the view: what is taken hold of stays under the pointer.
+const cam = [126.978, 37.5665, 14, 30, 40, 0, 800, 600]
+const place = core.grip(cam, 0, 300, 400)
+const moved = core.drag(cam, 0, place, 500, 250)
+const again = core.grip(moved, 0, 500, 250)
+assert.ok(Math.hypot(place[0] - again[0], place[1] - again[1]) < 1e-9)
+const [a, b, c, d, e, f, g, h, i] = core.over(moved, cam, 0, 0)
+const w = g * 300 + h * 400 + i
+assert.ok(Math.hypot((a * 300 + b * 400 + c) / w - 500, (d * 300 + e * 400 + f) / w - 250) < 1e-6)
+map.free()
+console.log('ok')

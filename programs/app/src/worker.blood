@@ -238,7 +238,7 @@ pub fn draw_loop(
         last = .Some(view)
         due = .Some(if view == c { now } else { moved + STILL })
         // A bounded channel: waits here when the window is behind.
-        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: credits(e.world.style) })
+        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: e.world.style.credits() })
     }
 }
 
