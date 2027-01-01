@@ -1,4 +1,4 @@
-/// The two threads behind the window: one draws, one loads. Neither ever blocks the other.
+/// The threads behind the window: one opens the style, one draws, and several load. None ever blocks another.
 namespace bloodmap.app
 
 /// What the drawing thread reacts to.
@@ -11,16 +11,27 @@ pub enum Event {
     Wrap(bool)
     /// Data arrived, one answer per need. `batch` counts up from 1.
     Arrived { needs: Vec<bloodmap.host.Need>, got: Vec<bloodmap.host.Loaded>, batch: u64 }
+    /// The style turned out to be another by now.
+    Replace(bloodmap.host.Engine)
 }
 
-/// What the loading thread should fetch, replacing any earlier wish. `seen` is the last batch the
+/// What the window learns from whoever opens the style: where to start, or what is wrong.
+pub enum Begin { At(bloodmap.scene.Camera), Trouble(str) }
+
+/// What whoever hands out the loading has to deal with.
+pub enum Errand { Wish(Wish), Done { needs: Vec<bloodmap.host.Need>, got: Vec<bloodmap.host.Loaded> } }
+
+/// Work for one loading thread.
+pub struct Job { pub needs: Vec<bloodmap.host.Need>, pub how: bloodmap.host.Recipe }
+
+/// What the loading threads should fetch, replacing any earlier wish. `seen` is the last batch the
 /// drawing thread had taken in when it asked.
 pub struct Wish { pub needs: Vec<bloodmap.host.Need>, pub how: bloodmap.host.Recipe, pub seen: u64 }
 
 /// A finished picture, ready to upload, with the camera it shows. `round` is how much of a ball the
-/// world is in it, `about` what was found where somebody asked, and `moving` whether the picture
-/// goes on changing by itself.
-pub struct Shot { pub cam: bloodmap.scene.Camera, pub rgba: Vec<u8>, pub w: u64, pub h: u64, pub ms: f64, pub waiting: u64, pub round: f64, pub about: Vec<str>, pub moving: bool }
+/// world is in it, `about` what was found where somebody asked, `moving` whether the picture
+/// goes on changing by itself, and `credit` whom its data comes from.
+pub struct Shot { pub cam: bloodmap.scene.Camera, pub rgba: Vec<u8>, pub w: u64, pub h: u64, pub ms: f64, pub waiting: u64, pub round: f64, pub about: Vec<str>, pub moving: bool, pub credit: str }
 
 /// Properties shown of a feature at most.
 const LINES: u64 = 9
@@ -47,6 +58,9 @@ priv fn queued<T: std.Portable>(ch: std.sync.Channel<T>) -> Option<T> {
 
 /// A picture drawn while the map moves should take no longer than this, in milliseconds.
 const BUDGET: f64 = 13.0
+/// How long to wait before asking again for what the network did not deliver, at first and at most, in milliseconds.
+const FIRST_PAUSE: f64 = 1000.0
+const LAST_PAUSE: f64 = 30_000.0
 /// The map counts as still after this long without a new camera, in milliseconds.
 const STILL: u64 = 70
 
@@ -85,7 +99,7 @@ priv enum Half { List(bloodmap.gfx.List), Needs(Vec<bloodmap.host.Need>) }
 pub fn draw_loop(
     engines: std.sync.Channel<bloodmap.host.Engine>,
     events: std.sync.Channel<Event>,
-    wishes: std.sync.Channel<Wish>,
+    errands: std.sync.Channel<Errand>,
     shots: std.sync.Channel<Shot>,
 ) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock } {
     let handed: Option<bloodmap.host.Engine> = try engines.recv()
@@ -101,10 +115,23 @@ pub fn draw_loop(
     let restless = false
     let clock = std.time.Timer.start()
     let about: Vec<str> = []
+    // When to ask again for what the network did not deliver, and how long to wait the time after that.
+    let again: Option<f64> = .None
+    let pause = FIRST_PAUSE
     loop {
         let next: Option<Event> = .None
         let soon = e.next_picture()
-        if rough || restless || soon.is_some() {
+        let due = clock.elapsed_ns().to_f64() / 1.0e6
+        if again is .Some(t) {
+            if t <= due {
+                e.retry()
+                again = .None
+                pause = std.f64.min(pause * 2.0, LAST_PAUSE)
+            }
+        } else if e.is_lacking() { again = .Some(due + pause) } else { pause = FIRST_PAUSE }
+        if again is .Some(t) && !rough && !restless && soon.is_none() {
+            if move events.recv_timeout((std.f64.clamp(t - due, 1.0, LAST_PAUSE) * 1.0e6).to_u64()) is .Ok(e) { next = .Some(move e) }
+        } else if rough || restless || soon.is_some() {
             // Silence is an answer too: time for the full picture, or for the next one.
             let wait = if restless { 2.0 } else if soon is .Some(ms) { std.f64.clamp(ms + e.world.now - clock.elapsed_ns().to_f64() / 1.0e6, 1.0, STILL.to_f64()) } else { STILL.to_f64() }
             match move events.recv_timeout((wait * 1.0e6).to_u64()) {
@@ -126,6 +153,7 @@ pub fn draw_loop(
                     }
                 }
                 .Some(.Wrap(round)) => e.set_globe(round)
+                .Some(.Replace(other)) => { e = other }
                 .Some(.Ask { cam: c, x, y }) => { about = described(e, c, x, y) }
                 .Some(.Arrived { needs, got, batch }) => {
                     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
@@ -153,7 +181,7 @@ pub fn draw_loop(
                 .List(l) => { list = move l }
                 .Needs(needs) => {
                     waiting = needs.len()
-                    if waiting > 0 { let _ = wishes.send(Wish { needs, how: e.recipe(), seen }) }
+                    if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
                 }
             }
         }
@@ -164,46 +192,138 @@ pub fn draw_loop(
         rough = part < 1.0
         // A bounded channel: waits here when the window is behind.
         restless = e.world.is_restless()
-        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round: e.world.roundness(view), about: about.clone(), moving: restless || e.next_picture().is_some() })
+        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round: e.world.roundness(view), about: about.clone(), moving: restless || e.next_picture().is_some(), credit: credits(e.world.style) })
     }
 }
 
-/// Needs fetched together: few enough that new wishes take over quickly.
-const BATCH: u64 = 8
+/// Threads that load. Waiting for a server takes no processor, so there are more than one would draw with.
+pub const LOADERS: u64 = 16
+/// Letters drawn together: reading a font is most of the work.
+const LETTERS: u64 = 64
 
-/// Fetches the newest wish, a batch at a time, until `wishes` closes.
-pub fn load_loop(wishes: std.sync.Channel<Wish>, events: std.sync.Channel<Event>) needs { bloodmap.host.Files, std.tasks.Tasks } {
+/// Hands out the newest wish piece by piece, the first things first, until `errands` closes: whenever a thread is free
+/// it gets what matters most by then. Letters that fonts are needed for go to the thread that keeps fonts.
+pub fn hand_out(errands: std.sync.Channel<Errand>, jobs: std.sync.Channel<Job>, letters: std.sync.Channel<Job>, events: std.sync.Channel<Event>) {
     let todo: Vec<bloodmap.host.Need> = []
     let how = bloodmap.host.Recipe.empty()
-    let fonts = bloodmap.host.Fonts.new()
-    let at: u64 = 0
     // Keys already delivered, by batch, until a wish shows they were taken in.
     let sent: Map<str, u64> = Map.new()
     let batch: u64 = 0
+    // Keys on their way.
+    let out: Set<str> = Set.new()
+    let free = LOADERS
+    let writing = false
     loop {
-        let next: Option<Wish> = if at >= todo.len() { try wishes.recv() } else { queued(wishes) }
+        let next: Option<Errand> = try errands.recv()
+        if next.is_none() { return }
         while next.is_some() {
             match move next {
-                .Some(w) => {
+                .Some(.Wish(w)) => {
                     sent.retain({ _, b => b > w.seen })
                     todo = w.needs
                     how = w.how
-                    at = 0
+                }
+                .Some(.Done { needs, got }) => {
+                    if is_writing(needs[0]) { writing = false } else { free += 1 }
+                    batch += 1
+                    for n in needs {
+                        out.remove(n.key)
+                        sent.insert(n.key.clone(), batch)
+                    }
+                    let _ = events.send(.Arrived { needs, got, batch })
                 }
                 .None => ()
             }
-            next = queued(wishes)
+            next = queued(errands)
         }
-        if wishes.is_closed() { return }
-        let needs: Vec<bloodmap.host.Need> = []
-        while at < todo.len() && needs.len() < BATCH {
-            if !sent.contains(todo[at].key) { needs.push(todo[at].clone()) }
-            at += 1
+        let words: Vec<bloodmap.host.Need> = []
+        for n in todo {
+            if free == 0 && (writing || words.len() == LETTERS) { break }
+            if sent.contains(n.key) || out.contains(n.key) { continue }
+            if is_writing(n) {
+                if writing || words.len() == LETTERS { continue }
+                words.push(n.clone())
+            } else {
+                if free == 0 { continue }
+                free -= 1
+                let _ = jobs.send(Job { needs: [n.clone()], how: how.clone() })
+            }
+            out.insert(n.key.clone())
         }
-        if needs.is_empty() { continue }
-        let got = bloodmap.host.fetch(needs.view_of(), how, mut fonts)
-        batch += 1
-        for n in needs { sent.insert(n.key.clone(), batch) }
-        let _ = events.send(.Arrived { needs, got, batch })
+        if !words.is_empty() {
+            writing = true
+            let _ = letters.send(Job { needs: words, how: how.clone() })
+        }
     }
+}
+
+/// Whether it takes a font to answer `n`.
+priv fn is_writing(n: bloodmap.host.Need) -> bool { n.what is .Group(_) || !n.fonts.is_empty() }
+
+/// Does `jobs` until there are no more.
+pub fn load_loop(jobs: std.sync.Channel<Job>, errands: std.sync.Channel<Errand>) needs { bloodmap.host.Files, std.tasks.Tasks } {
+    let fonts = bloodmap.host.Fonts.new()
+    loop {
+        let next: Option<Job> = try jobs.recv()
+        let .Some(job) = move next else { return }
+        let got = bloodmap.host.fetch(job.needs.view_of(), job.how, mut fonts)
+        let _ = errands.send(.Done { needs: job.needs, got })
+    }
+}
+
+/// How the map is to open.
+pub struct Start { pub url: str, pub look: bloodmap.host.Look, pub globe: bool, pub markers: u64 }
+
+priv fn Start.engine(s: Start, bytes: [u8]) -> Result<bloodmap.host.Engine, str> {
+    let read: Result<bloodmap.style.Style, bloodmap.style.Error> = try bloodmap.style.read(bytes)
+    match move read {
+        .Err(e) => .Err(e.message())
+        .Ok(style) => {
+            let e = bloodmap.host.Engine.around(s.url, move style)
+            e.hasty = true
+            e.world.dressed = true
+            if s.globe { e.set_globe(true) }
+            if s.markers > 0 { scatter(mut e, s.markers) }
+            .Ok(move e)
+        }
+    }
+}
+
+/// Opens the style and hands its engine to the drawing thread, from the copy on disk if there is one. If the network
+/// has another one by now, that one takes its place.
+pub fn open_loop(s: Start, engines: std.sync.Channel<bloodmap.host.Engine>, begins: std.sync.Channel<Begin>, events: std.sync.Channel<Event>) needs { bloodmap.host.Files, std.tasks.Tasks, std.sys.Clock } {
+    let pause: i64 = 500
+    loop {
+        let got = bloodmap.host.Files.load([s.url.clone()], .Fixed)
+        match got[0] {
+            .Ok(bytes) => {
+                match move s.engine(bytes) {
+                    .Ok(e) => match try s.look.camera(e.world.style, 1200, 800, 2.0) {
+                        .Ok(cam) => {
+                            let _ = begins.send(.At(cam))
+                            let _ = engines.send(move e)
+                        }
+                        .Err(x) => {
+                            let _ = begins.send(.Trouble(x.what.clone()))
+                            return
+                        }
+                    }
+                    .Err(why) => {
+                        let _ = begins.send(.Trouble("${s.url}: $why"))
+                        return
+                    }
+                }
+                break
+            }
+            .Err(x) => {
+                let _ = begins.send(.Trouble("${x.url}: ${x.why}"))
+                if x.is_final() { return }
+            }
+        }
+        let slept: Option<()> = try std.tasks.sleep(std.time.millis(pause))
+        if slept.is_none() { return }
+        pause = std.num.min(pause * 2, 30_000)
+    }
+    let news = bloodmap.host.Files.load([s.url.clone()], .Newer)
+    if news[0] is .Ok(bytes) { if move s.engine(bytes) is .Ok(e) { let _ = events.send(.Replace(move e)) } }
 }

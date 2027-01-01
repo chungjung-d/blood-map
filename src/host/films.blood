@@ -16,30 +16,6 @@ enum Started { Paused, Next, At(f64) }
 
 priv fn Playing.place(p: Playing, now: f64) -> f64 { if p.since is .At(t) { p.at + now - t } else { p.at } }
 
-/// Opens the first of a source's videos that can be decoded, and plays it from the start.
-fn Engine.open_film(mut e: Engine, s: bloodmap.style.Source) needs { Files } {
-    let why = "it has no address"
-    // A page offers the same video in several formats; WebM is the one that can be read here.
-    let urls: Vec<str> = [u.clone() for u in s.urls if u.contains(".webm")]
-    for u in s.urls { if !u.contains(".webm") { urls.push(u.clone()) } }
-    for u in urls {
-        let got: Result<Vec<u8>, LoadError> = try load_one(absolute(e.base, u), .Fixed)
-        match move got {
-            .Err(x) => { why = x.why.clone() }
-            .Ok(bytes) => match try bloodmap.film.Player.open(move bytes) {
-                .Err(x) => { why = x.message() }
-                .Ok(film) => {
-                    let _ = film.seek(0.0)
-                    e.show_picture(s.name, film.picture())
-                    e.films.push(Playing { source: s.name.clone(), film: move film, at: 0.0, since: .Next })
-                    return
-                }
-            }
-        }
-    }
-    e.notes.push("source `${s.name}` is a video that cannot be shown: $why")
-}
-
 /// Shows the pictures of the videos that belong to `now`.
 fn Engine.roll(mut e: Engine, now: f64) {
     let fresh: Vec<(str, bloodmap.gfx.Texture)> = []

@@ -69,7 +69,7 @@ priv fn save(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera, path: str)
 }
 
 priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio } fails { std.json.Bad, bloodmap.style.Error, bloodmap.host.LoadError, bloodmap.host.ControlError, std.sys.IoError, image.Error } {
-    let e = bloodmap.host.Engine.with_style("", bloodmap.style.read(std.bytes.of_str(STYLE))?)?
+    let e = bloodmap.host.Engine.around("", bloodmap.style.read(std.bytes.of_str(STYLE))?)
     let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.55, zoom: 11.0, width: 800, height: 600, scale: 2.0 }
 
     // Sources and layers come and go at any time; layers go on top, or below one that is named.
@@ -117,7 +117,6 @@ pub fn main() -> u8 {
                 bloodmap.host.ControlError.NoLayer { id } => complain("there is no layer $id"),
                 bloodmap.host.ControlError.NoSource { name } => complain("there is no source $name"),
                 bloodmap.host.ControlError.Bad { what } => complain("$what is not supported"),
-                bloodmap.host.ControlError.Load(l) => complain("${l.url}: ${l.why}"),
                 bloodmap.style.Error.Json { .. } | bloodmap.style.Error.NotV8 | bloodmap.style.Error.Missing { .. } => complain("the style is wrong"),
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot encode the picture"),
                 u => cli.report(u),
