@@ -189,7 +189,7 @@ pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) need
     // What lies flat on hills or a globe is drawn as a picture first.
     let cloth: Option<Shot> = if drape is .Some(d) { .Some(Shot { cam: d.cam, ground: d.ground, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale, air: still(air), ..shot.clone() }) } else { .None }
     let rim = w.rim(shown)
-    let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    let symbols: Vec<u64> = w.telling(shown, cam)
     list.restart(width.to_u64(), height.to_u64())
     list.tally = w.marks.overdraw
     // What takes longest starts first.
