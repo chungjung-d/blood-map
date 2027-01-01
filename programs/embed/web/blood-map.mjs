@@ -102,6 +102,7 @@ export class BloodMap extends EventTarget {
   /** The map went wrong in a way that it does not recover from. It starts over, the second time in a row without a
    * graphics card, and then not any more. */
   #broke(why) {
+    if (this.gone) return
     this.worker.terminate()
     this.breaks = performance.now() - this.began < SOON ? this.breaks + 1 : 1
     for (const call of this.calls.values()) call.reject(new Error(`the map broke down: ${why}`))
@@ -119,9 +120,12 @@ export class BloodMap extends EventTarget {
   }
 
   #heard(data) {
+    if (this.gone) return
     this.alive = true
     if (data.kind === 'opened') {
       this.cam = data.cam
+      if (this.early) this.jumpTo(this.early)
+      this.early = undefined
       this.dispatchEvent(new Event('open'))
     } else if (data.kind === 'picture') {
       this.seen = data
@@ -184,21 +188,31 @@ export class BloodMap extends EventTarget {
     })
   }
 
-  /** Where the map is: `{ center, zoom, bearing, pitch }`. */
+  /** Where the map is: `{ center, zoom, bearing, pitch }`. Until it is open, where it was told to be. */
   get view() {
+    if (!this.cam) {
+      const { center = [0, 0], zoom = 0, bearing = 0, pitch = 0 } = { ...this.options, ...this.early }
+      return { center, zoom, bearing, pitch }
+    }
     const [lng, lat, zoom, bearing, pitch] = this.cam
     return { center: [lng, lat], zoom, bearing, pitch }
   }
 
-  /** Goes to a place at once. What is left out stays. */
+  /** Goes to a place at once. What is left out stays. A map that is not open yet will open there. */
   jumpTo({ center, zoom, bearing, pitch }) {
     const c = this.cam
+    if (!c) {
+      const told = Object.entries({ center, zoom, bearing, pitch }).filter(([, value]) => value !== undefined)
+      this.early = { ...this.early, ...Object.fromEntries(told) }
+      return
+    }
     this.#aim([center?.[0] ?? c[0], center?.[1] ?? c[1], zoom ?? c[2], bearing ?? c[3], pitch ?? c[4], c[5], c[6], c[7]])
   }
 
-  /** Goes there in `ms` milliseconds. */
+  /** Goes there in `ms` milliseconds, or at once if the map is not open yet. */
   easeTo(target, ms = 400) {
     const from = this.cam
+    if (!from) return this.jumpTo(target)
     const to = [target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4]]
     to[3] = from[3] + ((((to[3] - from[3]) % 360) + 540) % 360) - 180
     this.#run(t => {
@@ -352,16 +366,20 @@ export class BloodMap extends EventTarget {
     })
   }
 
+  /** Zooms in by so many levels. Does nothing until the map is open. */
   zoomBy(by) {
+    if (!this.cam) return
     this.#glide(by, this.cam[6] / 2, this.cam[7] / 2)
   }
 
-  #call(kind, what) {
+  /** Asks the thread for something, once the map is open. */
+  async #call(kind, what) {
+    if (!this.cam && !this.dead) await this.ready
     return new Promise((resolve, reject) => {
       if (this.dead) return reject(new Error(this.dead))
       const id = (this.last = (this.last ?? 0) + 1)
       this.calls.set(id, { resolve, reject })
-      this.worker.postMessage({ kind, id, ...what })
+      this.worker?.postMessage({ kind, id, ...what })
     })
   }
 

@@ -80,15 +80,17 @@ export class BloodMap extends EventTarget {
   constructor(container: Element, options: BloodMapOptions)
   /** Resolves when the style is there. */
   readonly ready: Promise<this>
+  /** Until the map is open, where it was told to be. */
   readonly view: View
-  /** Goes to a place at once. What is left out stays. */
+  /** Goes to a place at once. What is left out stays. A map that is not open yet will open there. */
   jumpTo(target: Partial<View>): void
-  /** Goes there in `ms` milliseconds, 400 by default. */
+  /** Goes there in `ms` milliseconds, 400 by default, or at once if the map is not open yet. */
   easeTo(target: Partial<View>, ms?: number): void
+  /** Does nothing until the map is open. */
   zoomBy(levels: number): void
   /** The features at a point of the view, topmost first. */
   featuresAt(x: number, y: number): Promise<Feature[]>
-  /** Changes the style. */
+  /** Changes the style, as soon as the map is open. */
   change(what: Change): Promise<void>
   remove(): void
   addEventListener<K extends keyof BloodMapEvents>(type: K, listener: (event: BloodMapEvents[K]) => void, options?: boolean | AddEventListenerOptions): void
