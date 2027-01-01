@@ -28,6 +28,7 @@ assert.deepEqual([width, height], [400, 200])
 assert.deepEqual(at(50, 100), [0, 0, 255, 255])
 assert.deepEqual(at(350, 100), [0, 255, 0, 255])
 assert.equal(map.find(175, 50)[0].properties.name, '땅')
+assert.ok(map.memory >= width * height * 4)
 map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
 assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
 

@@ -27,6 +27,9 @@ let looked = 0
 let waiting = [] // addresses nobody fetches yet
 let flying = 0
 let queued = false
+const used = { busy: 0, bytes: 0, files: 0 } // milliseconds of work on this thread, and what was fetched
+let telling
+let told = 0
 const started = performance.now()
 const now = () => performance.now() - started
 
@@ -88,7 +91,19 @@ function soon() {
 const channel = new MessageChannel()
 channel.port1.onmessage = () => {
   queued = false
+  const start = performance.now()
   turn()
+  used.busy += performance.now() - start
+  tell()
+}
+
+/** Tells the page what the map takes, four times a second at most. */
+function tell() {
+  clearTimeout(telling)
+  const early = told + 250 - performance.now()
+  if (early > 0) return (telling = setTimeout(tell, early))
+  told = performance.now()
+  postMessage({ kind: 'used', ...used, memory: map.memory })
 }
 
 function fetchMore() {
@@ -98,7 +113,12 @@ function fetchMore() {
     if (!map.wants(url)) continue
     flying++
     fetch(url)
-      .then(async r => map.give(url, new Uint8Array(await r.arrayBuffer()), r.status), () => map.give(url, new Uint8Array(), 0))
+      .then(async r => {
+        const bytes = new Uint8Array(await r.arrayBuffer())
+        used.bytes += bytes.length
+        used.files++
+        map.give(url, bytes, r.status)
+      })
       .catch(() => map.give(url, new Uint8Array(), 0))
       .finally(() => {
         flying--

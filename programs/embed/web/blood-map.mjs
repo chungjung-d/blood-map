@@ -16,7 +16,8 @@ export class BloodMap extends EventTarget {
   /**
    * `options`: `style`, the address of a MapLibre style, and where to start, `center` as `[longitude, latitude]`,
    * `zoom`, `bearing`, `pitch`, by default where the style does.
-   * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`.
+   * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
+   * taken so far: `busy` milliseconds of its thread, `memory` bytes, and `files` with `bytes` of data, unpacked.
    */
   constructor(container, options) {
     super()
@@ -74,6 +75,9 @@ export class BloodMap extends EventTarget {
       if (this.credit.textContent !== data.credit) this.credit.textContent = data.credit
       this.#place()
       this.dispatchEvent(new CustomEvent('picture', { detail: { took: data.took, waiting: data.waiting, notes: data.notes } }))
+    } else if (data.kind === 'used') {
+      const { kind, ...used } = data
+      this.dispatchEvent(new CustomEvent('used', { detail: used }))
     } else if (data.kind === 'trouble') {
       this.credit.textContent = data.what
       this.dispatchEvent(new CustomEvent('trouble', { detail: data.what }))

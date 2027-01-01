@@ -29,7 +29,7 @@ p { margin: 0; max-width: 62ch; }
 .still img { object-fit: cover; transition: filter .5s; }
 /* The page credits the map itself, where the words leave room. */
 #city > div > div { display: none; }
-#city { z-index: -2; opacity: 0; }
+#city { z-index: -2; opacity: 0; min-width: 300px; }
 #city.there { opacity: 1; mask-image: radial-gradient(circle at 62% 52%, #000 calc(var(--flood) - 22%), #0000 var(--flood)); }
 #city.flood { animation: flood 1.7s cubic-bezier(.25, .6, .3, 1); }
 #hero.waits .still img, #hero.waits #city { filter: brightness(.3); }
@@ -64,10 +64,23 @@ nav a:hover { color: var(--artery); }
 #scale i { display: block; width: 90px; height: 7px; border: 1.5px solid currentColor; border-top: 0; }
 #scale b { font-weight: 400; }
 
+/* One view, cut into as many slices as there are styles */
+main > .wide { max-width: none; padding-inline: 0; }
+.wide .say { max-width: 1480px; margin-inline: auto; padding-inline: var(--gutter); }
+@property --from { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
+@property --to { syntax: '<percentage>'; inherits: true; initial-value: 100%; }
+#strip { position: relative; height: clamp(340px, min(43vw, 56svh), 660px); overflow: hidden; }
+#strip a { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--to)) 0 var(--from)); transition: --from .55s cubic-bezier(.2, .8, .2, 1), --to .55s cubic-bezier(.2, .8, .2, 1); color: #fff; text-decoration: none; }
+#strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#strip b { position: absolute; left: var(--from); bottom: 0; padding: 70px 24px 18px 18px; width: calc(var(--to) - var(--from)); font-size: 1.1rem; font-weight: 750; white-space: nowrap; background: linear-gradient(0deg, #0c0909d9, #0c090000); }
+#strip a + a::before { content: ''; position: absolute; z-index: 1; inset: 0 auto 0 var(--from); width: 2px; background: var(--ground); }
+#strip a:focus-visible { outline: 0; }
+#strip a:focus-visible b { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 6px; }
+
 /* What follows */
 main > section { padding: clamp(72px, 11vw, 152px) var(--gutter) 0; max-width: 1480px; margin-inline: auto; }
 .say { display: grid; gap: 16px; margin-bottom: clamp(28px, 4vw, 48px); }
-.say h2 { max-width: 16ch; }
+.say h2 { max-width: 18ch; }
 .say p { color: var(--dim); }
 .note, small { color: var(--dim); font-size: .95rem; }
 .text { padding: 4px 0; font-weight: 600; text-decoration: underline; text-decoration-color: var(--deep); text-underline-offset: .25em; }
@@ -76,7 +89,10 @@ main > section { padding: clamp(72px, 11vw, 152px) var(--gutter) 0; max-width: 1
 .lanes { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 16px; align-items: end; }
 .lanes figure { margin: 0; display: grid; gap: 12px; }
 .lanes canvas { display: block; width: 100%; height: auto; aspect-ratio: 3/2; background: var(--raised); border-radius: 3px; }
-.lanes figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.lanes figcaption { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; align-items: baseline; }
+.lanes output { grid-column: 1 / -1; font-weight: 850; font-size: clamp(2.4rem, 5vw, 4rem); line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; color: var(--dim); }
+.lanes output::after { content: ' pictures'; font-size: .95rem; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+.lanes figure:first-child output { font-size: clamp(3.6rem, 8.4vw, 7rem); color: var(--artery); }
 .lanes figcaption span { font-family: var(--figures); font-size: .95rem; color: var(--dim); }
 .lanes figure:first-child { color: var(--artery); }
 .lanes figure:first-child figcaption { font-size: 1.25rem; }
@@ -101,7 +117,7 @@ main > section { padding: clamp(72px, 11vw, 152px) var(--gutter) 0; max-width: 1
 .row .own { color: var(--ink); }
 
 .stage { position: relative; height: min(68svh, 680px); min-height: 420px; margin-top: 16px; background: #ebebe6; border-radius: 3px; overflow: hidden; color: var(--ground); }
-#map, #map > canvas.kept { position: absolute; inset: 0; width: 100%; height: 100%; }
+#map, #map > canvas.kept { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 280px; }
 #choices { position: absolute; left: 12px; top: 12px; right: 64px; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; }
 #choices > * { pointer-events: auto; }
 #choices button, #choices label { padding: 8px 12px 6px; background: #fffffff2; border-radius: 4px; font-weight: 600; font-size: 1rem; line-height: 1.3; box-shadow: 0 1px 4px #0003; }
@@ -144,7 +160,7 @@ footer p { max-width: 90ch; }
   #hero { min-height: 100svh; }
   #hero header img { width: 138px; height: auto; }
   nav a { font-size: .95rem; }
-  nav a:nth-child(2), nav a:nth-child(3) { display: none; }
+  nav a:nth-child(2), nav a:nth-child(3), nav a:nth-child(4) { display: none; }
   .shade { background: linear-gradient(0deg, #0c0909 0, #0c0909d9 46%, #0c090033 78%, #0c090080 100%); }
   .lead { align-self: end; padding-block: 24px 20px; gap: 16px; }
   #city { pointer-events: none; }
@@ -158,7 +174,11 @@ footer p { max-width: 90ch; }
   .row li { grid-template-columns: minmax(0, 1fr) 13ch; }
   .stage { height: 64svh; }
 }
+@media (max-width: 760px) { #strip b { padding-left: 10px; font-size: .92rem; writing-mode: vertical-rl; rotate: 180deg; width: auto; padding: 12px 10px 14px 4px; background: none; z-index: 1; }
+  #strip a::after { content: ''; position: absolute; inset: auto 0 0; height: 150px; background: linear-gradient(0deg, #0c0909d9, #0c090000); }
+  #strip { height: 420px; } }
 @media (prefers-reduced-motion: reduce) {
+  #strip a { transition: none; }
   html { scroll-behavior: auto; }
   #city canvas, #city.flood { animation: none; }
   .row i, .still img { transition: none; }

@@ -26,7 +26,7 @@
       <div class="shade"></div>
       <header>
         <a href="./"><img src="logo-dark.svg" alt="blood-map" width="172" height="37"></a>
-        <nav aria-label="Main"><a href="map/">Map</a><a href="#race">Speed</a><a href="#tests">Tests</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
+        <nav aria-label="Main"><a href="map/">Map</a><a href="#race">Speed</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
       </header>
       <div class="lead">
         <h1>Maps that need no&nbsp;GPU</h1>
@@ -43,15 +43,15 @@
     <main>
       <section id="race">
         <div class="say">
-          <h2>The same thirty pictures</h2>
-          <p>Seoul, tilted, turned by three degrees at a time. Each panel plays at the pace its renderer kept on a server with four CPUs and no GPU.</p>
+          <h2>Three renderers on a server without a GPU</h2>
+          <p>Seoul, turned by three degrees at a time. Each panel plays at the pace its renderer kept there with four CPUs.</p>
         </div>
         <div class="lanes">
-          <figure data-ms="78.7"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>79 ms a picture</span></figcaption></figure>
-          <figure data-ms="203"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre Native</b><span>203 ms</span></figcaption></figure>
-          <figure data-ms="321"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre GL JS</b><span>321 ms</span></figcaption></figure>
+          <figure data-ms="78.7"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>79 ms a picture</span><output>0</output></figcaption></figure>
+          <figure data-ms="203"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre Native</b><span>203 ms</span><output>0</output></figcaption></figure>
+          <figure data-ms="321"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre GL JS</b><span>321 ms</span><output>0</output></figcaption></figure>
         </div>
-        <div class="under"><button id="play" type="button" class="text">Pause</button><small>All three panels show pictures by blood-map. Only the pace differs.</small></div>
+        <div class="under"><button id="play" type="button" class="text">Pause</button><small>The large numbers count pictures. All three panels show those of blood-map, and only the pace differs.</small></div>
 
         <div class="bars">
           <div class="tabs" role="tablist" aria-label="Machine">
@@ -65,10 +65,18 @@
         </div>
       </section>
 
+      <section id="styles" class="wide">
+        <div class="say">
+          <h2>Supports MapLibre styles</h2>
+          <p>Manhattan in six of them. Pick one to open it on the live map, or try your own there.</p>
+        </div>
+        <div id="strip" role="group" aria-label="Styles"></div>
+      </section>
+
       <section id="try">
         <div class="say">
-          <h2>It reads the styles you have</h2>
-          <p>A live map in OpenFreeMap’s Liberty style. Pick something to draw. The code below it is the code that runs.</p>
+          <h2>More than streets</h2>
+          <p>A live map. Pick something to draw. The code below it is the code that runs.</p>
         </div>
         <div class="tabs" role="tablist" aria-label="What to draw" id="shows"></div>
         <div class="stage"><div id="map"></div><div id="choices"></div><div class="keys"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button></div><span class="ms" id="ms"></span></div>
@@ -109,7 +117,7 @@
     </main>
 
     <footer>
-      <p>MIT License. Map data © <a href="https://openmaptiles.org">OpenMapTiles</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, served by <a href="https://openfreemap.org">OpenFreeMap</a>. Heights from <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>. Set in <a href="https://overpassfont.org">Overpass</a>, a typeface made from road signs.</p>
+      <p>MIT License. Map data © <a href="https://openmaptiles.org">OpenMapTiles</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, served by <a href="https://openfreemap.org">OpenFreeMap</a> and <a href="https://versatiles.org">VersaTiles</a>. Heights from <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>. Set in <a href="https://overpassfont.org">Overpass</a>, a typeface made from road signs.</p>
     </footer>
     <script type="module" src="site.mjs"></script>
   </body>

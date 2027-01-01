@@ -97,13 +97,14 @@ near($('hero'), '0px', seen => $('hero').classList.toggle('away', !seen))
 // ——— The race ———
 
 const COLUMNS = 6, WIDE = 480, HIGH = 320
-const lanes = [...document.querySelectorAll('.lanes figure')].map(f => ({ ms: +f.dataset.ms, ink: f.querySelector('canvas').getContext('2d'), at: -1 }))
+const lanes = [...document.querySelectorAll('.lanes figure')].map(f => ({ ms: +f.dataset.ms, ink: f.querySelector('canvas').getContext('2d'), out: f.querySelector('output'), at: -1 }))
 const sheet = new Image()
 let running = !still.matches, seen = false, clock = 0, last = 0
 const show = lane => {
-  const at = Math.floor(clock / lane.ms) % 30
-  if (at === lane.at) return
-  lane.at = at
+  const drawn = Math.floor(clock / lane.ms), at = drawn % 30
+  if (drawn === lane.at) return
+  lane.at = drawn
+  lane.out.textContent = drawn.toLocaleString('en')
   lane.ink.drawImage(sheet, (at % COLUMNS) * WIDE, Math.floor(at / COLUMNS) * HIGH, WIDE, HIGH, 0, 0, WIDE, HIGH)
 }
 const tick = now => {
@@ -167,6 +168,26 @@ const tabs = (list, pick) => {
 }
 tabs(document.querySelector('.bars .tabs'), id => { $('chart').setAttribute('aria-labelledby', id); chart(id) })
 chart('b4')
+
+// ——— One view in six styles ———
+
+const SIX = { liberty: 'Liberty', positron: 'Positron', colorful: 'Colorful', fiord: 'Fiord', evening: 'Evening', arteries: 'Arteries' }
+const slices = Object.entries(SIX).map(([key, name]) => el('a', { href: `map/?style=${key}#13.75/40.72750/-73.99350/29.0/58.0` }, el('img', { src: `strip-${key}.jpg`, alt: `Manhattan in the style ${name}`, loading: 'lazy' }), el('b', { textContent: name })))
+/** Gives slice `wide` more room than the others, or all the same. */
+const part = wide => {
+  const share = slices.map((_, i) => (wide === undefined ? 1 : i === wide ? 5 : 1)), all = share.reduce((a, b) => a + b)
+  let at = 0
+  slices.forEach((s, i) => { s.style.setProperty('--from', `${(at / all) * 100}%`); at += share[i]; s.style.setProperty('--to', `${(at / all) * 100}%`) })
+}
+slices.forEach((s, i) => {
+  s.onpointerenter = e => e.pointerType === 'mouse' && part(i)
+  s.onfocus = () => part(i)
+  // A finger first unfolds a slice, and then opens it.
+  s.onclick = e => { if (!matchMedia('(hover: hover)').matches && s.dataset.open !== 'yes') { e.preventDefault(); slices.forEach(x => (x.dataset.open = x === s ? 'yes' : '')); part(i) } }
+})
+$('strip').append(...slices)
+$('strip').onpointerleave = () => part()
+part()
 
 // ——— A map to try things on ———
 
@@ -241,11 +262,11 @@ $('out').onclick = () => trial.map?.zoomBy(-1)
 // ——— Every test ———
 
 const GRADES = [
-  { name: 'No difference', most: 0, colour: '#ff3a4f' },
-  { name: 'At most 0.2% off', most: 0.2, colour: '#b9182c' },
-  { name: 'At most 1% off', most: 1, colour: '#6f1a26' },
-  { name: 'At most 5% off', most: 5, colour: '#2b5f97' },
-  { name: 'More', most: Infinity, colour: '#8cc2f5' },
+  { name: 'No difference', most: 0, colour: '#3a171c' },
+  { name: 'At most 0.2% off', most: 0.2, colour: '#651b27' },
+  { name: 'At most 1% off', most: 1, colour: '#a61f34' },
+  { name: 'At most 5% off', most: 5, colour: '#ff4a5e' },
+  { name: 'More', most: Infinity, colour: '#ffe3df' },
 ]
 const field = $('field')
 let tests = [], grade = -1, hot = -1, side = 0, across = 1
