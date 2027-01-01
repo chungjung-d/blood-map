@@ -60,7 +60,7 @@ blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pit
 ## 프로그램에서 쓰기
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.2.1 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.2.2 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
