@@ -159,8 +159,9 @@ priv fn upright_marks(s: Shaped, base: bloodmap.gfx.Mat3, grain: f64) -> Vec<Mar
     out
 }
 
-/// Sets glyphs along a line around `road.at`; `.None` when they do not fit. `plane` takes the plane of the line to the screen, and `k` is its units to a glyph unit.
-priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f64, how: Stance, turn: f64, bearing: f64) -> Option<Vec<Mark>> {
+/// Sets glyphs along a line around `road.at`; `.None` when they do not fit. `plane` takes the plane of the line to the screen, `k` is its units to a glyph unit, and `still` the
+/// directions of characters that do not turn with the line.
+priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f64, how: Stance, turn: f64, still: bloodmap.gfx.Mat3) -> Option<Vec<Mark>> {
     let path = road.path
     let middle = road.at
     let total = path.at[path.at.len() - 1]
@@ -199,8 +200,7 @@ priv fn follow(s: Shaped, road: Road, plane: bloodmap.gfx.Mat3, k: f64, grain: f
         }
         let (x, y, dir) = way.point(middle + mid * sign)
         let angle = if flip { dir + std.f64.PI } else { dir }
-        let own = if how.steps { if how.lies { bearing } else { 0.0 } } else { angle } + turn
-        let at = plane.after(bloodmap.gfx.place(x, y, own, k))
+        let at = if how.steps { plane.after(bloodmap.gfx.place(x, y, 0.0, 1.0)).after(still).after(bloodmap.gfx.place(0.0, 0.0, turn, k)) } else { plane.after(bloodmap.gfx.place(x, y, angle + turn, k)) }
         if down && g.stands { mark_of(g, i, at.after(bloodmap.gfx.place(0.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out) } else { mark_of(g, i, at, g.x - g.mid, g.y - drop, grain, mut out) }
     }
     .Some(out)
@@ -268,12 +268,11 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
     if a.flat.is_some() || a.seen.is_some() {
         if how.turns || how.steps {
             let (_, grain) = d.base(a, how, 0.0, r.size)
-            let bearing = d.cam.bearing * std.f64.PI / 180.0
             // Lengths along the line shrink with distance on screen, but not on the ground.
             let k = if how.lies { grain * a.text.far / d.cam.scale / a.unit } else { grain }
             let plane = if how.lies { a.text.mat } else { bloodmap.gfx.IDENTITY }
             let .Some(road) = (if how.lies { a.flat } else { a.seen }) else { return .None }
-            let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, bearing) else { return .None }
+            let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, if how.lies { d.cam.aligned() } else { bloodmap.gfx.IDENTITY }) else { return .None }
             let spaces: Vec<Space> = []
             if !marks.is_empty() {
                 // Like in the reference, the room is that of the text before it is turned to be read.
@@ -286,8 +285,15 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
         }
     }
     let (base, grain) = d.base(a, how, if s.down { r.turn + QUARTER } else { r.turn }, r.size)
-    let .Some(room) = bounds_of(shift(base, s.x0, s.y0), s.x1 - s.x0, s.y1 - s.y0) else { return .None }
-    .Some(Laid { marks: upright_marks(s, base, grain), spaces: [Space { box: pad(room, r.text_pad) }] })
+    let k = if how.lies && r.options.len() > 1 { 1.0 / grown(a.pose(how)) } else { 1.0 }
+    // What lies on the map has its padding there as well.
+    let more = if how.lies { r.text_pad / r.size / d.cam.scale } else { 0.0 }
+    let .Some(room) = bounds_of(shift(base, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
+    if how.lies && r.options.len() > 1 {
+        // On which side of its anchor a text goes by the ground, unlike how large it is.
+        base = shift(base, (s.x0 + s.x1) / 2.0 * (k - 1.0), (s.y0 + s.y1) / 2.0 * (k - 1.0))
+    }
+    .Some(Laid { marks: upright_marks(s, base, grain), spaces: [Space { box: if how.lies { room } else { pad(room, r.text_pad) } }] })
 }
 
 /// The least height of a text, in glyph units, as far as its room is concerned.
@@ -312,7 +318,7 @@ pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: An
         turn += angle
         if how.upright && std.f64.cos(screen + s.turn) < 0.0 { turn += std.f64.PI }
         // Directions on a line already count the bearing.
-        if !how.lies { turn += d.cam.bearing * std.f64.PI / 180.0 }
+        if !how.lies { turn -= a.pose(how).east() }
     } }
     let (base, grain) = d.base(a, how, turn, s.size)
     if how.lies && s.by != (0.0, 0.0) {
@@ -473,12 +479,13 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
 /// Paints `marks`, the characters and pictures of option `s` of the text of `r`.
 priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Desk, clear: f64, woven: bool, mut ink: Inked) {
     let halo = faded(r.halo_ink, clear)
+    let soft = if d.text.lies { std.f64.cos(d.cam.pitch * std.f64.PI / 180.0) } else { 1.0 }
     if r.halo > 0.0 && halo.a > 0.0 {
         for m in marks {
             let g = s.spots[m.spot.to_u64()]
             if g.picture > 0 { continue }
-            let k = m.grain / g.scale / r.size
-            let c: bloodmap.gfx.Cmd = .Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color: halo, scale: m.grain, grow: r.halo * k, blur: r.blur * k, hollow: r.ink.a < 1.0 }
+            let k = m.grain / g.scale / r.size * soft
+            let c: bloodmap.gfx.Cmd = .Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color: halo, scale: m.grain * soft, grow: r.halo * k, blur: r.blur * k, hollow: r.ink.a < 1.0 }
             if woven { ink.texts.push(c) } else { ink.halos.push(c) }
         }
     }
@@ -487,7 +494,7 @@ priv fn World.paint_text(w: World, r: Ready, s: Shaped, marks: Vec<Mark>, d: Des
         let color = if g.tint > 0 { faded(r.tints[g.tint.to_u64() - 1], r.ink.a) } else { r.ink }
         color = faded(color, clear)
         if g.picture == 0 {
-            if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain, grow: 0.0, blur: 0.0, hollow: false }) }
+            if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain * soft, grow: 0.0, blur: 0.0, hollow: false }) }
             continue
         }
         let .Some(texture) = w.sprite else { continue }

@@ -446,16 +446,29 @@ pub fn grown(p: Pose) -> f64 { std.f64.clamp(0.5 + 0.5 * p.far, 0.0, 4.0) }
 /// The transform for something at `a` that is `size` CSS pixels to a unit and turned by `turn`, and
 /// how many device pixels a unit comes to there.
 pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloodmap.gfx.Mat3, f64) {
-    let bearing = d.cam.bearing * std.f64.PI / 180.0
     let k = size * d.cam.scale
     let p = a.pose(how)
     if how.lies {
         let grow = grown(p)
-        let angle = if how.turns { turn } else { turn + bearing }
-        return (p.mat.after(bloodmap.gfx.place(a.at.x, a.at.y, angle, size * grow / a.unit)), k * grow / p.far)
+        let own = bloodmap.gfx.place(0.0, 0.0, turn, size * grow / a.unit)
+        return (p.mat.after(bloodmap.gfx.Mat3 { c: a.at.x, f: a.at.y, ..bloodmap.gfx.IDENTITY }).after(if how.turns { own } else { d.cam.aligned().after(own) }), k * grow / p.far)
     }
     let grow = std.f64.clamp(0.5 + 0.5 / p.far, 0.0, 4.0)
-    (bloodmap.gfx.place(p.x, p.y, if how.turns { turn - bearing } else { turn }, k * grow), k * grow)
+    (bloodmap.gfx.place(p.x, p.y, if how.turns { turn + p.east() } else { turn }, k * grow), k * grow)
+}
+
+/// Where the east of the tile is on screen.
+pub fn Pose.east(p: Pose) -> f64 { std.f64.atan2(p.mat.d - p.y * p.mat.g, p.mat.a - p.x * p.mat.g) }
+
+/// The directions on the ground that are to the right and down on screen: where they take the units of x and y.
+pub fn Camera.aligned(c: Camera) -> bloodmap.gfx.Mat3 {
+    let turned = bloodmap.gfx.place(0.0, 0.0, c.bearing * std.f64.PI / 180.0, 1.0)
+    if c.roll == 0.0 { return turned }
+    let (sin, cos) = std.f64.sin_cos(c.roll * std.f64.PI / 180.0)
+    let flat = std.f64.cos(c.pitch * std.f64.PI / 180.0)
+    let right = std.f64.max(std.f64.hypot(cos * flat, sin), 1.0e-9)
+    let down = std.f64.max(std.f64.hypot(sin * flat, cos), 1.0e-9)
+    turned.after(bloodmap.gfx.Mat3 { a: cos * flat / right, d: sin / right, b: -sin * flat / down, e: cos / down, ..bloodmap.gfx.IDENTITY })
 }
 
 test "a path knows where it is" {

@@ -160,9 +160,9 @@ threshold that MapLibre uses itself.
 
 | Pixels off | Tests |
 |---|---|
-| none | 1016 (54.4%) |
-| at most 0.2% | 1461 (78.2%) |
-| at most 1% | 1738 (93.0%) |
+| none | 1035 (55.4%) |
+| at most 0.2% | 1467 (78.5%) |
+| at most 1% | 1741 (93.2%) |
 | at most 5% | 1847 (98.8%) |
 
 That is of 1869 tests. Four more are skipped: two need the network, and two have no picture to compare with. To
