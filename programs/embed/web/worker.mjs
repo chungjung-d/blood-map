@@ -4,7 +4,7 @@ import { Card } from './gl.mjs'
 import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
 
-/** Pixels drawn beyond every edge of the view while it moves, for the page to move the picture by. */
+/** At least so many pixels are drawn beyond every edge of the view while it moves, for the page to move the picture by. */
 const MARGIN = 64
 /** Requests in flight at once. */
 const AT_ONCE = 16
@@ -263,7 +263,7 @@ function turn() {
   }
   const cam = [...view.cam.slice(0, 6), view.width, view.height]
   const still = !moving && !more
-  const full = shown && same(shown.cam, cam) && shown.scale === view.scale && shown.margin === 0
+  const full = shown && same(shown.cam, cam) && shown.scale === view.scale && (card || shown.margin === 0)
   const rest = more || state.waiting ? drawn + cost * PATIENCE - performance.now() : 0
   clearTimeout(later)
   const wanted = dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)
@@ -279,6 +279,13 @@ function turn() {
   else if (news && !more) later = setTimeout(soon, rest)
   if (more || state.moving) soon()
   else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
+}
+
+/** MARGIN or a little more, so that it is a whole number of pixels on screen, too. Else the picture would be blurred. */
+function edge() {
+  let n = MARGIN
+  while (n < MARGIN * 2 && Math.abs(n * view.scale - Math.round(n * view.scale)) > 0.01) n++
+  return n
 }
 
 /** `cam` as it will be while the picture is shown, no further ahead than the margin reaches. */
@@ -299,7 +306,8 @@ function spend(time) {
 }
 
 function draw(cam0, still, state) {
-  const margin = still ? 0 : MARGIN
+  // For a card, a canvas of another size is more work than the pixels that nobody sees.
+  const margin = still && !card ? 0 : edge()
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
   const pans = !shown || [2, 3, 4, 5].every(i => shown.cam[i] === cam0[i])
   const together = !card && !!crews?.ready
