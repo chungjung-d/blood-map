@@ -19,6 +19,8 @@ pub struct Open {
     roll: Option<str>
     @cli.Command(help: "Start with the world as a globe")
     globe: bool
+    @cli.Command(help: "Draw without the graphics card")
+    cpu: bool
     @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
     markers: str
     @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit; with --fly, on the way")
@@ -50,6 +52,8 @@ priv struct State {
     /// The picture, what it shows, and how it lies in the window.
     image: ui.ImageId = ui.ImageId.none()
     seen: bloodmap.scene.Camera
+    /// Whether a graphics card drew it.
+    exact: bool = false
     lie: bloodmap.scene.Lie = bloodmap.scene.Lie { x: 0.0, y: 0.0, scale: 1.0 }
     /// What keeps the map from opening. Empty once it is open.
     trouble: str = "opening"
@@ -188,6 +192,9 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     move cmds
 }
 
+/// Where a picture goes that a graphics card drew.
+priv const SLOT: u32 = 1
+
 /// How the picture of `seen` lies in a window that should show `cam`.
 priv fn placed(cam: bloodmap.scene.Camera, seen: bloodmap.scene.Camera, round: f64) -> bloodmap.scene.Lie {
     if round == 0.0 {
@@ -211,8 +218,9 @@ priv fn window_loop(
     snapshot: str,
     fly: f64,
     way: str,
-) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Mac, std.sys.Clock, std.sys.Stdio } {
     let s = move first
+    let slot = ui.ExternalSlot.new(SLOT)
     let flight = Flight.new(s.cam, fly, way)
     let scene = ui.Scene.new<Msg>(s.cam.width.to_f32(), s.cam.height.to_f32())
     let ev = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
@@ -267,10 +275,20 @@ priv fn window_loop(
             let _ = events.send(.Wrap(round))
             s.globe = .None
         }
-        let got = shots.try_recv()
-        if move got is .Ok(shot) {
-            s.image = sh.replace_image(s.image, shot.rgba, shot.w, shot.h)
-            let _ = rooms.try_send(std.mem.take(mut shot.rgba))
+        let now = clock.elapsed_ns().to_f64() / 1.0e6
+        // A picture is only taken when it can be shown: whoever draws waits, and so draws what is asked for by then.
+        let got: Option<Shot> = if beat.is_due(now) { queued(shots) } else { .None }
+        if move got is .Some(shot) {
+            s.exact = shot.surface > 0
+            if s.exact {
+                if slot is .Some(at) {
+                    if sh.bind_external(at, .Surface, shot.surface, true) { s.image = ui.ImageId.external(at) }
+                }
+                bloodmap.gl.seen(shot.surface)
+            } else {
+                s.image = sh.replace_image(if s.image.is_external() { ui.ImageId.none() } else { s.image }, shot.rgba, shot.w, shot.h)
+                let _ = rooms.try_send(std.mem.take(mut shot.rgba))
+            }
             if fly > 0.0 { flight.note(shot) }
             s.ms = shot.ms
             s.waiting = shot.waiting
@@ -282,12 +300,12 @@ priv fn window_loop(
             s.seen = shot.cam
             scene.invalidate()
         }
-        let lie = placed(s.cam, s.seen, s.round)
+        // One that follows every move is shown as it is.
+        let lie = placed(s.cam, s.seen, if s.exact { 1.0 } else { s.round })
         if lie != s.lie {
             s.lie = lie
             scene.invalidate()
         }
-        let now = clock.elapsed_ns().to_f64() / 1.0e6
         let idle = false
         if beat.is_due(now) {
             let kind = scene.step_host_with(s, mut sh, draw)
@@ -339,7 +357,7 @@ priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
 priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Gl, bloodmap.gl.Mac } {
         provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
                 provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
@@ -361,9 +379,10 @@ pub fn main() -> u8 {
                         let begins: std.sync.Channel<Begin> = std.sync.Channel.unbounded()
                         let engines: std.sync.Channel<bloodmap.host.Engine> = std.sync.Channel.new(1)
                         let code: u8 = 0
+                        let plain = o.cpu
                         scope {
                             let opening = fork { open_loop(start, engines, begins, events) }
-                            let drawing = fork { draw_loop(engines, events, errands, shots, rooms) }
+                            let drawing = fork { draw_loop(plain, engines, events, errands, shots, rooms) }
                             let sharing = fork { hand_out(errands, jobs, letters, events) }
                             let writing = fork { load_loop(letters, errands) }
                             let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }

@@ -27,8 +27,8 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 <a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="Manhattan in six styles, one next to the other" width="100%"></a>
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
-- **On the GPU or the CPU.** Web pages draw with the graphics card where there is one. Where there is none, several
-  threads share the work.
+- **On the GPU or the CPU.** Web pages, and the window on a Mac, draw with the graphics card where there is one.
+  Everywhere else several threads share the work.
 - **In many places.** Web pages, a window or a picture on macOS, Linux and Windows, and apps for iPhones and Android.
 - **All of it is here.** It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and
   rasterizer are its own.
@@ -101,6 +101,7 @@ blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
 blood-map-window --center 2.35,48.86 -z 14 --pitch 60
 blood-map-window --globe -z 2
 blood-map-window --markers 1000000 -z 11
+blood-map-window --cpu                       # without the graphics card
 ```
 
 The same archives are with every [release](https://github.com/chungjung-d/blood-map/releases).
@@ -213,8 +214,9 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Drawing everything on a GPU. In web pages it draws flat maps, globes and terrain, and only a few rare properties are
-  painted on the CPU and shown by it. The window, the apps and the pictures do without it for now.
+- Drawing on a GPU everywhere. In web pages and in the window on a Mac it draws flat maps, globes and terrain, and only a
+  few rare properties are painted on the CPU and shown by it. The phone apps, the window on Linux and Windows and the
+  pictures do without it for now.
 
 ### Compared with the reference
 
@@ -328,6 +330,7 @@ tile ──┘      │                   (soft.Cpu)
 | `bloodmap.gfx` | the list of drawing commands, and the service that draws one |
 | `bloodmap.soft` | the renderer that comes with it: bands of rows on all cores, exact area coverage |
 | `bloodmap.card` | what a graphics card is told instead: which shapes to keep, and in a few hundred numbers how to draw them |
+| `bloodmap.gl` | carries that out with OpenGL. `programs/embed/web/gl.mjs` does the same with WebGL |
 | `bloodmap.host` | the engine around it: loading, caching, changing a map while it runs |
 | `bloodmap.web` | bytes over HTTP |
 

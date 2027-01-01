@@ -6,6 +6,8 @@ namespace bloodmap.demo
 pub struct Demo {
     @cli.Command(short: "o", help: "Pictures are named after this: NAME-1.png and so on", default: "demo")
     out: str
+    @cli.Command(help: "Draw them with OpenGL as well, as NAME-1-gpu.png and so on, and compare")
+    gpu: bool
 }
 
 /// The whole style: paper, and nothing on it yet.
@@ -62,13 +64,39 @@ priv fn towers() -> str {
 
 priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
 
-priv fn save(mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera, path: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error } {
+/// Pictures go to files that are named after `out`. There is one of `cards` if they are to be drawn with that as well.
+priv struct Album { out: str, cards: Vec<bloodmap.gl.Painter> }
+
+priv fn Album.save(mut a: Album, mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera, number: u64) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error, bloodmap.gl.Trouble } {
     let frame = e.render(cam)
+    let path = "${a.out}-$number.png"
     std.sys.Fs.write(path, bloodmap.host.png(frame)?)?
     std.sys.Stdio.write_out("$path\n")?
+    if a.cards.is_empty() { return }
+    a.cards[0].draw(e.world, cam, bloodmap.color.CLEAR)?
+    let other = bloodmap.gfx.Frame { width: frame.width, height: frame.height, px: a.cards[0].pixels() }
+    path = "${a.out}-$number-gpu.png"
+    std.sys.Fs.write(path, bloodmap.host.png(other)?)?
+    let off: u64 = 0
+    for i in 0..frame.px.len() { if apart(frame.px[i], other.px[i]) { off += 1 } }
+    let share = off.to_f64() * 100.0 / frame.px.len().to_f64()
+    std.sys.Stdio.write_out("$path, ${std.text.fmt_f64_fixed(share, 2)}% of it looks different\n")?
+    // Edges are smoothed in another way.
+    if share > 0.5 { fail bloodmap.gl.Trouble { what: "that is too much" } }
 }
 
-priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio } fails { std.json.Bad, bloodmap.style.Error, bloodmap.host.LoadError, bloodmap.host.ControlError, std.sys.IoError, image.Error } {
+/// Whether anybody could tell one pixel from the other.
+priv fn apart(a: u32, b: u32) -> bool {
+    for s in [0u32, 8, 16, 24] {
+        let (x, y) = ((a >> s) & 255, (b >> s) & 255)
+        if std.num.max(x, y) - std.num.min(x, y) > 48 { return true }
+    }
+    false
+}
+
+priv fn run(d: Demo) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, std.sys.Fs, std.sys.Stdio } fails { bloodmap.gl.Trouble, std.json.Bad, bloodmap.style.Error, bloodmap.host.LoadError, bloodmap.host.ControlError, std.sys.IoError, image.Error } {
+    let album = Album { out: d.out.clone(), cards: [] }
+    if d.gpu { album.cards.push(bloodmap.gl.Painter.new(false)?) }
     let e = bloodmap.host.Engine.around("", bloodmap.style.read(std.bytes.of_str(STYLE))?)
     let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.55, zoom: 11.0, width: 800, height: 600, scale: 2.0 }
 
@@ -78,7 +106,7 @@ priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx
     e.add_layer(json(DOTS)?, "")?
     e.add_layer(json(ROAD)?, "stops")?
     e.add_layer(json(RIVER)?, "road")?
-    save(mut e, cam, "$out-1.png")?
+    album.save(mut e, cam, 1)?
 
     // What is in the middle of the picture? The topmost feature comes first.
     for hit in e.world.features_at(cam, 400.0, 300.0, 4.0, []) {
@@ -92,7 +120,7 @@ priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx
     e.tick(1000.0)
     e.set_property("river", "line-color", json("\"#4f8fcf\"")?)?
     e.tick(1150.0)
-    save(mut e, cam, "$out-2.png")?
+    album.save(mut e, cam, 2)?
 
     // Solids, a low red sun, haze and a horizon.
     e.tick(2000.0)
@@ -101,19 +129,20 @@ priv fn run(out: str) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx
     e.set_light(json(r##"{"anchor": "map", "position": [1.5, 120, 60], "color": "#ffe2c4", "intensity": 0.6, "shadow-intensity": 0.5}"##)?)
     e.set_sky(json(r##"{"sky-color": "#7fa9d6", "horizon-color": "#fbe6d0", "fog-color": "#f4e6d8", "fog-ground-blend": 0.4}"##)?)
     e.tick(9000.0)
-    save(mut e, bloodmap.scene.Camera { pitch: 68.0, bearing: 25.0, zoom: 11.6, ..cam }, "$out-3.png")?
+    album.save(mut e, bloodmap.scene.Camera { pitch: 68.0, bearing: 25.0, zoom: 11.6, ..cam }, 3)?
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, bloodmap.gl.Gl, bloodmap.gl.Mac } {
         provide { bloodmap.soft.Cpu, bloodmap.host.Files.Local } {
             try {
-                run(cli.parse<Demo>(std.os.args())?.out)?
+                run(cli.parse<Demo>(std.os.args())?)?
                 0
             } catch {
                 std.json.Bad { at, .. } => complain("the JSON is wrong at byte $at"),
                 bloodmap.host.LoadError { url, why } => complain("$url: $why"),
                 std.sys.IoError { path, .. } => complain("cannot write $path"),
+                bloodmap.gl.Trouble { what } => complain("OpenGL: $what"),
                 bloodmap.host.ControlError.NoLayer { id } => complain("there is no layer $id"),
                 bloodmap.host.ControlError.NoSource { name } => complain("there is no source $name"),
                 bloodmap.host.ControlError.Bad { what } => complain("$what is not supported"),

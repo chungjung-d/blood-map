@@ -1,0 +1,44 @@
+/// Draws maps with a graphics card, one world at a time.
+namespace bloodmap.gl
+
+pub struct Painter {
+    stage: Stage
+    stock: bloodmap.scene.Stock
+    orders: bloodmap.card.Orders
+}
+
+/// It can be used from any thread, by one at a time. A `real` one does not do without a graphics card, which is slow.
+pub fn Painter.new(real: bool) -> Painter needs { Gl, Mac } fails { Trouble } { Painter { stage: Stage.new(4, real)?, stock: bloodmap.scene.Stock.new(), orders: bloodmap.card.Orders.new() } }
+
+/// Forgets what it knows of the world it drew, so that it can draw another.
+pub fn Painter.turn_over(mut p: Painter) needs { Gl, Mac } {
+    p.stage.forget()
+    p.stock = bloodmap.scene.Stock.new()
+}
+
+/// Draws `w` as `cam` sees it, on `paper` where there is nothing.
+pub fn Painter.draw(mut p: Painter, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) needs { std.tasks.Tasks, Gl, Mac } fails { Trouble } {
+    w.order(cam, paper, mut p.stock, mut p.orders)
+    // What the card cannot draw is drawn here.
+    for (id, list) in move std.mem.take(mut p.orders.rest) {
+        let f = bloodmap.soft.picture(list, w.assets)
+        p.orders.loads.push(bloodmap.card.picture_load(id, f.width, f.height, f.px))
+        p.stock.spare(move list)
+    }
+    p.stage.draw(p.orders, pixels(cam.width, cam.scale), pixels(cam.height, cam.scale))?
+}
+
+fn pixels(n: u64, scale: f64) -> u64 { std.f64.max(std.f64.round(n.to_f64() * scale), 1.0).to_u64() }
+
+/// The last picture as pixels like those of `bloodmap.gfx.Frame`, which takes a while: the card has to be done with it.
+pub fn Painter.pixels(p: Painter) -> Vec<u32> needs { Gl, Mac } { p.stage.pixels() }
+
+/// Draws the same on an `IOSurface`, for a window to show. Nothing else is drawn on that before `seen` was told and the
+/// window has stopped using it.
+pub fn Painter.picture(mut p: Painter, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) -> u64 needs { std.tasks.Tasks, Gl, Mac } fails { Trouble } {
+    p.draw(w, cam, paper)?
+    p.stage.surface()?
+}
+
+/// Gives everything back.
+pub fn Painter.free(mut p: Painter) needs { Gl, Mac } { p.stage.free() }

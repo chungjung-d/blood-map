@@ -35,7 +35,8 @@ uniform sampler2D picture;
 in vec2 on_tile;
 out vec4 ink;
 // Every pixel belongs to one tile.
-void stay() { if (on_tile.x < O[3].x || on_tile.y < O[3].y || on_tile.x >= O[3].z || on_tile.y >= O[3].w) discard; }
+bool outside() { return on_tile.x < O[3].x || on_tile.y < O[3].y || on_tile.x >= O[3].z || on_tile.y >= O[3].w; }
+void stay() { if (outside()) discard; }
 // How deep in the haze something is, from 0 at the centre of the view to 1 where the ground ends.
 float depth() { return clamp((1.0 - S[10].y * gl_FragCoord.w) * S[10].z, 0.0, 1.0); }
 float past(float x, float from) { return from >= 1.0 ? 0.0 : clamp((x - from) / (1.0 - from), 0.0, 1.0); }
@@ -196,7 +197,6 @@ vec4 shade(float k) {
 // How much of a pixel `per` wide is covered by what reaches `half_width` to both sides, `d` from its middle.
 float cover(float d, float half_width, float per) { return clamp((half_width - d) / per + 0.5, 0.0, 1.0) - clamp((-half_width - d) / per + 0.5, 0.0, 1.0); }
 void main() {
-    stay();
     vec2 dx = dFdx(way.xy), dy = dFdy(way.xy);
     float s = way.y - size.z;
     float off = size.y > 0.0 ? abs(abs(s) - size.y) : abs(s);
@@ -252,7 +252,8 @@ void main() {
         if (fine > 0.0) full = mix(full, whole * S[4].z, fine);
     }
     if (blur > across * 0.4) full *= clamp((size.x - off) / blur, 0.0, 1.0);
-    if (full <= 0.0) discard;
+    // Not any earlier: some cards lose count of the pixels next to those that are left out.
+    if (full <= 0.0 || outside()) discard;
     ink = tint * (full * clear());
     if (S[0].w == 1.0 && strip.x > 0.0) {
         float u = (start + way.x) * strip.x;

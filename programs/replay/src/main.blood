@@ -1,0 +1,86 @@
+/// `bloodmap.replay`: carries out the orders that `conform --orders DIR` saved with OpenGL, and saves what came of them
+/// next to them for `conform --drawn DIR` to compare. `programs/conform/replay.mjs` does the same with a browser.
+namespace bloodmap.replay
+
+/// Draw what `conform --orders DIR` saved on the graphics card.
+@derive(cli.Command)
+pub struct Replay {
+    @cli.Command(help: "The directory with the orders")
+    dir: str
+    @cli.Command(help: "Only files whose name contains this", default: "")
+    only: str
+    @cli.Command(help: "Samples to a pixel, 0 for hard edges", default: "4")
+    samples: u32
+}
+
+/// A file as words, and how far it was read.
+priv struct Tape { raw: Vec<u8>, at: u64 }
+
+priv fn Tape.word(mut t: Tape) -> u32 {
+    let i = t.at
+    t.at += 4
+    if t.at > t.raw.len() { return 0 }
+    t.raw[i].to_u32() | (t.raw[i + 1].to_u32() << 8) | (t.raw[i + 2].to_u32() << 16) | (t.raw[i + 3].to_u32() << 24)
+}
+
+priv fn Tape.words(mut t: Tape, n: u32) -> Vec<u32> { [t.word() for _ in 0..n] }
+priv fn Tape.floats(mut t: Tape, n: u32) -> Vec<f32> { [std.f32.from_bits(t.word()) for _ in 0..n] }
+
+/// The orders in a file, and how large their picture is.
+priv fn orders_in(move raw: Vec<u8>) -> (bloodmap.card.Orders, u64, u64) {
+    let t = Tape { raw, at: 0 }
+    let (width, height, loads, words, floats) = (t.word(), t.word(), t.word(), t.word(), t.word())
+    let o = bloodmap.card.Orders.new()
+    o.words = t.words(words)
+    o.floats = t.floats(floats)
+    for _ in 0..loads {
+        let (id, layout, w, c, f) = (t.word(), t.word(), t.word(), t.word(), t.word())
+        let l = bloodmap.card.Load { id, layout, x: t.word(), y: t.word(), w: t.word(), h: t.word(), brief: t.word() > 0 }
+        l.words = t.words(w)
+        l.index = t.words(c)
+        l.floats = t.floats(f)
+        o.loads.push(l)
+    }
+    (o, width.to_u64(), height.to_u64())
+}
+
+priv fn replay(r: Replay) needs { std.sys.Fs, std.sys.Stdio, bloodmap.gl.Gl, bloodmap.gl.Mac } fails { std.sys.IoError, bloodmap.gl.Trouble } {
+    let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(r.dir)? if e.name.ends_with(".orders") && e.name.contains(r.only)]
+    names.sort()
+    let stage = bloodmap.gl.Stage.new(r.samples.to_i32(), false)?
+    let drawn: u64 = 0
+    for n in names {
+        let (o, width, height) = orders_in(std.sys.Fs.read("${r.dir}/$n")?)
+        let did: Result<(), bloodmap.gl.Trouble> = try stage.draw(o, width, height)
+        if did is .Err(t) {
+            std.sys.Stdio.write_out("$n: ${t.what}\n")?
+            continue
+        }
+        let out = std.bytes.Bytes.new()
+        for p in stage.pixels() { out.push_u32_le(p) }
+        std.sys.Fs.write("${r.dir}/${n[0..n.len() - 7]}.rgba", out.into_vec())?
+        // Every file counts its shapes from 1.
+        stage.forget()
+        drawn += 1
+    }
+    std.sys.Stdio.write_out("$drawn of ${names.len()} drawn\n")?
+    stage.free()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, bloodmap.gl.Gl, bloodmap.gl.Mac } {
+        try {
+            replay(cli.parse<Replay>(std.os.args())?)?
+            0
+        } catch {
+            bloodmap.gl.Trouble { what } => complain(what),
+            std.sys.IoError { path, .. } => complain("cannot read or write $path"),
+            u => cli.report(u),
+        }
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("replay: $what")
+    1
+}

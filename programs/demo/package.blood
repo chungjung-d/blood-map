@@ -4,6 +4,7 @@ Package {
     entry: "bloodmap.demo.main"
     deps: [
         Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
+        Dep { name: "bloodmap.gl", allow_ffi: true },
         Dep { name: "image", source: .Blood },
     ]
 }
