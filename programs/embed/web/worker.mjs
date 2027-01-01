@@ -146,6 +146,7 @@ function fire(why) {
 function gather() {
   const lost = why => {
     console.warn(`blood-map draws on one thread: ${why}`)
+    used.busy += crews?.worked ?? 0
     crews = undefined
     alone = true
     // What they were at does not come any more.
@@ -177,7 +178,7 @@ function tell() {
   const early = told + 250 - performance.now()
   if (early > 0) return (telling = setTimeout(tell, early))
   told = performance.now()
-  postMessage({ kind: 'used', ...used, memory: map.memory + (crews?.memory ?? 0), threads: 1 + (crews?.threads.length ?? 0), gpu: !!card, gpuMemory: card?.memory ?? 0 })
+  postMessage({ kind: 'used', ...used, busy: used.busy + (crews?.worked ?? 0), memory: map.memory + (crews?.memory ?? 0), threads: 1 + (crews?.threads.length ?? 0), gpu: !!card, gpuMemory: card?.memory ?? 0 })
 }
 
 function fetchMore() {

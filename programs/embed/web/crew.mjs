@@ -20,6 +20,7 @@ class Crew {
     this.missing = size
     this.under = [] // the pictures that are being drawn, the first to come first
     this.memories = Array(size).fill(0)
+    this.worked = 0 // milliseconds, all of them together
     this.threads = Array.from({ length: size }, (_, part) => {
       const t = new Worker(new URL('drawer.mjs', import.meta.url), { type: 'module' })
       t.onmessage = ({ data }) => this.#heard(part, data)
@@ -47,8 +48,9 @@ class Crew {
     return this.memories.reduce((a, b) => a + b, 0)
   }
 
-  #heard(part, { part: rows, memory }) {
+  #heard(part, { part: rows, memory, took }) {
     if (!rows) return this.missing--
+    this.worked += took
     this.memories[part] = memory
     const picture = this.under.find(p => !p.parts[part])
     picture.parts[part] = rows
