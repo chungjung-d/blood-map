@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>The map of blood-map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+    <meta name="description" content="A MapLibre-compatible map renderer, written from scratch in Blood. Drawn on the CPU, in your browser.">
+    <meta property="og:title" content="blood-map">
+    <meta property="og:description" content="A MapLibre-compatible map renderer, written from scratch in Blood. Drawn on the CPU, in your browser.">
+    <meta property="og:image" content="https://chungjung-d.github.io/blood-map/social.jpg">
+    <meta property="og:url" content="https://chungjung-d.github.io/blood-map/map/">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="../icon.svg">
+    <style>
+      :root { --ink: #1f1a19; --red: #c4162c; --panel: #fffffff2; --shade: 0 1px 2px #0002, 0 4px 16px #0002; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; color: var(--ink); }
+      #map { position: fixed; inset: 0; }
+      .panel { position: fixed; background: var(--panel); border-radius: 12px; box-shadow: var(--shade); }
+      button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+      button:hover { background: #0000000d; }
+      button:focus-visible, a:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+      #head { top: 12px; left: 12px; padding: 12px 14px; width: 268px; }
+      #head img { display: block; height: 34px; }
+      #head p { margin: 8px 0 0; }
+      #head a { color: var(--red); font-weight: 600; text-underline-offset: 2px; }
+      #cost { font-variant-numeric: tabular-nums; }
+      #places { left: 12px; bottom: 12px; display: flex; gap: 2px; padding: 4px; max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
+      #places button { padding: 8px 12px; border-radius: 9px; white-space: nowrap; }
+      #places [aria-pressed=true] { background: var(--ink); color: #fff; }
+      #keys { top: 12px; right: 12px; display: flex; flex-direction: column; overflow: hidden; }
+      #keys button { width: 40px; height: 40px; font-size: 16px; }
+      #about { left: 12px; bottom: 64px; max-width: min(320px, calc(100vw - 24px)); padding: 10px 12px; white-space: pre-line; overflow-wrap: anywhere; }
+      #about:empty { display: none; }
+      @media (max-width: 560px) {
+        #head { right: 64px; width: auto; padding: 10px 12px; }
+        #head img { height: 28px; }
+        #head p { font-size: 13px; margin-top: 6px; }
+        #places { bottom: 30px; }
+        #about { bottom: 82px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <header id="head" class="panel">
+      <a href="../" id="home"><img src="../logo-light.svg" alt="blood-map"></a>
+      <p>Drawn on your CPU by <a href="https://blood-lang.org">Blood</a> in WebAssembly, without WebGL. <span id="cost"></span></p>
+      <p><a href="https://github.com/chungjung-d/blood-map">Source on GitHub</a></p>
+    </header>
+    <div id="keys" class="panel">
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="out" aria-label="Zoom out">−</button>
+      <button id="north" aria-label="Reset north and tilt">N</button>
+      <button id="tilt" aria-label="Toggle tilt">3D</button>
+    </div>
+    <div id="about" class="panel" role="status"></div>
+    <nav id="places" class="panel" aria-label="Places"></nav>
+    <script type="module">
+      import { BloodMap } from '../blood-map.mjs'
+
+      const PLACES = {
+        Seoul: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 },
+        'New York': { center: [-74.0105, 40.7085], zoom: 15, bearing: 28, pitch: 60 },
+        Paris: { center: [2.2945, 48.8584], zoom: 14.6, bearing: 120, pitch: 50 },
+        Tokyo: { center: [139.7671, 35.6812], zoom: 15, bearing: -40, pitch: 60 },
+        Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 },
+        Globe: { center: [127, 30], zoom: 2, bearing: 0, pitch: 0, round: true },
+      }
+      // `?style=address` shows another style, and `#zoom/latitude/longitude/bearing/pitch` another place.
+      const $ = id => document.getElementById(id)
+      const [zoom, lat, lng, bearing, pitch] = location.hash.slice(1).split('/').map(Number)
+      const typed = Number.isFinite(lng)
+      const map = new BloodMap($('map'), {
+        style: new URLSearchParams(location.search).get('style') ?? 'https://tiles.openfreemap.org/styles/liberty',
+        ...(typed ? { center: [lng, lat], zoom, bearing: bearing || 0, pitch: pitch || 0 } : PLACES.Seoul),
+      })
+
+      // A button pressed before the map is there waits for it.
+      const then = what => async () => { await map.ready; what() }
+      let round = false
+      const mark = name => { for (const b of $('places').children) b.setAttribute('aria-pressed', b.textContent === name) }
+      for (const [name, { round: ball = false, ...view }] of Object.entries(PLACES)) {
+        const b = $('places').appendChild(document.createElement('button'))
+        b.textContent = name
+        b.onclick = then(() => {
+          if (ball !== round) map.change({ do: 'set_projection', value: { type: (round = ball) ? 'globe' : 'mercator' } })
+          map.jumpTo(view)
+          $('about').textContent = ''
+          mark(name)
+        })
+      }
+      mark(typed ? '' : 'Seoul')
+
+      $('in').onclick = then(() => map.zoomBy(1))
+      $('out').onclick = then(() => map.zoomBy(-1))
+      $('north').onclick = then(() => map.easeTo({ bearing: 0, pitch: 0 }))
+      $('tilt').onclick = then(() => map.easeTo({ pitch: map.view.pitch > 1 ? 0 : 60 }))
+
+      map.addEventListener('picture', ({ detail: { took } }) => { $('cost').textContent = `The last picture took ${Math.round(took)} ms.` })
+      map.addEventListener('trouble', ({ detail }) => { $('cost').textContent = `It stopped: ${detail}` })
+      let noted
+      map.addEventListener('move', () => {
+        clearTimeout(noted)
+        noted = setTimeout(() => {
+          const { center, zoom, bearing, pitch } = map.view
+          history.replaceState(null, '', `#${[zoom.toFixed(2), center[1].toFixed(5), center[0].toFixed(5), bearing.toFixed(1), pitch.toFixed(1)].join('/')}`)
+        }, 200)
+      })
+      map.addEventListener('click', async ({ detail: { x, y } }) => {
+        const [top] = await map.featuresAt(x, y)
+        const told = top && Object.entries(top.properties).filter(([k]) => !k.includes(':')).slice(0, 8)
+        $('about').textContent = told ? [top.layer, ...told.map(([k, v]) => `${k}: ${v}`)].join('\n') : ''
+      })
+      window.map = map
+    </script>
+  </body>
+</html>

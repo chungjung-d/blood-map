@@ -1,6 +1,6 @@
 name: Pages
 
-# The demo at https://chungjung-d.github.io/blood-map/: the web view of programs/embed with the page in site/.
+# https://chungjung-d.github.io/blood-map/: the pages in site/ with the web view of programs/embed.
 on:
   push:
     branches: [main]
@@ -33,8 +33,9 @@ jobs:
       - name: Put the page together
         run: |
           mkdir _site
-          cp programs/embed/web/{blood-map.mjs,map.mjs,worker.mjs,blood-map.wasm} site/index.html _site
-          cp docs/brand/{logo-light.svg,icon.svg,social.jpg} _site
+          cp -r site/. _site
+          cp programs/embed/web/{blood-map.mjs,map.mjs,worker.mjs,blood-map.wasm} _site
+          cp docs/brand/{logo-light.svg,logo-dark.svg,icon.svg,social.jpg} _site
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
