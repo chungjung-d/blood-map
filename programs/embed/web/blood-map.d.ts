@@ -106,7 +106,7 @@ export interface BloodMapEvents {
   /** `lngLat` is what is there on the ground, missing where there is sky. `place` is the same in widths of the world from
    * its north-west corner. */
   click: CustomEvent<{ x: number; y: number; lngLat?: [number, number]; place?: [number, number] }>
-  /** Why there is no map, or none any more. */
+  /** Why there is no map yet, or none any more. What the network did not deliver is asked for again. */
   trouble: CustomEvent<string>
   used: CustomEvent<Used>
 }
