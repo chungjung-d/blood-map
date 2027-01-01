@@ -139,7 +139,8 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
   around text.
 - **Text in every script**: letters that join, move or merge by the rules of the font, as in Arabic, Devanagari,
   Khmer and Burmese, and text that runs to the left. Glyphs come from PBF ranges, from font files the style names
-  (TrueType, OpenType, WOFF, WOFF 2), or from the fonts of the computer.
+  (TrueType, OpenType, WOFF, WOFF 2), or from the fonts of the computer. In web pages the browser draws syllables, and
+  the letters of China, Japan and Korea, of which a map would otherwise load 256 for every one it shows.
 - **3D**: terrain, globe, sky, haze and atmosphere; buildings with roof shapes, rounded corners, shadows and
   ambient occlusion; lines and symbols in the air.
 

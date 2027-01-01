@@ -53,6 +53,13 @@ pub struct World {
     pub marks: Marks
     /// Whether fonts of this computer may stand in for characters that the fonts of the style lack.
     pub local: bool
+    /// Whether the letters of China, Japan and Korea are wanted one by one, as groups, instead of 256 in a row from the
+    /// glyph server, and whether those of India and around it are, where the server has no idea of syllables. What comes
+    /// back without a shape is asked of the server after all.
+    pub eastern: bool
+    pub indian: bool
+    /// Glyph ranges that there has been an answer for, whatever it was.
+    answered: Set<GlyphRange>
     /// How many tiles there have been, and how often the application said something about features or global state.
     priv editions: u64
     pub said: u64
@@ -92,6 +99,9 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         letters_edition: 0,
         book: Book.new(),
         local: true,
+        eastern: false,
+        indian: false,
+        answered: Set.new(),
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }
 }
@@ -200,6 +210,12 @@ priv fn World.is_growing(w: World) -> bool {
 /// Whether the picture changes though the camera does not.
 pub fn World.is_restless(w: World) -> bool { w.style.is_fading(w.now) || w.style.layers.any({ l => l.is_fading(w.now) }) || w.is_growing() }
 
+/// Takes note that there is an answer for `r`, with letters or without. Labels do not wait for it any more.
+pub fn World.hear(mut w: World, r: GlyphRange) {
+    w.answered.insert(r.clone())
+    w.letters_edition += 1
+}
+
 /// Reads one glyph range (a fontstack PBF) into `fonts`.
 pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Error } {
     w.letters_edition += 1
@@ -234,6 +250,12 @@ pub fn World.add_group(mut w: World, g: Group, move d: Option<bloodmap.font.Draw
     }
     table.insert(g.text.clone(), glyph)
     w.groups.insert(g.stack.clone(), move table)
+    let cps = code_points(g.text)
+    if cps.len() != 1 || !w.comes_alone(g.stack, cps[0]) { return }
+    // A letter like any other from here on.
+    let font = w.fonts.take_or(g.stack, Map.new())
+    if glyph is .Some(d) { font.insert(cps[0], d) }
+    w.fonts.insert(g.stack.clone(), move font)
 }
 
 /// What is known about `text` in the fonts of `stack`: nothing yet, that no font has it, or its shape.

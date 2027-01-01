@@ -11,6 +11,9 @@ pub struct Page {
     scale: f64
     cam: bloodmap.scene.Camera
     fonts: bloodmap.host.Fonts
+    /// Whether the host draws letters that it is asked for, and whether all of China, Japan and Korea.
+    pens: bool
+    eastern: bool
     /// What the host has fetched and nobody has used yet: the bytes, or why there are none.
     here: Map<str, Result<Vec<u8>, str>>
     /// Addresses the host is busy with.
@@ -60,6 +63,8 @@ priv fn typed(options: std.json.Value, key: str) -> str {
     if v.is_null() { "" } else { v.as_str() ?? "$v".replace("[", "").replace("]", "") }
 }
 
+priv fn said(options: std.json.Value, key: str) -> bool { if options.get_view(key) is .Some(.Bool(b)) { b } else { false } }
+
 pub fn Page.new(url: str, options: std.json.Value) -> Page {
     Page {
         url: url.clone()
@@ -68,6 +73,8 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         scale: bloodmap.style.number_of(options, "scale", 1.0)
         cam: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, width: 1, height: 1, zoom: 0.0 }
         fonts: bloodmap.host.Fonts.new()
+        pens: said(options, "letters")
+        eastern: said(options, "eastern")
         here: Map.new()
         asked: Set.new()
         todo: []
@@ -95,6 +102,11 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                 e.world.dressed = true
                 e.roams = true
                 e.room = ROOM
+                // Nothing here can read a font file of the computer.
+                e.pens = p.pens
+                e.world.local = !p.pens
+                e.world.eastern = p.pens && p.eastern
+                e.world.indian = p.pens
                 p.engine = .Some(move e)
                 p.trouble = ""
             }
@@ -156,25 +168,32 @@ pub fn Page.still_wants(mut p: Page, url: str) -> bool {
     false
 }
 
-/// One of the things the view is lacking for which all is here, with what the host fetched for it.
-pub fn Page.ready(mut p: Page) -> Option<(bloodmap.host.Need, Map<str, Result<Vec<u8>, str>>)> {
-    for i in 0..p.todo.len() {
-        let need = p.todo[i].clone()
-        let urls = sources_of(need, p.fonts)
-        if !urls.all({ u => p.here.contains(u) }) { continue }
-        let _ = try p.todo.remove(i)
-        let given: Map<str, Result<Vec<u8>, str>> = Map.new()
-        for u in urls { if p.here.remove(u) is .Some(got) { given.insert(u.clone(), got) } }
-        return .Some((need, given))
+/// One of the things the view is lacking for which all is here, with what the host fetched for it. Letters are little
+/// work and many, so they come together.
+pub fn Page.ready(mut p: Page) -> Option<(Vec<bloodmap.host.Need>, Map<str, Result<Vec<u8>, str>>)> {
+    let needs: Vec<bloodmap.host.Need> = []
+    let given: Map<str, Result<Vec<u8>, str>> = Map.new()
+    let rest: Vec<bloodmap.host.Need> = []
+    for n in std.mem.take(mut p.todo) {
+        let urls = sources_of(n, p.fonts)
+        let more = needs.is_empty() || (n.what is .Group(_) && needs[0].what is .Group(_) && needs.len() < LETTERS)
+        if more && urls.all({ u => p.here.contains(u) }) {
+            for u in urls { if p.here.remove(u) is .Some(got) { given.insert(u.clone(), got) } }
+            needs.push(n.clone())
+        } else { rest.push(n.clone()) }
     }
-    .None
+    p.todo = move rest
+    if needs.is_empty() { .None } else { .Some((needs, given)) }
 }
 
-/// Takes `need` into the map.
-pub fn Page.take(mut p: Page, need: bloodmap.host.Need) needs { bloodmap.host.Files, std.tasks.Tasks } {
+/// Letters taken at once.
+const LETTERS: u64 = 64
+
+/// Takes `needs` into the map.
+pub fn Page.take(mut p: Page, needs: Vec<bloodmap.host.Need>) needs { bloodmap.host.Files, std.tasks.Tasks } {
     let .Some(e) = std.mem.take(mut p.engine) else { return }
-    let got = bloodmap.host.fetch([need.clone()], e.recipe(), mut p.fonts)
-    e.accept(need, std.mem.replace(mut got[0], .Absent))
+    let got = bloodmap.host.fetch(needs, e.recipe(), mut p.fonts)
+    for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
     p.engine = .Some(move e)
 }
 
@@ -333,5 +352,39 @@ test "a map asks for what it needs, and draws what it gets" {
         assert p.found(17.0, 5.0).contains("\"layer\":\"a\"") && p.found(2.0, 5.0) == "[]"
         assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
         assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
+    }
+}
+
+test "a host that has fonts draws the letters of the east" {
+    for eastern in [true, false] {
+        let p = Page.new("https://m.org/style.json", std.json.Value.parse("{\"center\":[0,0],\"zoom\":1,\"letters\":true,\"eastern\":$eastern}")?)
+        p.cam = bloodmap.scene.Camera { width: 100, height: 60, ..p.cam }
+        provide { std.tasks.Tasks.Deterministic } {
+            let _ = p.asks(0.0)
+            p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"glyphs":"https://m.org/{fontstack}/{range}","sources":{"a":{"type":"geojson","data":{"type":"Point","coordinates":[0,0]}}},"layers":[
+                {"id":"a","type":"symbol","source":"a","layout":{"text-field":"가가a","text-font":["Sans"]}}]}"##), 200)
+            let asked: Vec<str> = [u.clone() for u in p.asks(0.0).split("\n")]
+            if !eastern {
+                assert asked.len() == 2 && asked.contains("https://m.org/Sans/0-255") && asked.contains("https://m.org/Sans/44032-44287")
+                continue
+            }
+            assert asked.len() == 2 && asked.contains("https://m.org/Sans/0-255") && asked.contains("letter:Sans/%EA%B0%80")
+            // The letter is a full square, half an em wide, and its label waits for the other one.
+            let drawn: Vec<u8> = []
+            for n in [std.f32.to_bits(36.0), 0, 36, 36, 36] { drawn.push_u32_le(n) }
+            for _ in 0..36 * 36 { drawn.push(255) }
+            p.give("letter:Sans/%EA%B0%80", drawn, 200)
+            let .Some((needs, given)) = p.ready() else { fail std.Malformed { at: 0 } }
+            provide { Given(given) } { p.take(needs) }
+            assert p.asks(1.0) == "" && p.state().waiting == 1
+            let out: Vec<u8> = Vec.filled(100 * 60 * 4, 0)
+            p.draw(1.0, 0, mut out.view_of_mut())
+            assert out.all({ b => b >= 230 })
+            p.give("https://m.org/Sans/0-255", [], 404)
+            let .Some((others, nothing)) = p.ready() else { fail std.Malformed { at: 1 } }
+            provide { Given(nothing) } { p.take(others) }
+            p.draw(2.0, 0, mut out.view_of_mut())
+            assert p.asks(2.0) == "" && out.any({ b => b < 20 })
+        }
     }
 }

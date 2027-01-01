@@ -1,6 +1,7 @@
 // The thread that owns the map: it fetches what the map asks for and draws it, and never holds up the page.
 import { load } from './map.mjs'
 import { Card } from './gl.mjs'
+import { Pen } from './pen.mjs'
 
 /** Pixels drawn beyond every edge of the view while it moves, for the page to move the picture by. */
 const MARGIN = 64
@@ -37,6 +38,8 @@ let cost = 0 // what a picture with every pixel takes
 let speed = [0, 0] // degrees of longitude and latitude a millisecond
 let looked = 0
 let waiting = [] // addresses nobody fetches yet
+let pen // what draws letters
+let letters = [] // those that it has not drawn yet
 let flying = 0
 let queued = false
 const used = { busy: 0, bytes: 0, files: 0 } // milliseconds of work on this thread, and what was fetched
@@ -46,9 +49,14 @@ const started = performance.now()
 const now = () => performance.now() - started
 
 const actions = {
-  async open({ module, url, options, gpu, width, height, scale }) {
+  async open({ module, url, options, gpu, ideographs, lang, width, height, scale }) {
     const core = await load(module)
-    map = core.open(url, { ...options, scale })
+    try {
+      pen = new Pen(ideographs, lang)
+    } catch {
+      // A browser that cannot draw out of sight. Then the letters come from the server.
+    }
+    map = core.open(url, { ...options, scale, letters: !!pen, eastern: !!pen && ideographs !== false })
     view = { width, height, scale }
     map.size(width, height, scale)
     if (gpu) hire()
@@ -190,8 +198,15 @@ function turn() {
   }
   const asks = map.asks(now())
   // What the newest view needs comes first.
-  waiting = asks.concat(waiting)
+  waiting = asks.filter(url => !url.startsWith('letter:')).concat(waiting)
   fetchMore()
+  letters.push(...asks.filter(url => url.startsWith('letter:')))
+  while (letters.length && performance.now() - start < TURN * 2) {
+    const url = letters.shift()
+    map.give(url, pen.draw(url), 200)
+    more = true
+  }
+  more ||= letters.length > 0
   const state = map.state()
   if (!view.cam) {
     if (state.open) {
