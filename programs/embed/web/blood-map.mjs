@@ -644,9 +644,22 @@ export class BloodMap extends EventTarget {
     })
   }
 
-  /** The features at a point of the view, topmost first. */
-  featuresAt(x, y) {
-    return this.#call('find', { x, y })
+  /** What is drawn at a point of the view, or within `reach` pixels of it, topmost first, as GeoJSON features that also
+   * say their `layer`, `source` and `sourceLayer`. With `layers`, only what those draw. */
+  featuresAt(x, y, { layers, reach } = {}) {
+    return this.#call('find', { what: { x, y, layers, reach } })
+  }
+
+  /** The same for all that is in `[[left, top], [right, bottom]]`, or in the whole view. A feature that is in several tiles
+   * comes several times, each time as what of it is in one. */
+  featuresIn(area, { layers } = {}) {
+    return this.#call('find', { what: { area: area?.flat(), layers } })
+  }
+
+  /** Of a group of points, by the `cluster_id` among its properties: `zoom`, from which level on it is shown as several,
+   * and `points`, those in it, at most `limit` after the first `offset`. `null` if there is no such group any more. */
+  cluster(source, id, { limit = 10, offset = 0 } = {}) {
+    return this.#call('find', { what: { source, cluster: id, limit, offset } })
   }
 
   /** Changes the style, for instance `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */

@@ -125,7 +125,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (onTap != null) painter.find(e.getX() / density, e.getY() / density, onTap);
+                if (onTap != null) featuresAt(e.getX(), e.getY(), onTap);
                 return true;
             }
 
@@ -257,6 +257,50 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     public void addImage(String name, Bitmap picture, Consumer<String> done) {
         double ratio = picture.getDensity() == Bitmap.DENSITY_NONE ? 1 : picture.getDensity() / 160.0;
         painter.image(name, picture, ratio, done);
+    }
+
+    /**
+     * Finds what is drawn at a point of the view, in its pixels, topmost first, as GeoJSON features that also say their
+     * `layer`, `source` and `sourceLayer`. With `layers`, only what those draw.
+     */
+    public void featuresAt(double x, double y, Consumer<JSONArray> done, String... layers) {
+        try {
+            find(new JSONObject().put("x", x / density).put("y", y / density), layers, done);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    /**
+     * The same for all that is in a part of the view. A feature that is in several tiles comes several times, each time as
+     * what of it is in one.
+     */
+    public void featuresIn(double left, double top, double right, double bottom, Consumer<JSONArray> done, String... layers) {
+        try {
+            JSONArray area = new JSONArray().put(left / density).put(top / density).put(right / density).put(bottom / density);
+            find(new JSONObject().put("area", area), layers, done);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    private void find(JSONObject what, String[] layers, Consumer<JSONArray> done) throws JSONException {
+        if (layers.length > 0) what.put("layers", new JSONArray(layers));
+        painter.find(what, all -> done.accept(all instanceof JSONArray ? (JSONArray) all : new JSONArray()));
+    }
+
+    /**
+     * Looks into a group of points in `source`, by the `cluster_id` among its properties. `done` hears the `zoom` from which
+     * on it is shown as several, and the `points` in it, at most `limit` after the first `offset`, or null if there is no
+     * such group any more.
+     */
+    public void cluster(String source, int id, int limit, int offset, Consumer<JSONObject> done) {
+        try {
+            JSONObject what = new JSONObject().put("source", source).put("cluster", id).put("limit", limit).put("offset", offset);
+            painter.find(what, all -> done.accept(all instanceof JSONObject ? (JSONObject) all : null));
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
     }
 
     /** The same as below for the middle of the lower edge of `view`. */

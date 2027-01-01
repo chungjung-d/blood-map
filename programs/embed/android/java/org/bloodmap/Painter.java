@@ -12,6 +12,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -225,15 +226,16 @@ final class Painter {
         });
     }
 
-    void find(double x, double y, Consumer<JSONArray> done) {
+    /** What `map_find` says: a list of features, or an object. */
+    void find(JSONObject what, Consumer<Object> done) {
         work.post(() -> {
-            JSONArray found;
+            Object found;
             try {
-                found = new JSONArray(text(Core.find(map, x, y)));
+                found = new JSONTokener(text(Core.find(map, bytes(what.toString())))).nextValue();
             } catch (JSONException e) {
-                found = new JSONArray();
+                found = JSONObject.NULL;
             }
-            JSONArray all = found;
+            Object all = found;
             main.post(() -> done.accept(all));
         });
     }

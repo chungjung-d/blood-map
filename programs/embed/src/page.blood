@@ -102,22 +102,26 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
     let read: Result<bloodmap.style.Style, bloodmap.style.Error> = try bloodmap.style.read(bytes)
     match move read {
         .Err(e) => { p.trouble = "${p.url}: ${e.message()}" }
-        .Ok(style) => match try p.look.camera(style, p.cam.width, p.cam.height, p.scale) {
-            .Err(e) => { p.trouble = e.what }
-            .Ok(cam) => {
-                p.cam = cam
-                let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
-                e.world.dressed = true
-                e.roams = true
-                e.room = ROOM
-                // Nothing here can read a font file of the computer.
-                e.pens = p.pens
-                e.world.local = !p.pens
-                e.world.eastern = p.pens && p.eastern
-                e.world.indian = p.pens
-                e.world.splits = p.pens
-                p.engine = .Some(move e)
-                p.trouble = ""
+        .Ok(style) => {
+            // The specification has maps start there if nothing says otherwise.
+            style.center = .Some(style.center ?? (0.0, 0.0))
+            match try p.look.camera(style, p.cam.width, p.cam.height, p.scale) {
+                .Err(e) => { p.trouble = e.what }
+                .Ok(cam) => {
+                    p.cam = cam
+                    let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
+                    e.world.dressed = true
+                    e.roams = true
+                    e.room = ROOM
+                    // Nothing here can read a font file of the computer.
+                    e.pens = p.pens
+                    e.world.local = !p.pens
+                    e.world.eastern = p.pens && p.eastern
+                    e.world.indian = p.pens
+                    e.world.splits = p.pens
+                    p.engine = .Some(move e)
+                    p.trouble = ""
+                }
             }
         }
     }
@@ -343,18 +347,29 @@ fn Page.say(mut p: Page, move text: str) -> u32 {
     p.answer.len().to_u32()
 }
 
-/// The features at a place, as JSON.
-pub fn Page.found(p: Page, x: f64, y: f64) -> str needs { std.tasks.Tasks } {
-    let out: Vec<str> = []
-    if p.engine is .Some(e) {
-        for h in e.world.features_at(p.cam, x, y, 3.0, []) {
-            let tags: Vec<str> = ["${std.json.encode(k)}:${std.json.encode(v.text())}" for (k, v) in h.tags]
-            let id = if h.id is .Some(n) { bloodmap.Value.Num(n).text() } else { "null" }
-            out.push("{\"layer\":${std.json.encode(h.layer)},\"source\":${std.json.encode(h.source)},\"sourceLayer\":${std.json.encode(h.source_layer)},\"id\":$id,\"properties\":{${std.text.join(tags, ",")}}}")
-        }
+/// The features that `what` asks for, as JSON. See `map_find`.
+pub fn Page.found(p: Page, what: std.json.Value) -> str needs { std.tasks.Tasks } {
+    let wanted = bloodmap.Value.from_json(what)
+    let .Some(e) = p.engine else { return if wanted.field("cluster") is .Null { "[]" } else { "null" } }
+    if wanted.field("cluster") is .Num(_) {
+        let .Some((zoom, points)) = e.world.cluster(wanted.field("source").text(), whole(wanted, "cluster", 0.0), whole(wanted, "limit", 10.0), whole(wanted, "offset", 0.0)) else { return "null" }
+        return "{\"zoom\":$zoom,\"points\":${listed(points)}}"
     }
-    "[${std.text.join(out, ",")}]"
+    let only: Vec<str> = if wanted.field("layers") is .List(names) { [n.text() for n in names] } else { [] }
+    if wanted.field("x") is .Num(x) { return listed(e.world.features_at(p.cam, x, number(wanted, "y", 0.0), number(wanted, "reach", 3.0), only)) }
+    let area = bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: p.cam.width.to_f64(), y1: p.cam.height.to_f64() }
+    if wanted.field("area") is .List(edges) {
+        let n: Vec<f64> = [if v is .Num(x) { x } else { 0.0 } for v in edges]
+        if n.len() == 4 { area = bloodmap.gfx.Bounds { x0: std.f64.min(n[0], n[2]), y0: std.f64.min(n[1], n[3]), x1: std.f64.max(n[0], n[2]), y1: std.f64.max(n[1], n[3]) } }
+    }
+    listed(e.world.features_in(p.cam, area, only))
 }
+
+priv fn number(v: bloodmap.Value, key: str, or: f64) -> f64 { if v.field(key) is .Num(n) { n } else { or } }
+
+priv fn whole(v: bloodmap.Value, key: str, or: f64) -> u64 { std.f64.max(number(v, key, or), 0.0).to_u64() }
+
+priv fn listed(all: Vec<bloodmap.scene.Hit>) -> str { "[${std.text.join([h.geojson() for h in all], ",")}]" }
 
 /// Takes a picture as icon `name`. The answer is empty, or what is wrong.
 pub fn Page.image(mut p: Page, name: str, bytes: [u8], options: std.json.Value) -> str {
@@ -455,7 +470,8 @@ test "a map asks for what it needs, and draws what it gets" {
         let same: Vec<u8> = Vec.filled(out.len(), 0)
         d.draw(p.mail, bloodmap.soft.WHOLE, mut same.view_of_mut())
         assert same == out
-        assert p.found(17.0, 5.0).contains("\"layer\":\"a\"") && p.found(2.0, 5.0) == "[]"
+        assert p.found(std.json.Value.parse(r#"{"x":17,"y":5}"#)?).contains("\"layer\":\"a\"") && p.found(std.json.Value.parse(r#"{"x":2,"y":5}"#)?) == "[]"
+        assert p.found(std.json.Value.parse("{}")?).contains("\"type\":\"Polygon\"") && p.found(std.json.Value.parse(r#"{"area":[9,0,0,9]}"#)?) == "[]"
         assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
         assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
     }

@@ -27,7 +27,9 @@ const at = (x, y) => [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 4
 assert.deepEqual([width, height], [400, 200])
 assert.deepEqual(at(50, 100), [0, 0, 255, 255])
 assert.deepEqual(at(350, 100), [0, 255, 0, 255])
-assert.equal(map.find(175, 50)[0].properties.name, '땅')
+const [land] = map.find({ x: 175, y: 50 })
+assert.deepEqual([land.layer, land.properties.name, land.geometry.type], ['land', '땅', 'Polygon'])
+assert.deepEqual([map.find({ area: [0, 0, 50, 99] }).length, map.find({}).length, map.find({ layers: ['sea'] }).length], [0, 1, 0])
 assert.ok(map.memory >= width * height * 4)
 
 // Several who share nothing draw the same together, also when they are only told what is new.

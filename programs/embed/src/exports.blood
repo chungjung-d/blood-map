@@ -237,11 +237,18 @@ pub fn map_state(h: u64) -> u32 {
     n
 }
 
-/// What is at a place of the view, topmost first, as JSON.
+/// What is in the view, topmost first, as GeoJSON features in a JSON array. `what` is JSON: `{"x": 10, "y": 20}` for what is
+/// drawn at a place, or within `reach` CSS pixels of it, 3 by default, `{"area": [left, top, right, bottom]}` for a part of
+/// the view, or `{}` for all of it. With `layers`, a list of names, only those of these layers.
+///
+/// Of a group of points, `{"source": "stops", "cluster": 12, "limit": 10, "offset": 0}`, where the number is its
+/// `cluster_id`, the answer is `{"zoom": 9, "points": [...]}`: from which zoom level on it is shown as several, and the
+/// points in it. It is `null` if there is no such group.
 @export("map_find")
-pub fn map_find(h: u64, x: f64, y: f64) -> u32 {
+pub fn map_find(h: u64, what: [u8]) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    let found = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.found(x, y) } } else { provide { std.tasks.PoolTasks } { p.found(x, y) } }
+    let wanted = json_of(what)
+    let found = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.found(wanted) } } else { provide { std.tasks.PoolTasks } { p.found(wanted) } }
     let n = p.say(move found)
     back(h, move p)
     n

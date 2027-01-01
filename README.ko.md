@@ -253,6 +253,7 @@ Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/Bloo
 [`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
 웹과 마찬가지로 `jumpTo`/`easeTo`로 지도를 옮기고, 먼 곳은 `flyTo`로 날아가고, `fitBounds`(Swift는 `fit`)로 한 지역을 화면에
 꽉 차게 보여 줍니다. 줌, 기울기, 지역을 제한할 수도 있습니다. 스타일과 아이콘은 `change`/`setStyle`/`addImage`로 바꿉니다.
+`featuresAt`/`featuresIn`(Swift는 `features(at:)`/`features(in:)`)은 화면의 한 점이나 영역에 그려진 것을 GeoJSON으로 돌려줍니다.
 키가 필요한 서버에는 `request`(Swift는 `prepare`, Java는 `setPrepare`)로 헤더를 붙일 수 있습니다. 앱에 넣어 둔 스타일
 파일도 됩니다.
 

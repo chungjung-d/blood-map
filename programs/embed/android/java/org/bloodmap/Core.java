@@ -21,7 +21,7 @@ final class Core {
     static native byte[] asks(long map, double now);
     static native boolean wants(long map, byte[] url);
     static native byte[] state(long map);
-    static native byte[] find(long map, double x, double y);
+    static native byte[] find(long map, byte[] what);
     static native byte[] change(long map, byte[] what);
     static native byte[] image(long map, byte[] name, byte[] picture, byte[] options);
     static native void draw(long map, double now, int margin, ByteBuffer pixels, int size);

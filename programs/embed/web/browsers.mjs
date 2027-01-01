@@ -98,6 +98,8 @@ async function tries(page, gpu) {
   close(await page.evaluate(() => map.unproject([200, 150])), [0, 0], 1e-6)
   const names = ([x, y]) => page.evaluate(([x, y]) => map.featuresAt(x, y).then(all => all.map(f => f.properties.name)), [x, y])
   assert.deepEqual([await names([300, 200]), await names([100, 200])], [['땅'], []])
+  const inside = area => page.evaluate(area => map.featuresIn(area).then(all => all.map(f => [f.layer, f.geometry.type])), area)
+  assert.deepEqual([await inside([[0, 0], [190, 300]]), await inside([[0, 0], [210, 20]]), await inside()], [[], [['land', 'Polygon']], [['land', 'Polygon']]])
 
   // Dragging: the ground stays under the pointer, and the sign stands where it stood on it.
   await page.mouse.move(300, 200)
@@ -246,6 +248,24 @@ async function travels(page) {
   assert.deepEqual([kept.center, kept.zoom], [[0, 0], 1])
 }
 
+/** Points that are gathered, and what is in such a group. */
+async function groups(page) {
+  await page.goto(home)
+  const [group, apart] = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const features = [0, 1, 2].map(n => ({ type: 'Feature', properties: { n, odd: n % 2 === 1 }, geometry: { type: 'Point', coordinates: [n / 10, 0] } }))
+    window.map = new BloodMap(document.querySelector('#map'), {
+      style: { version: 8, sources: { dots: { type: 'geojson', data: { type: 'FeatureCollection', features }, cluster: true } }, layers: [{ id: 'dots', type: 'circle', source: 'dots' }] },
+    })
+    await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || done()))
+    const [{ properties }] = await map.featuresAt(200, 150, { reach: 5 })
+    return [properties, await map.cluster('dots', properties.cluster_id, { limit: 2, offset: 1 }), await map.cluster('dots', 0)]
+  })
+  assert.equal(group.point_count, 3)
+  assert.ok(apart.zoom > 4)
+  assert.deepEqual(apart.points.map(p => [p.properties, p.geometry]), [1, 2].map(n => [{ n, odd: n % 2 === 1 }, { type: 'Point', coordinates: [n / 10, 0] }]))
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -284,6 +304,7 @@ for (const name of process.argv.slice(2)) {
   }
   await keys(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }

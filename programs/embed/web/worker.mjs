@@ -132,9 +132,9 @@ const actions = {
     if (wrong) reject(new Error(wrong))
     else resolve(to)
   },
-  find({ x, y, id }) {
+  find({ what, id }) {
     map.look(view.cam)
-    postMessage({ kind: 'found', id, found: map.find(x, y) })
+    postMessage({ kind: 'found', id, found: map.find(what) })
   },
   pins({ all }) {
     pins = all

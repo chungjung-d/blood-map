@@ -325,6 +325,7 @@ All three go by the same names, as far as the languages let them:
 | `minZoom`, `maxZoom`, `maxPitch`, `maxBounds` | how far one can go; `zoomRange`, `maxPitch` and `maxArea` in Swift, `setZoomRange` and so on in Java |
 | `change`, `setStyle`, `addImage` | changes the style as above, shows another one, and adds icons |
 | `request`, or `prepare` in apps | has a last look at what is fetched, for instance to add a key |
+| `featuresAt`, `featuresIn`, `cluster` | what is drawn at a point or in a part of the view, as GeoJSON, and what is in a group of points; `features(at:)` and `features(in:)` in Swift |
 | `project`, `unproject` | from places to points of the view and back |
 
 An app can bring its style along as a file: its address in the bundle on iPhones, `file:///android_asset/…` on Android.

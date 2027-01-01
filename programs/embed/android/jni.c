@@ -69,7 +69,13 @@ CORE(jboolean, wants)(JNIEnv *env, jclass c, jlong h, jbyteArray url) {
 
 CORE(jbyteArray, state)(JNIEnv *env, jclass c, jlong h) { return answer(env, h, map_state((uint64_t)h)); }
 
-CORE(jbyteArray, find)(JNIEnv *env, jclass c, jlong h, jdouble x, jdouble y) { return answer(env, h, map_find((uint64_t)h, x, y)); }
+CORE(jbyteArray, find)(JNIEnv *env, jclass c, jlong h, jbyteArray what) {
+    jsize n = (*env)->GetArrayLength(env, what);
+    jbyte *w = (*env)->GetByteArrayElements(env, what, NULL);
+    uint32_t m = map_find((uint64_t)h, (const uint8_t *)w, (size_t)n);
+    (*env)->ReleaseByteArrayElements(env, what, w, JNI_ABORT);
+    return answer(env, h, m);
+}
 
 CORE(jbyteArray, change)(JNIEnv *env, jclass c, jlong h, jbyteArray what) {
     jsize n = (*env)->GetArrayLength(env, what);
