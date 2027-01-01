@@ -1,0 +1,337 @@
+import { BloodMap } from './blood-map.mjs'
+
+const $ = id => document.getElementById(id)
+const still = matchMedia('(prefers-reduced-motion: reduce)')
+const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+
+/** Calls `see(true)` when `what` comes near the screen and `see(false)` when it has left. */
+const near = (what, margin, see) => new IntersectionObserver(all => see(all.at(-1).isIntersecting), { rootMargin: margin }).observe(what)
+
+/** A map in `box` that lets the page scroll, and can be put away so that only its last picture stays. */
+class Live {
+  constructor(box, options) { this.box = box; this.options = options }
+  start() {
+    if (this.map) return this.map
+    this.map = new BloodMap(this.box, this.options)
+    // The wheel belongs to the page.
+    this.box.onwheel ??= this.box.addEventListener('wheel', e => e.stopPropagation(), { capture: true }) ?? null
+    this.waiting = true
+    this.map.addEventListener('picture', ({ detail }) => {
+      this.waiting = !!detail.waiting
+      this.box.querySelector('canvas.kept')?.remove()
+      this.onpicture?.(detail)
+    })
+    this.map.addEventListener('trouble', ({ detail }) => this.ontrouble?.(detail))
+    return this.map
+  }
+  /** Resolves when nothing is left to load, or after `most` milliseconds. */
+  async full(most = 6000) {
+    const end = performance.now() + most
+    await new Promise(ok => setTimeout(ok, 120))
+    while (this.waiting && performance.now() < end) await new Promise(ok => setTimeout(ok, 60))
+  }
+  stop() {
+    if (!this.map) return
+    const { canvas } = this.map
+    if (canvas.width > 1) { const kept = el('canvas', { className: 'kept', width: canvas.width, height: canvas.height }); kept.getContext('2d').drawImage(canvas, 0, 0); this.box.append(kept) }
+    this.options = { ...this.options, ...(this.map.cam && this.map.view) }
+    this.map.remove()
+    this.map = undefined
+  }
+}
+
+// ——— The city behind the words ———
+
+const narrow = matchMedia('(max-width: 760px)').matches
+const CITIES = {
+  Seoul: { center: [126.9905, 37.542], zoom: 13.2, bearing: -12, pitch: 55 },
+  'New York': { center: [-73.99, 40.722], zoom: 13, bearing: 20, pitch: 55 },
+  Paris: { center: [2.335, 48.862], zoom: 12.9, bearing: 0, pitch: 45 },
+  Tokyo: { center: [139.76, 35.668], zoom: 12.6, bearing: 15, pitch: 50 },
+  Istanbul: { center: [28.985, 41.03], zoom: 12.7, bearing: -20, pitch: 50 },
+  London: { center: [-0.105, 51.508], zoom: 12.8, bearing: 8, pitch: 50 },
+}
+const sized = ({ zoom, ...view }) => ({ ...view, zoom: narrow ? zoom - 0.9 : zoom })
+const hero = new Live($('city'), { style: 'arteries.json', ...sized(CITIES.Seoul) })
+let city = 'Seoul'
+
+const flood = () => {
+  const box = $('city')
+  $('hero').classList.remove('waits')
+  box.classList.add('there')
+  if (still.matches) return
+  box.classList.remove('flood')
+  void box.offsetWidth
+  box.classList.add('flood')
+}
+const tell = () => {
+  if (!hero.map?.cam) return
+  const { center: [lng, lat], zoom } = hero.map.view
+  $('at').textContent = `${Math.abs(lat).toFixed(4)}° ${lat < 0 ? 'S' : 'N'} ${Math.abs(((lng + 540) % 360) - 180).toFixed(4)}° ${((lng + 540) % 360) - 180 < 0 ? 'W' : 'E'}`
+  // A bar of a round length, for the middle of the view.
+  const metre = (512 * 2 ** zoom) / (40075016.7 * Math.cos((lat * Math.PI) / 180))
+  const length = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000].findLast(m => m * metre <= 130) ?? 10
+  $('scale').firstChild.style.width = `${length * metre}px`
+  $('scale').lastChild.textContent = length < 1000 ? `${length} m` : `${length / 1000} km`
+}
+hero.onpicture = ({ took }) => { if (!hero.waiting) $('live').textContent = `Your processor just drew this picture of ${city} in ${Math.round(took)} ms.` }
+hero.ontrouble = () => { $('live').textContent = `This picture of Seoul was drawn by it. The live map could not start here.`; $('hero').classList.remove('waits') }
+
+async function go(name) {
+  for (const b of $('cities').children) b.setAttribute('aria-pressed', b.textContent === name)
+  const mine = (go.last = {})
+  const map = hero.start()
+  if (name) { $('hero').classList.add('waits'); $('live').textContent = `Drawing ${name} …` }
+  await map.ready
+  if (name) { city = name; hero.waiting = true; map.jumpTo(sized(CITIES[name])) }
+  await hero.full()
+  if (go.last !== mine) return
+  flood()
+  tell()
+}
+for (const name of Object.keys(CITIES)) $('cities').append(el('button', { type: 'button', textContent: name, onclick: () => go(name) }))
+$('cities').firstChild.setAttribute('aria-pressed', 'true')
+go().then(() => { $('cities').firstChild.setAttribute('aria-pressed', 'true'); hero.map?.addEventListener('move', tell) })
+near($('hero'), '0px', seen => $('hero').classList.toggle('away', !seen))
+
+// ——— The race ———
+
+const COLUMNS = 6, WIDE = 480, HIGH = 320
+const lanes = [...document.querySelectorAll('.lanes figure')].map(f => ({ ms: +f.dataset.ms, ink: f.querySelector('canvas').getContext('2d'), at: -1 }))
+const sheet = new Image()
+let running = !still.matches, seen = false, clock = 0, last = 0
+const show = lane => {
+  const at = Math.floor(clock / lane.ms) % 30
+  if (at === lane.at) return
+  lane.at = at
+  lane.ink.drawImage(sheet, (at % COLUMNS) * WIDE, Math.floor(at / COLUMNS) * HIGH, WIDE, HIGH, 0, 0, WIDE, HIGH)
+}
+const tick = now => {
+  if (!running || !seen) return
+  clock += Math.min(now - last, 100)
+  last = now
+  lanes.forEach(show)
+  requestAnimationFrame(tick)
+}
+const roll = () => { last = performance.now(); requestAnimationFrame(tick) }
+const label = () => { $('play').textContent = running ? 'Pause' : 'Play' }
+$('play').onclick = () => { running = !running; label(); roll() }
+label()
+near(document.querySelector('.lanes'), '300px', yes => {
+  seen = yes
+  if (!sheet.src) { sheet.onload = () => { lanes.forEach(show); roll() }; sheet.src = 'frames.webp' } else if (yes && sheet.complete) roll()
+})
+
+// ——— The numbers, as in docs/benchmarks.md ———
+
+const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with its buildings', '10,000 circles', '10,000 buildings', '100,000 buildings']
+const TIMES = {
+  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[20.7, 65, 179], [42, 106, 230], [78.7, 203, 321], [10.4, 58.2, 132], [42.8, 90.4, 165], [90.3, 172, 267]] },
+  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[54.7, 144, 448], [106, 226, 575], [201, 486, 836], [24.5, 148, 313], [97.6, 188, 397], [215, 384, 678]] },
+  bg: { names: ['blood-map, CPU', 'GL JS, GPU'], note: 'An Apple M5 Pro. blood-map uses its 15 cores and GL JS its GPU. Here GL JS is quicker on four of the six.', rows: [[3.3, 3.6], [5.8, 4.5], [11.1, 6.6], [1.6, 2], [5.1, 1.7], [11, 2.4]] },
+}
+const ms = x => `${x < 100 && x % 1 ? x.toFixed(1) : x} ms`
+const chart = id => {
+  const { names, note, rows } = TIMES[id]
+  const most = Math.max(...rows.flat())
+  const before = [...$('chart').querySelectorAll('i')].map(i => i.style.getPropertyValue('--share'))
+  let n = 0
+  $('chart').replaceChildren(...rows.map((row, k) => el('div', { className: 'row' }, el('b', { textContent: MAPS[k] }), el('ul', {}, ...row.map((t, i) => {
+    const bar = el('i')
+    bar.style.setProperty('--share', before[n++] ?? 0)
+    requestAnimationFrame(() => requestAnimationFrame(() => bar.style.setProperty('--share', t / most)))
+    return el('li', { className: i === 0 ? 'own' : i === 2 ? 'gl' : names.length === 2 ? 'gl' : '' }, bar, el('span', { textContent: `${ms(t)} ` }, k === 0 ? el('span', { className: 'who' }) : ''))
+  })))))
+  $('note').textContent = note
+  key(names)
+}
+const key = names => {
+  document.querySelector('.key')?.remove()
+  $('chart').before(el('p', { className: 'key' }, ...names.map((n, i) => el('span', { className: i === 0 ? 'own' : i === 2 || names.length === 2 ? 'gl' : 'native', textContent: n }))))
+}
+
+/** Tabs that arrow keys move between; `pick(id)` shows one. */
+const tabs = (list, pick) => {
+  const all = [...list.children]
+  const choose = (b, focus) => {
+    for (const x of all) { x.setAttribute('aria-selected', x === b); x.tabIndex = x === b ? 0 : -1 }
+    if (focus) b.focus()
+    b.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    pick(b.id)
+  }
+  for (const b of all) b.onclick = () => choose(b)
+  list.onkeydown = e => {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
+    if (by) { e.preventDefault(); choose(all[(all.indexOf(document.activeElement) + by + all.length) % all.length], true) }
+  }
+}
+tabs(document.querySelector('.bars .tabs'), id => { $('chart').setAttribute('aria-labelledby', id); chart(id) })
+chart('b4')
+
+// ——— A map to try things on ———
+
+const HEIGHTS = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 13 }
+const SHOWS = {
+  Buildings: { look: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, choices: { Seoul: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, 'New York': { center: [-74.0105, 40.7085], zoom: 15, bearing: 28, pitch: 60 }, Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 } } },
+  Terrain: {
+    does: [{ do: 'add_source', source: 'heights', value: HEIGHTS }, { do: 'set_terrain', value: { source: 'heights', exaggeration: 1.4 } }, { do: 'add_layer', value: { id: 'shade', type: 'hillshade', source: 'heights', paint: { 'hillshade-exaggeration': 0.7, 'hillshade-shadow-color': '#3b2f4a' } }, before: 'waterway_tunnel' }],
+    undoes: [{ do: 'set_terrain', value: null }, { do: 'remove_layer', layer: 'shade' }, { do: 'remove_source', source: 'heights' }],
+    choices: { Bukhansan: { center: [126.985, 37.655], zoom: 12.9, bearing: 20, pitch: 72 }, Matterhorn: { center: [7.69, 45.99], zoom: 12.3, bearing: 175, pitch: 72 }, Fuji: { center: [138.74, 35.39], zoom: 11.4, bearing: -30, pitch: 70 } },
+  },
+  Globe: { does: [{ do: 'set_projection', value: { type: 'globe' } }], undoes: [{ do: 'set_projection', value: { type: 'mercator' } }], choices: { Asia: { center: [115, 25], zoom: 1.9, bearing: 0, pitch: 0 }, Africa: { center: [20, 5], zoom: 1.9, bearing: 0, pitch: 0 }, Americas: { center: [-85, 15], zoom: 1.9, bearing: 0, pitch: 0 } } },
+  'Every script': { choices: { 'القاهرة': { center: [31.245, 30.047], zoom: 13.4, bearing: 0, pitch: 0 }, 'दिल्ली': { center: [77.225, 28.645], zoom: 12.6, bearing: 0, pitch: 0 }, 'ភ្នំពេញ': { center: [104.921, 11.563], zoom: 13.6, bearing: 0, pitch: 0 }, 'თბილისი': { center: [44.803, 41.697], zoom: 14, bearing: 0, pitch: 0 }, '서울': { center: [126.985, 37.57], zoom: 14, bearing: 0, pitch: 0 } } },
+  Restyle: { colour: true, choices: { '#6a1b9a': 1, '#0b6e4f': 1, '#c4162c': 1 }, at: { center: [12.337, 45.436], zoom: 13.6, bearing: 0, pitch: 0 } },
+}
+const PLAIN = '#9ebdff'
+const trial = new Live($('map'), { style: 'https://tiles.openfreemap.org/styles/liberty', ...SHOWS.Buildings.look })
+trial.onpicture = ({ took, waiting }) => { $('ms').textContent = waiting ? `${Math.round(took)} ms, still loading` : `${Math.round(took)} ms on your processor` }
+trial.ontrouble = what => { $('ms').textContent = `It stopped: ${what}` }
+
+const escape = s => s.replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'))
+/** Code as text, with what is in quotes set apart. */
+const paint = code => escape(code).replace(/(^|\s)((?:\/\/|# ).*)$/gm, '$1<u>$2</u>').replace(/'[^'\n]*'/g, '<em>$&</em>')
+const js = v => {
+  if (Array.isArray(v)) return `[${v.map(js).join(', ')}]`
+  if (v && typeof v === 'object') return `{ ${Object.entries(v).map(([k, x]) => `${/^\w+$/.test(k) ? k : `'${k}'`}: ${js(x)}`).join(', ')} }`
+  return typeof v === 'string' ? `'${v}'` : String(v)
+}
+let ran = []
+const report = () => { $('ran').innerHTML = paint(ran.join('\n')) }
+const change = async what => { ran.push(`map.change(${js(what)})`); await trial.map.change(what).catch(e => ran.push(`// ${e}`)) }
+const jump = view => { ran.push(`map.jumpTo(${js(view)})`); trial.map.jumpTo(view) }
+
+let shown
+async function put(name) {
+  const mine = (put.last = {})
+  trial.start()
+  await trial.map.ready
+  if (put.last !== mine) return
+  if (shown && shown !== name) for (const c of SHOWS[shown].undoes ?? []) await trial.map.change(c).catch(() => {})
+  const show = SHOWS[name], fresh = shown !== name
+  shown = name
+  ran = []
+  if (fresh) for (const c of show.does ?? []) await change(c)
+  else for (const c of show.does ?? []) ran.push(`map.change(${js(c)})`)
+  const pressed = (b, all) => { for (const x of all) x.setAttribute?.('aria-pressed', x === b) }
+  const again = ran.length
+  const box = $('choices')
+  if (show.colour) {
+    const set = async value => { ran.length = again; await change({ do: 'set_property', layer: 'water', key: 'fill-color', value }); report() }
+    const input = el('input', { type: 'color', value: PLAIN, id: 'water', oninput: () => set(input.value) })
+    box.replaceChildren(el('label', { htmlFor: 'water' }, 'Colour of the water', input), ...Object.keys(show.choices).map(c => { const b = el('button', { type: 'button', ariaLabel: `Water ${c}`, onclick: () => { input.value = c; set(c) } }, '    '); b.style.background = c; return b }))
+    trial.map.jumpTo(show.at)
+    input.value = '#6a1b9a'
+    await set(input.value)
+    return
+  }
+  box.replaceChildren(...Object.entries(show.choices).map(([n, view]) => { const b = el('button', { type: 'button', textContent: n, onclick: () => { pressed(b, box.children); ran.length = again; jump(view); report() } }); return b }))
+  box.firstChild.click()
+}
+SHOWS.Restyle.undoes = [{ do: 'set_property', layer: 'water', key: 'fill-color', value: PLAIN }]
+for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, textContent: n, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }))
+tabs($('shows'), id => put(Object.keys(SHOWS)[id.slice(5)]))
+near(document.querySelector('.stage'), '200px', yes => {
+  if (yes) put(shown ?? 'Buildings')
+  // Two maps at once are a lot for a phone: the one out of sight keeps only its picture.
+  if (narrow) { if (yes) hero.stop(); else { trial.stop(); shown = undefined } }
+})
+$('in').onclick = () => trial.map?.zoomBy(1)
+$('out').onclick = () => trial.map?.zoomBy(-1)
+
+// ——— Every test ———
+
+const GRADES = [
+  { name: 'No difference', most: 0, colour: '#ff3a4f' },
+  { name: 'At most 0.2% off', most: 0.2, colour: '#b9182c' },
+  { name: 'At most 1% off', most: 1, colour: '#6f1a26' },
+  { name: 'At most 5% off', most: 5, colour: '#2b5f97' },
+  { name: 'More', most: Infinity, colour: '#8cc2f5' },
+]
+const field = $('field')
+let tests = [], grade = -1, hot = -1, side = 0, across = 1
+const graded = off => GRADES.findIndex(g => off <= g.most)
+function draw() {
+  const wide = field.clientWidth, ratio = devicePixelRatio || 1
+  // As large as they can be with a third as many rows as columns, or taller where it is narrow.
+  const high = wide * (wide < 700 ? 0.95 : 0.3)
+  side = Math.max(5, Math.floor(Math.sqrt((wide * high) / tests.length)))
+  across = Math.floor(wide / side)
+  const rows = Math.ceil(tests.length / across)
+  field.style.height = `${rows * side}px`
+  field.width = wide * ratio
+  field.height = rows * side * ratio
+  const ink = field.getContext('2d')
+  ink.scale(ratio, ratio)
+  const gap = side > 9 ? 2 : 1
+  tests.forEach(([, off], i) => {
+    const g = graded(off)
+    ink.globalAlpha = grade < 0 || grade === g ? 1 : 0.14
+    ink.fillStyle = GRADES[g].colour
+    ink.fillRect((i % across) * side, Math.floor(i / across) * side, side - gap, side - gap)
+  })
+  if (hot >= 0) { ink.globalAlpha = 1; ink.strokeStyle = '#f4ebe8'; ink.lineWidth = 2; ink.strokeRect((hot % across) * side - 1, Math.floor(hot / across) * side - 1, side - gap + 2, side - gap + 2) }
+}
+function name(i) {
+  if (i < 0 || i >= tests.length) return
+  hot = i
+  const [path, off] = tests[i]
+  $('test').replaceChildren(el('b', { textContent: path }), off ? `, ${off < 0.01 ? 'under 0.01' : off < 1 ? off.toFixed(2) : off.toFixed(1)}% of the pixels off. ` : ', no difference. ', el('a', { href: `https://github.com/maplibre/maplibre-gl-js/tree/v6.23.1/test/integration/render/tests/${path.split('/').map(encodeURIComponent).join('/')}`, textContent: 'See the test' }))
+  draw()
+}
+const under = e => { const r = field.getBoundingClientRect(); const x = Math.floor((e.clientX - r.left) / side); return x < across ? Math.floor((e.clientY - r.top) / side) * across + x : -1 }
+field.onpointermove = e => { const i = under(e); if (i !== hot) name(i) }
+field.onclick = e => name(under(e))
+field.onkeydown = e => { const by = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: across, ArrowUp: -across }[e.key]; if (by) { e.preventDefault(); name(Math.min(Math.max(hot + by, 0), tests.length - 1)) } }
+near(field, '600px', async yes => {
+  if (!yes || tests.length) return
+  tests = (await (await fetch('tests.json')).json()).tests
+  const count = GRADES.map((_, g) => tests.filter(t => graded(t[1]) === g).length)
+  $('legend').replaceChildren(...GRADES.map((g, i) => {
+    const dot = el('i'); dot.style.setProperty('--c', g.colour)
+    const b = el('button', { type: 'button', ariaPressed: 'false', onclick: () => { grade = grade === i ? -1 : i; for (const [k, x] of [...$('legend').children].entries()) x.setAttribute('aria-pressed', k === grade); draw() } }, dot, g.name, el('span', { textContent: count[i].toLocaleString('en') }))
+    return b
+  }))
+  draw()
+  new ResizeObserver(draw).observe(field.parentElement)
+})
+
+// ——— Where it runs ———
+
+const CODE = {
+  'Command line': `git clone https://github.com/chungjung-d/blood-map
+cd blood-map
+
+# A picture
+blood run --release bloodmap.render.main -- \\
+    --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
+
+# A window
+blood run --release bloodmap.app.main`,
+  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.2.1 --name bloodmap --caps Fs,Scheduler
+
+let engine = bloodmap.host.Engine.open("style.json")?
+let camera = bloodmap.scene.Camera {
+    lng: 126.978, lat: 37.5665, zoom: 14.0, pitch: 45.0,
+    width: 800, height: 600, scale: 2.0
+}
+std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?`,
+  'Web page': `import { BloodMap } from './blood-map.mjs'
+
+const map = new BloodMap(element, {
+  style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: [126.978, 37.5665],
+  zoom: 14,
+})`,
+  iPhone: `let map = BloodMapView(
+    style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
+map.start = .init(center: (126.978, 37.5665), zoom: 14)`,
+  Android: `BloodMapView map = new BloodMapView(context,
+    "https://tiles.openfreemap.org/styles/liberty");
+map.startAt(126.978, 37.5665, 14, 0, 0);`,
+}
+const paintAny = code => paint(code).replace(/"[^"\n]*"/g, '<em>$&</em>')
+for (const [i, n] of Object.keys(CODE).entries()) $('places').append(el('button', { type: 'button', role: 'tab', id: `place-${i}`, textContent: n, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }))
+const place = id => { const code = Object.values(CODE)[id.slice(6)]; $('snippet').innerHTML = paintAny(code); $('snippet').dataset.code = code; $('copy').textContent = 'Copy' }
+tabs($('places'), place)
+place('place-0')
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('snippet').dataset.code); $('copy').textContent = 'Copied' } catch { getSelection().selectAllChildren($('snippet')); $('copy').textContent = 'Press ⌘C or Ctrl+C' } }
