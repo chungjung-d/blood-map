@@ -54,6 +54,12 @@ let costs = [] // the same for the last few
 let quick = false // whether that is less than QUICK
 let speed = [0, 0, 0] // degrees of longitude and latitude and levels a millisecond
 let looked = { when: 0 } // the view that is measured from
+let home // the address of the style
+let given // the style itself, if the page has it
+let opened = false // whether it is there
+let asks // whether the page wants to say what is fetched for an address
+let asked = 0
+const answers = new Map() // what waits for that, by number
 let waiting = [] // addresses nobody fetches yet
 let pen // what draws letters
 let letters = [] // those that it has not drawn yet
@@ -67,10 +73,13 @@ const started = performance.now()
 const now = () => performance.now() - started
 
 const actions = {
-  async open({ module, url, options, gpu, ideographs, lang, width, height, scale, canvas }) {
+  async open({ module, url, style, requests, options, gpu, ideographs, lang, width, height, scale, canvas }) {
     code = module
     surface = canvas
     direct = !!canvas
+    home = url
+    given = style
+    asks = requests
     const core = await load(module)
     try {
       pen = new Pen(ideographs, lang)
@@ -109,16 +118,17 @@ const actions = {
     soon()
   },
   change({ what, id }) {
-    let wrong
-    try {
-      map.change(what)
-    } catch (e) {
-      if (fatal(e)) throw e
-      wrong = e.message
-    }
-    postMessage({ kind: 'changed', id, wrong })
-    dirty = true
-    soon()
+    alter(id, () => map.change(what))
+  },
+  image({ name, bytes, options, id }) {
+    alter(id, () => map.image(name, bytes, options))
+  },
+  /** What to fetch for an address that the page was asked about. */
+  address({ n, to, wrong }) {
+    const { resolve, reject } = answers.get(n)
+    answers.delete(n)
+    if (wrong) reject(new Error(wrong))
+    else resolve(to)
   },
   find({ x, y, id }) {
     map.look(view.cam)
@@ -133,6 +143,20 @@ const actions = {
     map?.free()
     close()
   },
+}
+
+/** Changes the map with `f`, and tells the page how call `id` went. */
+function alter(id, f) {
+  let wrong
+  try {
+    f()
+  } catch (e) {
+    if (fatal(e)) throw e
+    wrong = e.message
+  }
+  postMessage({ kind: 'changed', id, wrong })
+  dirty = true
+  soon()
 }
 
 /** Whether `e` came out of the middle of the map, which is then good for nothing any more. */
@@ -233,7 +257,7 @@ function fetchMore() {
     // The view may have moved on.
     if (!map.wants(url)) continue
     flying++
-    fetch(url)
+    bring(url)
       .then(async r => {
         const bytes = new Uint8Array(await r.arrayBuffer())
         used.bytes += bytes.length
@@ -248,6 +272,17 @@ function fetchMore() {
         soon()
       })
   }
+}
+
+/** Fetches what belongs to an address of the map. */
+async function bring(url) {
+  if (given !== undefined && url === home) return new Response(given)
+  if (!asks) return fetch(url)
+  const to = await new Promise((resolve, reject) => {
+    answers.set(++asked, { resolve, reject })
+    postMessage({ kind: 'request', n: asked, url })
+  })
+  return typeof to === 'string' ? fetch(to) : fetch(to.url ?? url, { headers: to.headers, credentials: to.credentials })
 }
 
 const same = (a, b) => a && b && a.every((x, i) => x === b[i])
@@ -265,11 +300,11 @@ function turn() {
       break
     }
   }
-  const asks = map.asks(now())
+  const lacks = map.asks(now())
   // What the newest view needs comes first.
-  waiting = asks.filter(url => !url.startsWith('letter:')).concat(waiting)
+  waiting = lacks.filter(url => !url.startsWith('letter:')).concat(waiting)
   fetchMore()
-  letters.push(...asks.filter(url => url.startsWith('letter:')))
+  letters.push(...lacks.filter(url => url.startsWith('letter:')))
   while (letters.length && performance.now() - start < TURN * 2) {
     const url = letters.shift()
     map.give(url, pen.draw(url), 200)
@@ -277,9 +312,11 @@ function turn() {
   }
   more ||= letters.length > 0
   const state = map.state()
-  if (!view.cam) {
+  if (!opened) {
     if (state.open) {
-      view.cam = [state.lng, state.lat, state.zoom, state.bearing, state.pitch, state.roll, view.width, view.height]
+      opened = true
+      // The page may have moved on while a map that broke down was opened again.
+      view.cam ??= [state.lng, state.lat, state.zoom, state.bearing, state.pitch, state.roll, view.width, view.height]
       postMessage({ kind: 'opened', cam: view.cam })
       dirty = true
     } else {

@@ -30,6 +30,8 @@ map.addEventListener('used', e => e.detail.threads + 1)
 const view: View = (await map.ready).view
 map.easeTo({ zoom: view.zoom + 1 })
 map.pin(document.createElement('b'), [1, 2], 'top').moveTo([3, 4])
+await map.addImage('dot', new Uint8Array(1), { pixelRatio: 2 })
+await map.setStyle({ version: 8, sources: {}, layers: [] })
 const place: [number, number] | undefined = map.unproject([5, 6])
 await map.change({ do: 'set_property', layer: 'a', key: 'fill-color', value: 'red' })
 // @ts-expect-error there is no such change

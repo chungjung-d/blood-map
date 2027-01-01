@@ -10,14 +10,20 @@ export interface View {
 }
 
 export interface BloodMapOptions extends Partial<View> {
-  /** The address of a MapLibre style. Where the map starts is up to it unless the other options say. */
-  style: string
+  /** A MapLibre style, or its address. Where the map starts is up to it unless the other options say. */
+  style: string | object
   /** Whether a graphics card may draw the map. Without one, or with `false`, several threads draw it. `true` by default. */
   gpu?: boolean
   /** CSS font families for Chinese, Japanese and Korean after those of the style, or `false` to load the letters from
    * the server instead. `'sans-serif'` by default. */
   localIdeographFontFamily?: string | false
+  /** Called with the address of everything that the map fetches, which is the style, sources, tiles, icons and letters.
+   * Gives back what to fetch instead. */
+  request?: (url: string) => Address | Promise<Address>
 }
+
+/** An address, or one with headers of its own, such as a key. Without `url` it stays what it was. */
+export type Address = string | { url?: string; headers?: Record<string, string>; credentials?: RequestCredentials }
 
 export interface Feature {
   layer: string
@@ -57,6 +63,7 @@ export type Change =
   | { do: 'set_feature_state'; source: string; source_layer?: string; id: string; value: object }
   | { do: 'remove_feature_state'; source: string; source_layer?: string; id: string }
   | { do: 'set_global_state'; key: string; value: unknown }
+  | { do: 'remove_image'; id: string }
   | { do: 'set_light'; value: object }
   | { do: 'set_sky'; value: object }
   | { do: 'set_terrain'; value: { source: string; exaggeration?: number } | null }
@@ -83,10 +90,22 @@ export interface Pin {
   remove(): void
 }
 
+/** As in the index of a sprite. */
+export interface ImageOptions {
+  pixelRatio?: number
+  sdf?: boolean
+  stretchX?: [number, number][]
+  stretchY?: [number, number][]
+  content?: [number, number, number, number]
+}
+
 export class BloodMap extends EventTarget {
   constructor(container: Element, options: BloodMapOptions)
-  /** Resolves when the style is there. */
+  /** Resolves when the style is there. Another one after `setStyle`. */
   readonly ready: Promise<this>
+  /** Shows another style where the map is by now. Until there is a picture of it the last one stays. `open` comes again, for
+   * the changes that it needs. */
+  setStyle(style: string | object): Promise<this>
   /** Until the map is open, where it was told to be. */
   readonly view: View
   /** Goes to a place at once. What is left out stays. A map that is not open yet will open there. */
@@ -107,6 +126,8 @@ export class BloodMap extends EventTarget {
   unproject(point: [number, number]): [number, number] | undefined
   /** Changes the style, as soon as the map is open. */
   change(what: Change): Promise<void>
+  /** Has a PNG, JPEG or WebP, its address or its bytes, be the icon `name` for the symbols and patterns of the style. */
+  addImage(name: string, picture: string | Blob | ArrayBuffer | ArrayBufferView, options?: ImageOptions): Promise<void>
   remove(): void
   addEventListener<K extends keyof BloodMapEvents>(type: K, listener: (event: BloodMapEvents[K]) => void, options?: boolean | AddEventListenerOptions): void
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions): void

@@ -38,8 +38,27 @@ map.addEventListener('open', () => {
 })
 ```
 
-`open` comes when the style is there. It comes again if the map should ever break down: it then starts over by itself,
-where it was, and changes made in `open` are made again.
+Icons of your own are for `icon-image` and the patterns of the style:
+
+```js
+await map.addImage('stop', 'stop.png', { pixelRatio: 2 })
+```
+
+`map.setStyle` shows another style at the same place, by its address or as an object, which `style` takes as well.
+
+`open` comes when the style is there, and again after `setStyle`. It also comes again if the map should ever break down:
+it then starts over by itself, where it was, and changes made in `open` are made again.
+
+## Servers that want a key
+
+`request` is called with every address before it is fetched, and may give back another one, or headers to go with it:
+
+```js
+new BloodMap(element, {
+  style: 'https://maps.example.com/style.json',
+  request: url => (url.startsWith('https://maps.example.com/') ? { headers: { authorization: `Bearer ${token}` } } : url),
+})
+```
 
 ## Markers and popups
 

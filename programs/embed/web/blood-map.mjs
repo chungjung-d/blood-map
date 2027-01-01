@@ -48,11 +48,12 @@ const BESIDE = 60
 
 export class BloodMap extends EventTarget {
   /**
-   * `options`: `style`, the address of a MapLibre style, and where to start, `center` as `[longitude, latitude]`,
+   * `options`: `style`, a MapLibre style or its address, and where to start, `center` as `[longitude, latitude]`,
    * `zoom`, `bearing`, `pitch`, by default where the style does. A graphics card draws the map if there is one, unless
    * `gpu` is `false`. Without one several threads do, as many as there are cores for. Chinese,
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
-   * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded.
+   * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded. `request` is called with
+   * every address before it is fetched, and gives back what to fetch: another address, or `{ url, headers, credentials }`.
    * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `lngLat`), `trouble`, and `used`, what the map has
    * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
@@ -105,16 +106,19 @@ export class BloodMap extends EventTarget {
 
   /** Starts the thread that draws, where the map is by now. */
   #begin() {
-    const { style, center, zoom, bearing, pitch, gpu = true, localIdeographFontFamily: ideographs = 'sans-serif' } = this.options
+    const { style, center, zoom, bearing, pitch, gpu = true, request, localIdeographFontFamily: ideographs = 'sans-serif' } = this.options
     this.began = performance.now()
     this.worker = thread('./worker.mjs', () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' }))
     this.worker.onmessage = ({ data }) => this.#heard(data)
     // Later on the thread says itself when something is wrong.
-    this.alive = false
+    this.alive = this.there = false
     this.worker.onerror = e => this.alive || this.#broke(e.message ?? 'its thread could not be started')
     const canvas = DIRECT && gpu && this.breaks < 2 ? this.#surface() : undefined
     this.worker.postMessage({
-      kind: 'open', canvas, module: this.module, url: new URL(style, location.href).href, options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
+      kind: 'open', canvas, module: this.module, requests: !!request,
+      // What a style of the page's own names is next to the page.
+      ...(typeof style === 'string' ? { url: new URL(style, location.href).href } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
+      options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
     }, canvas ? [canvas] : [])
   }
@@ -138,16 +142,39 @@ export class BloodMap extends EventTarget {
    * graphics card, and then not any more. */
   #broke(why) {
     if (this.gone) return
-    this.worker.terminate()
+    this.#end(`the map broke down: ${why}`)
     this.breaks = performance.now() - this.began < SOON ? this.breaks + 1 : 1
-    for (const call of this.calls.values()) call.reject(new Error(`the map broke down: ${why}`))
-    this.calls.clear()
     if (this.breaks > 2) {
       this.dead = `The map broke down: ${why}`
       return this.#heard({ kind: 'trouble', what: this.dead })
     }
     console.error(`blood-map broke down and starts over: ${why}`)
     this.#begin()
+  }
+
+  /** Ends the thread, and everything that it was asked for. */
+  #end(why) {
+    this.worker.terminate()
+    // Some of what it said may be on its way.
+    this.worker.onmessage = this.worker.onerror = null
+    for (const call of this.calls.values()) call.reject(new Error(why))
+    this.calls.clear()
+  }
+
+  /**
+   * Shows another style, or the same once more, where the map is by now. Until there is a picture of it the last one
+   * stays. `open` comes again, for the changes that it needs, and `ready` is a new promise.
+   */
+  setStyle(style) {
+    this.options = { ...this.options, style }
+    // It has not begun yet, or not any more.
+    if (!this.worker || this.gone) return this.ready
+    this.#end('there is another style now')
+    this.breaks = 0
+    this.dead = undefined
+    this.ready = new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+    this.#begin()
+    return this.ready
   }
 
   /** Has the map be as large as its place in the page. */
@@ -176,7 +203,8 @@ export class BloodMap extends EventTarget {
     if (this.gone) return
     this.alive = true
     if (data.kind === 'opened') {
-      this.cam = data.cam
+      this.cam ??= data.cam
+      this.there = true
       if (this.early) this.jumpTo(this.early)
       this.early = undefined
       if (this.pins.size) this.#tellPins()
@@ -207,6 +235,10 @@ export class BloodMap extends EventTarget {
     } else if (data.kind === 'pins') {
       this.#spots(data.spots)
       if (this.seen) this.#place()
+    } else if (data.kind === 'request') {
+      const { worker } = this
+      const say = answer => worker.postMessage({ kind: 'address', n: data.n, ...answer })
+      new Promise(done => done(this.options.request(data.url))).then(to => say({ to: to ?? data.url }), e => say({ wrong: String(e?.message ?? e) }))
     } else if (data.kind === 'used') {
       const { kind, ...used } = data
       this.dispatchEvent(new CustomEvent('used', { detail: used }))
@@ -538,6 +570,8 @@ export class BloodMap extends EventTarget {
   /** Asks the thread for something, once the map is open. */
   async #call(kind, what) {
     if (!this.cam && !this.dead) await this.ready
+    // It may have started over, or have another style since.
+    while (!this.there && !this.dead) await new Promise(done => ['open', 'trouble'].forEach(type => this.addEventListener(type, done, { once: true })))
     return new Promise((resolve, reject) => {
       if (this.dead) return reject(new Error(this.dead))
       const id = (this.last = (this.last ?? 0) + 1)
@@ -554,6 +588,21 @@ export class BloodMap extends EventTarget {
   /** Changes the style, for instance `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */
   change(what) {
     return this.#call('change', { what })
+  }
+
+  /**
+   * Has `picture` be the icon `name` for the symbols and patterns of the style: the address of a PNG, JPEG or WebP, or its
+   * bytes, as a `Blob` or a buffer. `options` are as in the index of a sprite: `pixelRatio`, `sdf`, `stretchX`, `stretchY`
+   * and `content`.
+   */
+  async addImage(name, picture, options = {}) {
+    if (typeof picture === 'string') {
+      const answer = await fetch(picture)
+      if (!answer.ok) throw new Error(`${picture} could not be loaded (${answer.status})`)
+      picture = await answer.blob()
+    }
+    const bytes = picture instanceof Blob ? new Uint8Array(await picture.arrayBuffer()) : ArrayBuffer.isView(picture) ? new Uint8Array(picture.buffer, picture.byteOffset, picture.byteLength) : new Uint8Array(picture)
+    await this.#call('image', { name, bytes, options })
   }
 
   remove() {

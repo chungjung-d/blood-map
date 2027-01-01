@@ -51,6 +51,7 @@ map.forget()
 assert.ok(count().length > 0)
 map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
 assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
+assert.throws(() => map.image('dot', new Uint8Array(4)), /dot/)
 
 // Moving the view: what is taken hold of stays under the pointer.
 const cam = [126.978, 37.5665, 14, 30, 40, 0, 800, 600]

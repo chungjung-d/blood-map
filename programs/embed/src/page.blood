@@ -353,6 +353,17 @@ pub fn Page.found(p: Page, x: f64, y: f64) -> str needs { std.tasks.Tasks } {
     "[${std.text.join(out, ",")}]"
 }
 
+/// Takes a picture as icon `name`. The answer is empty, or what is wrong.
+pub fn Page.image(mut p: Page, name: str, bytes: [u8], options: std.json.Value) -> str {
+    let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
+    let done: Result<(), bloodmap.host.ControlError> = try e.add_image(name, bytes, options)
+    p.engine = .Some(move e)
+    match done {
+        .Ok(_) => ""
+        .Err(x) => x.message()
+    }
+}
+
 /// Where places are in the view of `cam`: `places` has their longitudes and latitudes, and `out` three numbers each,
 /// how far right and down, in CSS pixels, and whether they can be seen there, 1 or 0.
 pub fn Page.spots(p: Page, cam: bloodmap.scene.Camera, places: [f64], mut out: [f64]) {
@@ -397,6 +408,7 @@ priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.
         "set_feature_state" => e.set_feature_state(source, sheet, id, value)
         "remove_feature_state" => e.remove_feature_state(source, sheet, id)
         "set_global_state" => e.set_global_state(key, value)
+        "remove_image" => e.remove_image(id)
         "set_light" => e.set_light(value)
         "set_sky" => e.set_sky(value)
         "set_terrain" => e.set_terrain(value)?

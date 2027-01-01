@@ -246,6 +246,12 @@ class Map_ {
     if (n) throw new Error(this.answer(n))
   }
 
+  /** Takes the bytes of a PNG, JPEG or WebP as icon `name`. `options` are as in the index of a sprite. */
+  image(name, bytes, options = {}) {
+    const n = this.core.lend([name, bytes, JSON.stringify(options)], (a, n, b, m, c, k) => this.x.map_image(this.h, a, n, b, m, c, k))
+    if (n) throw new Error(this.answer(n))
+  }
+
   free() {
     this.x.map_free(this.h)
   }

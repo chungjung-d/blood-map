@@ -267,6 +267,18 @@ pub fn map_change(h: u64, what: [u8]) -> u32 {
     n
 }
 
+/// Takes a picture, a PNG, JPEG or WebP, as the icon `name` for the symbols and patterns of the style. `options` is JSON
+/// as in the index of a sprite: `pixelRatio`, `sdf`, `stretchX`, `stretchY` and `content`. The answer is empty, or what is
+/// wrong.
+@export("map_image")
+pub fn map_image(h: u64, name: [u8], bytes: [u8], options: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let wrong = p.image(text_of(name), bytes, json_of(options))
+    let n = p.say(move wrong)
+    back(h, move p)
+    n
+}
+
 /// Copies out what the last call said.
 @export("map_answer")
 pub fn map_answer(h: u64, mut out: [u8]) {
