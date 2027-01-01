@@ -104,7 +104,8 @@ blood-map-window --markers 1000000 -z 11
 blood-map-window --cpu                       # GPU 없이
 ```
 
-같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다.
+같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다. Linux에서 창을 띄우려면
+Wayland나 X11, 그리고 Vulkan 드라이버가 있어야 합니다. 그림을 그리는 데에는 필요 없습니다.
 
 `--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면 주소든
 파일이든 되고, 직접 띄운 타일 서버(`--style http://localhost:3000/…`)도 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고,
@@ -131,7 +132,9 @@ blood run --release bloodmap.app.main       # 창
 blood run --release bloodmap.render.main    # 그림 한 장
 ```
 
-mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#get-started)를 보고 컴파일러를 설치합니다.
+mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#get-started)를 보고 컴파일러를 설치합니다. Linux에서
+창을 빌드할 때는 [라이브러리 몇 가지](https://github.com/anomalyco/blood/tree/main/pkg/ui#readme)도 있어야 합니다. Ubuntu라면
+[이 파일](.github/actions/window/action.yml)에 적힌 대로 설치하면 됩니다.
 
 ## 속도
 

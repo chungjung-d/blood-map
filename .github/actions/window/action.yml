@@ -1,0 +1,25 @@
+name: Install what windows on Linux are made with
+description: Puts the headers and libraries there that Blood's `ui` looks for, without which a program is built that cannot open a window
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=v29.0.1.1
+        case "$RUNNER_ARCH" in
+          ARM64) arch=aarch64 sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+          *) arch=x86_64 sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+        esac
+        sudo apt-get update -qq
+        # The last is a graphics card that the processor plays, to try the window with.
+        sudo apt-get install -y -qq --no-install-recommends libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+          libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers
+        mkdir -p "$RUNNER_TEMP/wgpu"
+        cd "$RUNNER_TEMP/wgpu"
+        curl -fsSLO "https://github.com/gfx-rs/wgpu-native/releases/download/$version/wgpu-linux-$arch-release.zip"
+        echo "$sum  wgpu-linux-$arch-release.zip" | sha256sum -c
+        unzip -qo "wgpu-linux-$arch-release.zip"
+        sudo mkdir -p /usr/local/include /usr/local/lib
+        sudo cp -r include/webgpu /usr/local/include
+        # Only the one that becomes part of the program, for it to run where nobody has this.
+        sudo cp lib/libwgpu_native.a /usr/local/lib
