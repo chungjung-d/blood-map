@@ -1,6 +1,6 @@
 Package {
     name: "bloodmap.bench"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "bloodmap.bench.main"
     deps: [
         Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },

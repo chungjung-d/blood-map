@@ -751,7 +751,7 @@ test "a source that is missing leaves the others alone, and news replaces what a
     let files: Map<str, Vec<u8>> = Map.new()
     files.insert("https://m.org/a.json", std.bytes.of_str(r#"{"type":"Point","coordinates":[0,0]}"#))
     files.insert("https://m.org/t.json", std.bytes.of_str(r#"{"tiles":["old/{z}"],"sparse":true}"#))
-    provide { std.tasks.PoolTasks, Files.Fixture(files) } {
+    provide { std.tasks.Tasks.Deterministic, Files.Fixture(files) } {
         let first = e.wants(cam)
         assert [n.key.clone() for n in first] == ["source/a", "source/b", "source/t"] && first.all({ n => n.fresh == .Fixed })
         let fonts = Fonts.new()
