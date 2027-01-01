@@ -41,10 +41,23 @@ map.addEventListener('open', () => {
 `open` comes when the style is there. It comes again if the map should ever break down: it then starts over by itself,
 where it was, and changes made in `open` are made again.
 
+## In React
+
+```jsx
+function Map({ style }) {
+  const box = useRef(null)
+  useEffect(() => {
+    const map = new BloodMap(box.current, { style })
+    return () => map.remove()
+  }, [style])
+  return <div ref={box} style={{ height: 400 }} />
+}
+```
+
 ## With a bundler
 
-Vite and webpack 5 find the threads and the WebAssembly by themselves. Only the development server of Vite 7 and older
-has to be told to leave the package as it is:
+Vite, webpack 5 and Next.js find the threads and the WebAssembly by themselves. Only the development server of Vite 7
+and older has to be told to leave the package as it is:
 
 ```js
 // vite.config.js
