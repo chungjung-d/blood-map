@@ -11,3 +11,5 @@
 .DS_Store
 /map.png
 /demo-*.png
+node_modules/
+/bench/

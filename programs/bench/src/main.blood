@@ -12,8 +12,14 @@ pub struct Bench {
     max: str
     @cli.Command(help: "Only cases whose name contains this", default: "")
     only: str
-    @cli.Command(help: "Also save a picture of every case in this directory", default: "")
+    @cli.Command(help: "Also save a picture of every case in this directory; with --style, in this file", default: "")
     out: str
+    @cli.Command(help: "Write the made-up maps into this directory as styles with their data, and measure nothing", default: "")
+    styles: str
+    @cli.Command(help: "Measure this style from where it starts, and print every frame as a line of JSON", default: "")
+    style: str
+    @cli.Command(help: "Frames to measure with --style", default: "30")
+    frames: str
 }
 
 /// One thing to measure: a style over made-up data, seen by one camera.
@@ -39,6 +45,14 @@ priv fn cases() -> Vec<Case> {
     ]
 }
 
+const COUNTS: Vec<u64> = [1_000, 10_000, 100_000, 1_000_000]
+
+fn file_name(c: Case, n: u64) -> str { "${c.name.replace(",", "").replace(" ", "-")}-$n" }
+
+fn made_up(c: Case, n: u64, how: Option<bloodmap.style.Clustering>) -> bloodmap.tile.Tile {
+    if c.buildings { bloodmap.sample.city(std.f64.sqrt(n.to_f64()).to_u64()) } else { bloodmap.sample.gathered(n, how) }
+}
+
 /// The middle one, and the one that 95 of 100 stay below.
 priv fn spread(v: Vec<f64>) -> (f64, f64) {
     let s = v.clone()
@@ -59,8 +73,7 @@ priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx
         let s: Option<bloodmap.style.Source> = if j is .Some(v) { try bloodmap.style.Source.from_json("data", v) } else { .None }
         if s is .Some(x) { x.clustering.clone() } else { .None }
     }
-    let data = if c.buildings { bloodmap.sample.city(std.f64.sqrt(n.to_f64()).to_u64()) } else { bloodmap.sample.gathered(n, how) }
-    let world = bloodmap.sample.world(move data, c.source, c.layers)?
+    let world = bloodmap.sample.world(made_up(c, n, how), c.source, c.layers)?
     let setup = t.elapsed_ms()
     let compose: Vec<f64> = []
     let draw: Vec<f64> = []
@@ -93,27 +106,36 @@ priv fn measure(c: Case, n: u64, b: Bench) needs { std.tasks.Tasks, bloodmap.gfx
     let (mid, high) = spread(both)
     std.sys.Stdio.write_out("| ${c.name} | $n | ${fixed(spread(compose).0)} | ${fixed(spread(draw).0)} | ${fixed(mid)} | ${fixed(high)} | $setup |\n")?
     if !b.out.is_empty() {
-        let file = "${b.out}/${c.name.replace(",", "").replace(" ", "-")}-$n.png"
+        let file = "${b.out}/${file_name(c, n)}.png"
         std.sys.Fs.write(file, bloodmap.host.png(last)?)?
     }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { bloodmap.soft.Cpu } {
+        provide { bloodmap.soft.Cpu, bloodmap.host.Files.Local } {
             try {
                 let b = cli.parse<Bench>(std.os.args())?
                 let max = bloodmap.host.number(b.max, "--max")?.to_u64()
-                std.sys.Stdio.write_out("Milliseconds per frame at ${b.size} @${b.scale}x.\n\n| case | features | compose | draw | frame | 95th | setup |\n|---|--:|--:|--:|--:|--:|--:|\n")?
+                if !b.styles.is_empty() {
+                    hand_out(b, max)?
+                    return 0
+                }
+                if !b.style.is_empty() {
+                    look(b)?
+                    return 0
+                }
+                std.sys.Stdio.write_out("Milliseconds per frame at ${b.size} @${b.scale}x on ${std.tasks.Tasks.width()} threads.\n\n| case | features | compose | draw | frame | 95th | setup |\n|---|--:|--:|--:|--:|--:|--:|\n")?
                 for c in cases() {
                     if !b.only.is_empty() && !c.name.contains(b.only) { continue }
-                    for n in [1_000u64, 10_000, 100_000, 1_000_000] {
+                    for n in COUNTS {
                         if n <= max { measure(c, n, b)? }
                     }
                 }
                 0
             } catch {
                 bloodmap.host.BadArgument { what } => complain(what),
+                bloodmap.host.LoadError { url, why } => complain("$url: $why"),
                 bloodmap.style.Error.Json { .. } | bloodmap.style.Error.NotV8 | bloodmap.style.Error.Missing { .. } => complain("a benchmark style is broken"),
                 std.sys.IoError { path, .. } => complain("cannot write $path"),
                 image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => complain("cannot encode a picture"),

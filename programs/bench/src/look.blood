@@ -1,0 +1,49 @@
+/// One style, measured the way `compare/` measures other renderers.
+namespace bloodmap.bench
+
+/// Degrees the camera turns from one frame to the next.
+pub const TURN: f64 = 3.0
+
+/// Goes around `b.style` twice: once to load everything and warm up, and once with a clock. Prints
+/// one line of JSON with every frame in it, so that whoever reads it does the statistics.
+fn look(b: Bench) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bloodmap.host.BadArgument, bloodmap.host.LoadError, std.sys.IoError, image.Error } {
+    let (w, h) = bloodmap.host.two(b.size, "x", "--size")?
+    let frames = bloodmap.host.number(b.frames, "--frames")?.to_u64()
+    let scale = bloodmap.host.number(b.scale, "--scale")?
+    let t = std.time.Timer.start()
+    let e = bloodmap.host.Engine.open(b.style, scale)?
+    let start = bloodmap.host.Look { center: "", zoom: "", bearing: "", pitch: "", roll: "" }.camera(e.world.style, w.to_u64(), h.to_u64(), scale)?
+    let cams: Vec<bloodmap.scene.Camera> = [bloodmap.scene.Camera { bearing: i.to_f64() * TURN, ..start } for i in 0..frames]
+    let still = e.render(start)
+    let first = t.elapsed_ns().to_f64() / 1.0e6
+    for cam in cams { let _ = e.render(cam) }
+    let compose: Vec<str> = []
+    let all: Vec<str> = []
+    for cam in cams {
+        t = std.time.Timer.start()
+        let list = e.world.compose(cam)
+        let composed = t.elapsed_ns().to_f64() / 1.0e6
+        let frame = bloodmap.gfx.Renderer.draw(list, e.world.assets)
+        // Plain bytes, since that is what others end with.
+        let _ = frame.bytes()
+        all.push(std.text.fmt_f64_fixed(t.elapsed_ns().to_f64() / 1.0e6, 3))
+        compose.push(std.text.fmt_f64_fixed(composed, 3))
+    }
+    for n in e.notes { std.sys.Stdio.eprintln("note: $n") }
+    if !b.out.is_empty() { std.sys.Fs.write(b.out, bloodmap.host.png(still)?)? }
+    std.sys.Stdio.write_out("{\"engine\":\"blood-map\",\"threads\":${std.tasks.Tasks.width()},\"notes\":${e.notes.len()},\"first\":${std.text.fmt_f64_fixed(first, 3)},\"compose\":[${std.text.join(compose, ",")}],\"frames\":[${std.text.join(all, ",")}]}\n")?
+}
+
+/// Writes every made-up map as a style with its data in it, so that others can draw the same.
+fn hand_out(b: Bench, max: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for c in cases() {
+        if (!b.only.is_empty() && !c.name.contains(b.only)) || c.layers.contains("\"pin\"") { continue }
+        for n in COUNTS {
+            if n > max { continue }
+            let data = bloodmap.sample.geojson(made_up(c, n, .None))
+            let file = "${b.styles}/${file_name(c, n)}.json"
+            std.sys.write_text(file, "{\"version\":8,\"name\":\"${c.name}, $n\",\"center\":[${bloodmap.sample.LNG},${bloodmap.sample.LAT}],\"zoom\":${c.zoom},\"pitch\":${c.pitch},\"sources\":{\"data\":{\"type\":\"geojson\"${c.source},\"data\":$data}},\"layers\":[${bloodmap.sample.PAPER},${c.layers}]}")?
+            std.sys.Stdio.write_out("$file\n")?
+        }
+    }
+}
