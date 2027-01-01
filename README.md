@@ -130,20 +130,22 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
 
 - **Every layer type**: background, fill, line, symbol, circle, heatmap, fill-extrusion, raster, hillshade and
   color-relief, with their paint and layout properties, data-driven styling, transitions, feature state and
-  global state.
+  global state. Custom layers, which the application draws itself.
 - **All expressions**, legacy filters and functions, and colour interpolation in RGB, HCL, Lab, Oklab and Oklch.
-- **Sources**: vector tiles (MVT and MapLibre Tiles), raster and raster-dem tiles, GeoJSON with clustering, and
-  images. Overzooming, TMS and quadkey addresses, sparse tilesets, `promoteId`.
+- **Sources**: vector tiles (MVT and MapLibre Tiles), raster and raster-dem tiles, GeoJSON with clustering, images,
+  video (WebM with VP8) and canvases. Overzooming, TMS and quadkey addresses, sparse tilesets, `promoteId`.
 - **Labels**: collisions, variable anchors, text along lines, vertical text, mixed formatting, icons that stretch
-  around text, Arabic joining and bidirectional text, glyphs from PBF ranges or from font files.
+  around text.
+- **Text in every script**: letters that join, move or merge by the rules of the font, as in Arabic, Devanagari,
+  Khmer and Burmese, and text that runs to the left. Glyphs come from PBF ranges, from font files the style names
+  (TrueType, OpenType, WOFF, WOFF 2), or from the fonts of the computer.
 - **3D**: terrain, globe, sky, haze and atmosphere; buildings with roof shapes, rounded corners, shadows and
   ambient occlusion; lines and symbols in the air.
 
 Not covered:
 
-- Video and canvas sources and custom layers.
-- Shaping for scripts whose letters move or merge, other than Arabic: Devanagari, Khmer, Myanmar and others come
-  out letter by letter. Characters that neither the glyph server nor the style's fonts have are left out.
+- Lines of Thai, Lao, Khmer and Burmese break only where there are spaces: finding words in them takes a dictionary.
+- Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
 - Drawing on a GPU. The renderer takes a flat list of drawing commands, so another one could take its place.
@@ -156,21 +158,25 @@ threshold that MapLibre uses itself.
 
 | Pixels off | Tests |
 |---|---|
-| none | 876 (49.9%) |
-| at most 0.2% | 1239 (70.6%) |
-| at most 1% | 1544 (88.0%) |
-| at most 5% | 1693 (96.5%) |
+| none | 978 (52.3%) |
+| at most 0.2% | 1410 (75.4%) |
+| at most 1% | 1708 (91.4%) |
+| at most 5% | 1841 (98.5%) |
 
-That is of 1755 tests; 118 more are skipped because they need video, a canvas, a custom layer, the network,
-debugging marks or a call that is missing here. To repeat it:
+That is of 1869 tests. Four more are skipped: two need the network, and two have no picture to compare with. To
+repeat it:
 
 ```sh
 git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
 
-Of the 645 expression tests of the specification 600 agree. Most of the others end
-in an error there and in the value as it was found here, or measure a distance of zero as a millimetre there.
+Of the 645 expression tests of the specification 638 agree. In the other seven a distance that is zero comes out as a
+millimetre or two there.
+
+Pictures that are nearly right mostly differ in how edges are smoothed. Some of the larger differences are on purpose:
+dashes run on where MapLibre starts them over at the edge of a tile, and a translucent line does not get darker where it
+crosses itself.
 
 ## Speed
 
@@ -216,7 +222,7 @@ tile ──┘                          (soft.Cpu)
 |---|---|
 | `bloodmap.style` | reads styles; compiles and evaluates expressions |
 | `bloodmap.tile` | MVT, MapLibre Tiles, GeoJSON, clustering, elevation |
-| `bloodmap.font`, `bloodmap.script` | glyphs from font files; Arabic joining and text direction |
+| `bloodmap.font`, `bloodmap.script` | glyphs from font files, the rules by which letters join and move, and text direction |
 | `bloodmap.scene` | what is seen: cameras, tile choice, label placement, terrain, globe. Turns a view into a list |
 | `bloodmap.gfx` | the list of drawing commands, and the service that draws one |
 | `bloodmap.soft` | the renderer that comes with it: bands of rows on all cores, exact area coverage |
@@ -239,6 +245,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). [THIRD-PARTY.md](THIRD-PARTY.md) has what comes from others.
 
 This project is not affiliated with MapLibre.
