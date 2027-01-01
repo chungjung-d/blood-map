@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# What a pull request looked like before is not worth checking any more.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-2025
