@@ -86,6 +86,10 @@ main > section { padding: clamp(72px, 11vw, 152px) var(--gutter) 0; max-width: 1
 .text { padding: 4px 0; font-weight: 600; text-decoration: underline; text-decoration-color: var(--deep); text-underline-offset: .25em; }
 .text:hover { text-decoration-color: var(--artery); }
 
+.facts { list-style: none; margin: 0 0 clamp(48px, 6vw, 80px); padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 28px 40px; color: var(--dim); }
+.facts li { border-top: 1px solid var(--line); padding-top: 18px; max-width: 42ch; }
+.facts b { display: block; margin-bottom: 6px; color: var(--ink); font-size: clamp(1.9rem, 3.4vw, 2.9rem); font-weight: 850; letter-spacing: -.035em; line-height: 1.05; }
+.scene { margin-bottom: 20px; color: var(--dim); }
 .lanes { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 16px; align-items: end; }
 .lanes figure { margin: 0; display: grid; gap: 12px; }
 .lanes canvas { display: block; width: 100%; height: auto; aspect-ratio: 3/2; background: var(--raised); border-radius: 3px; }
@@ -128,6 +132,7 @@ main > section { padding: clamp(72px, 11vw, 152px) var(--gutter) 0; max-width: 1
 .keys button { width: 40px; height: 40px; font-size: 1.2rem; font-weight: 600; }
 .ms { position: absolute; left: 12px; bottom: 12px; padding: 5px 9px 4px; background: var(--ground); color: var(--ink); border-radius: 4px; font: 400 .85rem/1.3 var(--figures); }
 .ms:empty { display: none; }
+code { font: inherit; }
 pre { margin: 0; overflow-x: auto; font: 400 .92rem/1.65 var(--figures); tab-size: 2; }
 .code { background: var(--raised); padding: 18px 20px; border-radius: 3px; }
 #try .code { margin-top: 8px; }
@@ -144,8 +149,8 @@ pre { margin: 0; overflow-x: auto; font: 400 .92rem/1.65 var(--figures); tab-siz
 #test { margin-top: 16px; min-height: 3em; overflow-wrap: anywhere; }
 #test b { color: var(--ink); }
 
-#use .code { position: relative; margin-top: 16px; min-height: 264px; }
-#copy { position: absolute; right: 20px; top: 14px; font-size: .95rem; background: var(--raised); }
+#use .code { margin-top: 16px; min-height: 264px; }
+#copy { display: block; margin: -4px 0 4px auto; font-size: .95rem; }
 @media (min-width: 980px) { #use { display: grid; grid-template-columns: 5fr 7fr; gap: 64px; } #use .say { align-content: start; } }
 
 #before h2 { margin-bottom: 32px; }
@@ -160,13 +165,12 @@ footer p { max-width: 90ch; }
   #hero { min-height: 100svh; }
   #hero header img { width: 138px; height: auto; }
   nav a { font-size: .95rem; }
-  nav a:nth-child(2), nav a:nth-child(3), nav a:nth-child(4) { display: none; }
+  nav a:nth-child(2), nav a:nth-child(3), nav a:nth-child(4), nav a:nth-child(5) { display: none; }
   .shade { background: linear-gradient(0deg, #0c0909 0, #0c0909d9 46%, #0c090033 78%, #0c090080 100%); }
   .lead { align-self: end; padding-block: 24px 20px; gap: 16px; }
   #city { pointer-events: none; }
   #city.there { mask-image: radial-gradient(circle at 50% 30%, #000 calc(var(--flood) - 22%), #0000 var(--flood)); }
   .sheet > span, #scale { display: none; }
-  #copy { position: static; display: block; margin-bottom: 8px; }
   .lanes { grid-template-columns: 1fr 1fr; }
   .lanes figure:first-child { grid-column: 1 / -1; }
   .lanes figcaption { font-size: .95rem; }

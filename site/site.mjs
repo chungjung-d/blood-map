@@ -322,16 +322,25 @@ near(field, '600px', async yes => {
 // ——— Where it runs ———
 
 const CODE = {
-  'Command line': `git clone https://github.com/chungjung-d/blood-map
-cd blood-map
+  'Web page': `// npm install https://github.com/chungjung-d/blood-map/releases/download/v0.3.0/blood-map-web.tgz
+import { BloodMap } from 'blood-map'
+
+const map = new BloodMap(document.querySelector('#map'), {
+  style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: [126.978, 37.5665],
+  zoom: 14,
+})
+map.addEventListener('click', async ({ detail }) =>
+  console.log(await map.featuresAt(detail.x, detail.y)))`,
+  'Command line': `# macOS, Linux and Windows, with mise (mise.jdx.dev)
+mise use -g github:chungjung-d/blood-map
 
 # A picture
-blood run --release bloodmap.render.main -- \\
-    --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
+blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
 
 # A window
-blood run --release bloodmap.app.main`,
-  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.2.2 --name bloodmap --caps Fs,Scheduler
+blood-map-window --center 2.35,48.86 -z 14 --pitch 60`,
+  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.3.0 --name bloodmap --caps Fs,Scheduler
 
 let engine = bloodmap.host.Engine.open("style.json")?
 let camera = bloodmap.scene.Camera {
@@ -339,13 +348,6 @@ let camera = bloodmap.scene.Camera {
     width: 800, height: 600, scale: 2.0
 }
 std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?`,
-  'Web page': `import { BloodMap } from './blood-map.mjs'
-
-const map = new BloodMap(element, {
-  style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: [126.978, 37.5665],
-  zoom: 14,
-})`,
   iPhone: `let map = BloodMapView(
     style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
 map.start = .init(center: (126.978, 37.5665), zoom: 14)`,

@@ -3,7 +3,7 @@ namespace bloodmap.render
 
 /// Draw a map from a MapLibre style.
 @derive(cli.Command)
-@cli.Command(name: "blood-map", version: "blood-map 0.2.2")
+@cli.Command(name: "blood-map", version: "blood-map 0.3.0")
 pub struct Render {
     @cli.Command(help: "MapLibre style: an address or a file", default: "https://tiles.openfreemap.org/styles/liberty")
     style: str
