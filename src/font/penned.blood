@@ -1,0 +1,105 @@
+/// Letters that whoever shows the map drew, as distance fields: pages and phones have fonts that no file is at hand for.
+namespace bloodmap.font
+
+/// This many of their pixels go to one of ours: they draw at 72 to the em. An odd number, so that one is in the middle.
+const FINE: i64 = 3
+/// How far from a pixel of theirs to look for the outline, outside and inside. Further away the field says nothing.
+const OUTSIDE: i64 = 18
+const INSIDE_OF: i64 = 7
+
+/// What a pixel has to do with the outline: how many rows away the nearest one is that has some of the letter in it, or
+/// that is not full of it, and how full that one is.
+@derive(Copy)
+priv struct Near { rows: i64, cover: u8 }
+
+const FAR: i64 = 1_000_000
+
+/// A letter from a picture of it, 72 pixels to the em. First come five numbers of four bytes, the low one first: how
+/// far the pen moves on, as a float, which column of the picture is right of the pen and which row is right above the
+/// line, both as how far the top left corner is from there, to the right and up, and how many columns and rows there
+/// are. Then how much of every pixel is covered, up to 255, row by row. `.None` if it is anything else.
+pub fn penned(bytes: [u8]) -> Option<Drawn> {
+    if bytes.len() < 20 { return .None }
+    let fine = FINE.to_f64()
+    let advance = std.f32.from_bits(word(bytes, 0)).to_f64() / fine
+    let (left, top) = (with_sign(word(bytes, 1)), with_sign(word(bytes, 2)))
+    let (w, h) = (word(bytes, 3).to_i64(), word(bytes, 4).to_i64())
+    let most = (LARGEST * fine).to_i64()
+    if !std.f64.is_finite(advance) || w > most || h > most || std.f64.hypot(left.to_f64(), top.to_f64()) > LARGEST * fine || bytes.len().to_i64() != 20 + w * h { return .None }
+    let out = Drawn { w: 0, h: 0, left: 0, top: 0, advance, dist: [] }
+    if w == 0 || h == 0 { return .Some(out) }
+    let (x0, x1) = (down_to(left), 0 - down_to(0 - left - w))
+    let (y1, y0) = (0 - down_to(0 - top), down_to(top - h))
+    out.w = (x1 - x0).to_u64()
+    out.h = (y1 - y0).to_u64()
+    out.left = x0
+    out.top = y1 - std.f64.round(ASCENDER).to_i64()
+    // The same picture with room around it, whose corner is where the field begins.
+    let (wide, high) = ((x1 - x0 + 2 * BORDER) * FINE, (y1 - y0 + 2 * BORDER) * FINE)
+    let (dx, dy) = (left - (x0 - BORDER) * FINE, (y1 + BORDER) * FINE - top)
+    let cover: Vec<u8> = Vec.filled((wide * high).to_u64(), 0)
+    for y in 0..h { for x in 0..w { cover[((y + dy) * wide + x + dx).to_u64()] = bytes[(20 + y * w + x).to_u64()] } }
+    let ink = columns(cover, wide, high, 0)
+    let gaps = columns(cover, wide, high, 255)
+    out.dist = Vec.with_capacity((out.w + 6) * (out.h + 6))
+    for j in 0..high / FINE { for i in 0..wide / FINE {
+        let (x, y) = (i * FINE + FINE / 2, j * FINE + FINE / 2)
+        let c = cover[(y * wide + x).to_u64()]
+        let d = if c == 0 { 0.0 - to_outline(ink, j * wide, x, wide, OUTSIDE, 255) } else if c == 255 { to_outline(gaps, j * wide, x, wide, INSIDE_OF, 0) } else { c.to_f64() / 255.0 - 0.5 }
+        out.dist.push(std.f64.clamp(191.25 + d / fine * 255.0 / 8.0 + 0.5, 0.0, 255.0).to_u8())
+    } }
+    .Some(out)
+}
+
+priv fn word(b: [u8], i: u64) -> u32 { b[i * 4].to_u32() | (b[i * 4 + 1].to_u32() << 8) | (b[i * 4 + 2].to_u32() << 16) | (b[i * 4 + 3].to_u32() << 24) }
+
+priv fn with_sign(v: u32) -> i64 { if v >= 0x8000_0000 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() } }
+
+/// Which of our pixels `v` of theirs is in.
+priv fn down_to(v: i64) -> i64 { std.f64.floor(v.to_f64() / FINE.to_f64()).to_i64() }
+
+/// For the rows in the middle of ours, and every column, the nearest pixel above or below that is not covered by `but`.
+priv fn columns(cover: [u8], wide: i64, high: i64, but: u8) -> Vec<Near> {
+    let out: Vec<Near> = Vec.filled((wide * (high / FINE)).to_u64(), Near { rows: FAR, cover: 0 })
+    let last: Vec<Near> = Vec.filled(wide.to_u64(), Near { rows: FAR, cover: 0 })
+    for up in [false, true] {
+        for l in 0..last.len() { last[l] = Near { rows: FAR, cover: 0 } }
+        for k in 0..high {
+            let y = if up { high - 1 - k } else { k }
+            let (from, row): (u64, u64) = ((y * wide).to_u64(), (y / FINE * wide).to_u64())
+            let middle = y % FINE == FINE / 2
+            for x in 0..last.len() {
+                let c = cover[from + x]
+                last[x] = if c != but { Near { rows: 0, cover: c } } else { Near { rows: last[x].rows + 1, cover: last[x].cover } }
+                if middle && last[x].rows < out[row + x].rows { out[row + x] = last[x] }
+            }
+        }
+    }
+    out
+}
+
+/// How far the outline is from the pixel in column `x` of the row that begins at `from` in `near`, no more than `most`
+/// columns away. Where the nearest pixel is not full, the outline runs through it; `full` is what it would be full of.
+priv fn to_outline(near: [Near], from: i64, x: i64, wide: i64, most: i64, full: u8) -> f64 {
+    let best = most * most
+    let (across, up): (i64, i64) = (most, 0)
+    let cover = full
+    for away in 0..most + 1 {
+        if away * away >= best { break }
+        for k in [x - away, x + away] {
+            if k < 0 || k >= wide { continue }
+            let n = near[(from + k).to_u64()]
+            if n.rows > most { continue }
+            let d = away * away + n.rows * n.rows
+            if d < best {
+                best = d
+                across = away
+                up = n.rows
+                cover = n.cover
+            }
+        }
+    }
+    // From its middle to the outline.
+    let side = if full > 0 { cover.to_f64() / 255.0 - 0.5 } else { 0.5 - cover.to_f64() / 255.0 }
+    std.f64.hypot(if across == 0 { 0.0 } else { across.to_f64() - side }, if up == 0 { 0.0 } else { up.to_f64() - side })
+}

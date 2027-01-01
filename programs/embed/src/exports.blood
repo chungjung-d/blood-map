@@ -86,8 +86,8 @@ pub fn map_wants(h: u64, url: [u8]) -> u32 {
 pub fn map_take(h: u64) -> u32 {
     let .Some(p) = held(h) else { return 0 }
     let out: u32 = 0
-    if p.ready() is .Some((need, given)) {
-        provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(need) }
+    if p.ready() is .Some((needs, given)) {
+        provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(needs) }
         out = 1
     }
     back(h, move p)
