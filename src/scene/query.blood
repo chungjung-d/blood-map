@@ -138,7 +138,8 @@ pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, o
         let l = w.style.layers[at]
         if l.kind is .Symbol {
             let .Some(all) = notes.get_view(at) else { continue }
-            let places = w.places(l.source, shot.stage)
+            // In the order that the labels were placed in, since a note counts tiles by it.
+            let places = in_turn(w.places(l.source, shot.stage))
             for k in all {
                 if x < k.box.x0 - reach * cam.scale || x > k.box.x1 + reach * cam.scale || y < k.box.y0 - reach * cam.scale || y > k.box.y1 + reach * cam.scale { continue }
                 if w.tiles.get_view(places[k.place.to_u64()].key) is .Some(t) { out.push(hit_of(l, t.layers[k.sheet.to_u64()], k.feature.to_u64())) }
@@ -236,5 +237,49 @@ test "what is under a pixel" {
         // A tilted view shows the wall of the tower over what is behind it.
         let up = Camera { pitch: 60.0, lng: 0.005, lat: 0.003, zoom: 15.0, ..cam }
         assert w.features_at(up, 300.0, 250.0, 0.0, [])[0].layer == "house"
+    }
+}
+
+test "a label is looked up in the tile it came from" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"v":{"type":"vector","tiles":["{z}/{x}/{y}"],"minzoom":1,"maxzoom":1}},"layers":[
+        {"id":"pins","type":"symbol","source":"v","source-layer":"towns","layout":{"icon-image":"pin","icon-allow-overlap":true}}]}"##).view_of())?
+    let w = World.new(move style)
+    let white: Vec<u8> = Vec.filled(256, 255)
+    w.add_sprite("", std.json.Value.parse(r#"{"pin":{"x":0,"y":0,"width":8,"height":8,"pixelRatio":1}}"#)?, bloodmap.gfx.Texture.from_rgba(8, 8, white))
+    // One town in each tile, close to where the four meet, and more features the further east and south.
+    for x in 0..2u64 {
+        for y in 0..2u64 {
+            let l = bloodmap.tile.Layer.new("towns", 4096.0)
+            l.keys = ["name"]
+            l.values = [.Str("$x/$y")]
+            for i in 0..1 + x * 2 + y {
+                l.tags.push(0)
+                l.tags.push(0)
+                let p = bloodmap.tile.Pt { x: if x == 0 { 3686.0 } else { 410.0 }, y: if y == 0 { 3686.0 } else { 410.0 } }
+                l.pts.push(p)
+                l.end_part()
+                l.features.push(bloodmap.tile.Feature { id: 0.0, has_id: false, kind: .Point, tags: (i * 2, i * 2 + 2), parts: (i, i + 1), bounds: bloodmap.tile.Box2.empty().with(p) })
+            }
+            l.build_index()
+            let id = TileId { z: 1, x: x.to_i64(), y: y.to_i64() }
+            let t = bloodmap.tile.Tile.new([move l])
+            w.settle("v", id, mut t)
+            w.tiles.insert(tile_key("v", id), t)
+        }
+    }
+    provide { std.tasks.Tasks.Deterministic } {
+        // Whichever tile the camera is nearest to.
+        let views: Vec<(f64, f64)> = [(9.0, -9.0), (-9.0, 9.0), (9.0, 9.0), (-9.0, -9.0)]
+        for (lng, lat) in views {
+            let cam = Camera { lng, lat, zoom: 1.0, width: 400, height: 400 }
+            for x in 0..2u64 {
+                for y in 0..2u64 {
+                    let c = bloodmap.tile.mercator(lng, lat)
+                    let (px, py) = (200.0 + (0.45 + x.to_f64() * 0.1 - c.x) * 1024.0, 200.0 + (0.45 + y.to_f64() * 0.1 - c.y) * 1024.0)
+                    let hits = w.features_at(cam, px, py, 2.0, [])
+                    assert !hits.is_empty() && hits.all({ h => h.tags[0].1.text() == "$x/$y" })
+                }
+            }
+        }
     }
 }

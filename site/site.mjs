@@ -307,7 +307,7 @@ blood run --release bloodmap.render.main -- \\
 
 # A window
 blood run --release bloodmap.app.main`,
-  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.2.1 --name bloodmap --caps Fs,Scheduler
+  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.2.2 --name bloodmap --caps Fs,Scheduler
 
 let engine = bloodmap.host.Engine.open("style.json")?
 let camera = bloodmap.scene.Camera {

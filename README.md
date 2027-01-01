@@ -59,7 +59,7 @@ Downloads are kept in `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
 ## Use it in a program
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.2.1 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.2.2 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
