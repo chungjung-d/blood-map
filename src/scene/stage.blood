@@ -519,9 +519,9 @@ priv fn Spread.is_out(s: Spread, bulge: f64, edge: f64) -> bool {
 
 /// The tiles of the ball that are on screen, coarser where it is farther away. Those on the far side
 /// of a pole can be reached both ways around the world: with `once` only the shorter one counts.
-priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool, once: bool) -> Vec<TileId> {
+priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, use: Use, once: bool) -> Vec<TileId> {
     let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size)
-    let level = if even { ideal + 0.5 } else { ideal }
+    let level = if use == .Pictures { ideal + 0.5 } else { ideal }
     let (reach, top) = b.cap()
     let edge = if b.round < 1.0 { s.haze() } else { 1.0e300 }
     let middle = bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
@@ -563,7 +563,7 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
                 wide = std.f64.min(wide, dot(q, mid))
                 flattest = std.f64.max(flattest, std.f64.sqrt(dot(dx, dx)) / std.f64.TAU)
                 turned = std.f64.max(turned, dot(q, b.eye))
-                if even {
+                if use != .Ground {
                     let away = std.f64.sqrt(std.f64.max(tall * tall + 1.0 - 2.0 * dot(q, b.eye), 1.0e-18))
                     let lean = std.f64.max((dot(q, b.eye) - 1.0) / away, 0.05)
                     largest = std.f64.max(largest, std.f64.log2(lean) / 2.0 - std.f64.log2(away / across))
@@ -592,7 +592,14 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
         if !on_map && !on_cap { continue }
         // The map is finer than needed towards the poles, but not by much on the scale of a tile.
         let spread = std.f64.log2(std.f64.max(flattest / own, 0.01))
-        let want = level + (if spread > 0.0 { std.f64.min(spread, 1.0) } else { std.f64.min(spread + 1.0, 0.0) }) + if even && b.round >= 1.0 { largest + 0.075 } else { -std.f64.log2(std.f64.max(std.f64.min(parts[0].near, parts[1].near) / SHARP, 1.0)) }
+        let want = level + (if spread > 0.0 { if use == .Shapes { 0.0 } else { std.f64.min(spread, 1.0) } } else { std.f64.min(spread + 1.0, 0.0) }) + if use == .Ground {
+            -std.f64.log2(std.f64.max(std.f64.min(parts[0].near, parts[1].near) / SHARP, 1.0))
+        } else if b.round >= 1.0 { largest + 0.075 } else if s.cam.pitch <= s.cam.leaning() { 0.0 } else {
+            // That small a part of the world is as good as flat.
+            let x = t.x.to_f64() / n
+            let turn = std.f64.round(foot.x - x - 0.5 / n)
+            s.cam.finer(bloodmap.tile.Box2 { x0: x + turn, y0: t.y.to_f64() / n, x1: x + turn + 1.0 / n, y1: (t.y + 1).to_f64() / n }, foot)
+        }
         // Beyond the map there is only its last row, drawn out to the pole, and that needs no finer tiles.
         let most = if on_map { std.num.min(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), max_zoom) } else { 0 }
         if t.z >= std.num.max(most, min_zoom) {
@@ -614,16 +621,15 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
 const WAY: f64 = 0.625
 
 /// The tiles to build the ground from, none of them twice.
-pub fn Stage.mesh(s: Stage) -> Vec<TileId> { if s.ball is .Some(b) { s.cover_ball(b, 512.0, 2, 22, false, true) } else { s.cover(512.0, 0, 22, false) } }
+pub fn Stage.mesh(s: Stage) -> Vec<TileId> { if s.ball is .Some(b) { s.cover_ball(b, 512.0, 2, 22, .Ground, true) } else { s.cover(512.0, 0, 22, .Ground) } }
 
-/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest first; `even` for
-/// pictures.
-pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, even: bool) -> Vec<TileId> {
+/// Tiles covering the view for a source with `tile_size` pixel tiles, nearest first.
+pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, use: Use) -> Vec<TileId> {
     if s.ball is .Some(b) {
-        let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if even { 0.5 } else { 0.0 }
-        return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, even, false) }
+        let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if use == .Pictures { 0.5 } else { 0.0 }
+        return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, use, false) }
     }
-    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, s.edge, s.haze(), tile_size, min_zoom, max_zoom, even)
+    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, s.edge, s.haze(), tile_size, min_zoom, max_zoom, use)
 }
 
 /// How many times as far away as the centre flat ground is still seen: the higher the camera, the farther.
@@ -664,7 +670,7 @@ test "a globe shows its near side only" {
     let cam = Camera { lng: 0.0, lat: 0.0, zoom: 2.0, width: 1200, height: 1200 }
     let s = Stage.flat(cam)
     let b = Ball.new(cam, 1.0)
-    let all = s.cover_ball(b, 512.0, 0, 14, false, true)
+    let all = s.cover_ball(b, 512.0, 0, 14, .Shapes, true)
     // The far half of the world is not there.
     assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
 }
@@ -696,7 +702,7 @@ test "a globe takes the tiles that are on screen, and hardly any others" {
                 let round = std.f64.clamp(12.0 - zoom, 0.0, 1.0)
                 let cam = Camera { lng: 170.0, lat, zoom, pitch, bearing: 20.0, width: 1400, height: 900 }.sane().tilted(round)
                 let b = Ball.new(cam, round)
-                let all = Stage { ball: .Some(b), ..Stage.flat(cam) }.cover_ball(b, 512.0, 0, 14, false, false)
+                let all = Stage { ball: .Some(b), ..Stage.flat(cam) }.cover_ball(b, 512.0, 0, 14, .Shapes, false)
                 assert all.len() < 160
                 let seen: Set<str> = Set.new()
                 for t in all { seen.insert(tile_key("", TileId { x: t.column().to_i64(), ..t })) }
