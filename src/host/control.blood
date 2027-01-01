@@ -138,8 +138,7 @@ pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) 
         return
     }
     if j.is_null() {
-        let _ = e.world.style.layers[i].props.remove(key)
-        let _ = e.world.style.layers[i].fades.remove(key)
+        e.world.style.layers[i].unset(key)
         return
     }
     let made = bloodmap.style.property(key, j) catch { u => fail .Bad(u.what) }

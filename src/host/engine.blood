@@ -797,6 +797,7 @@ pub fn Engine.prepare(mut e: Engine, cam: bloodmap.scene.Camera) needs { Files, 
 /// Loads what is missing and draws the frame.
 pub fn Engine.render(mut e: Engine, cam: bloodmap.scene.Camera) -> bloodmap.gfx.Frame needs { Files, std.tasks.Tasks, bloodmap.gfx.Renderer } {
     e.prepare(cam)
+    e.world.rehearse(cam.sane())
     bloodmap.gfx.Renderer.draw(e.world.compose(cam), e.world.assets)
 }
 

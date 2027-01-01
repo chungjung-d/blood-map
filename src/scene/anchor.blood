@@ -124,6 +124,9 @@ pub struct Anchor {
 
 pub fn Anchor.pose(a: Anchor, how: Stance) -> Pose { if how.icon { a.icon } else { a.text } }
 
+/// The line it follows, on the ground or on screen.
+pub fn Anchor.road(a: Anchor, how: Stance) -> Option<view Road> from { a } { if how.lies { if a.flat is .Some(r) { .Some(r) } else { .None } } else if a.seen is .Some(r) { .Some(r) } else { .None } }
+
 /// How far `(x, y)` is inside the rings; negative outside.
 priv fn depth_in(src: bloodmap.tile.Layer, rings: (u64, u64), x: f64, y: f64) -> f64 {
     let odd = false
@@ -259,24 +262,23 @@ priv fn is_calm(p: Path, s: f64, r: Row) -> bool {
     true
 }
 
-/// Places for symbols along `line`, a piece of a tile that ends at `box`, with how far along each is.
-priv fn stations(line: [bloodmap.tile.Pt], r: Row, box: bloodmap.tile.Box2) -> Vec<(bloodmap.tile.Pt, f64)> {
+/// Places for symbols along `p`, which is from a piece of a tile that ends at `box` and begins at `start`, with how far
+/// along each is.
+priv fn stations(p: Path, start: bloodmap.tile.Pt, r: Row, box: bloodmap.tile.Box2) -> Vec<(bloodmap.tile.Pt, f64)> {
     let out: Vec<(bloodmap.tile.Pt, f64)> = []
-    let .Some(p) = Path.new(line) else { return out }
     let total = p.at[p.at.len() - 1]
     if r.middle {
         let (x, y, _) = p.point(total / 2.0)
         if total >= r.label && is_calm(p, total / 2.0, r) { out.push((bloodmap.tile.Pt { x, y }, total / 2.0)) }
         return out
     }
-    let start = line[0]
     // A line that comes in from the next tile goes on with the rhythm it had there.
     let continued = start.x == box.x0 || start.x == box.x1 || start.y == box.y0 || start.y == box.y1
     let step = if r.spacing - r.label < r.spacing / 4.0 { r.label + r.spacing / 4.0 } else { r.spacing }
     if step <= 0.0 { return out }
     let first = std.f64.rem_euclid(if continued { step / 2.0 * r.over } else { r.label / 2.0 + r.before }, step)
-    for start in [first, total / 2.0] {
-        let s = start
+    for from in [first, total / 2.0] {
+        let s = from
         while s < total {
             let (x, y, _) = p.point(s)
             if owns(box, bloodmap.tile.Pt { x, y }) && s - r.label / 2.0 >= 0.0 && s + r.label / 2.0 <= total && is_calm(p, s, r) { out.push((bloodmap.tile.Pt { x, y }, s)) }
@@ -287,6 +289,9 @@ priv fn stations(line: [bloodmap.tile.Pt], r: Row, box: bloodmap.tile.Box2) -> V
     }
     out
 }
+
+/// Whether all of `line` is inside `box`.
+priv fn holds(box: bloodmap.tile.Box2, line: [bloodmap.tile.Pt]) -> bool { line.all({ q => q.x > box.x0 && q.x < box.x1 && q.y > box.y0 && q.y < box.y1 }) }
 
 /// The pieces of `line` inside `box`.
 priv fn pieces_in(line: [bloodmap.tile.Pt], box: bloodmap.tile.Box2) -> Vec<Vec<bloodmap.tile.Pt>> {
@@ -405,9 +410,10 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
         if whole.len() < 2 { continue }
         for (cell, box) in boxes {
             // What is in the middle of a line may be so of all of it that the tile has.
-            let runs: Vec<Vec<bloodmap.tile.Pt>> = if row.middle && cells <= 1.0 { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
+            let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
             for line in runs {
-                for (p, s) in stations(line.view_of(), row, box) {
+                let .Some(path) = Path.new(line.view_of()) else { continue }
+                for (p, s) in stations(path, line[0], row, box) {
                     if !owns(box, p) { continue }
                     match move d.anchor(w, fit, p, up) {
                         .Some(a) => {
@@ -422,12 +428,7 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
                                     .None => if !flat { continue }
                                 }
                             }
-                            if flat {
-                                match move Path.new(line.view_of()) {
-                                    .Some(path) => { a.flat = .Some(Road { path: move path, at: s }) }
-                                    .None => ()
-                                }
-                            }
+                            if flat { a.flat = .Some(Road { path: path.clone(), at: s }) }
                             out.push(move a)
                         }
                         .None => ()
@@ -480,9 +481,9 @@ test "a path knows where it is" {
     let box = bloodmap.tile.Box2 { x0: -5.0, y0: -5.0, x1: 50.0, y1: 50.0 }
     let row = Row { spacing: 8.0, label: 2.0, before: 1.0, window: 0.0, bend: 1.0, middle: false }
     // At 2, 10 and 18, or only in the middle.
-    assert stations(line, row, box).len() == 3 && stations(line, Row { middle: true, ..row }, box).len() == 1
+    assert stations(p, line[0], row, box).len() == 3 && stations(p, line[0], Row { middle: true, ..row }, box).len() == 1
     // Text does not go around so sharp a corner.
-    assert [s.1 for s in stations(line, Row { window: 3.0, ..row }, box)] == [2.0, 18.0]
+    assert [s.1 for s in stations(p, line[0], Row { window: 3.0, ..row }, box)] == [2.0, 18.0]
     assert pieces_in(line, bloodmap.tile.Box2 { x0: 2.0, y0: -1.0, x1: 20.0, y1: 4.0 })[0].len() == 3
 }
 

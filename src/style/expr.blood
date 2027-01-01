@@ -743,6 +743,16 @@ pub fn Expr.reads_view(e: Expr) -> (bool, bool) {
     }
 }
 
+/// Whether the value depends on what the application says about features or the map as a whole.
+pub fn Expr.reads_state(e: Expr) -> bool {
+    match e {
+        .State(_) | .Global(_) => true
+        .Call { op, args } => op is .StateOf || args.any { a => a.reads_state() }
+        .Match { args, .. } | .Ramp { args, .. } => args.any { a => a.reads_state() }
+        _ => false
+    }
+}
+
 /// Whether the value depends on what `Expr.Input` or `Expr.Camera` reads.
 pub fn Expr.reads_input(e: Expr) -> bool {
     match e {

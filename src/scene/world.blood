@@ -56,6 +56,10 @@ pub struct World {
     /// How many tiles there have been, and how often the application said something about features or global state.
     priv editions: u64
     pub said: u64
+    /// How often letters have arrived.
+    letters_edition: u64
+    /// What labels say, as far as that has been rehearsed.
+    pub book: Book
     /// An empty layer for evaluating properties that belong to no feature.
     pub nowhere: bloodmap.tile.Layer
 }
@@ -85,6 +89,8 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         marks: Marks {},
         editions: 0,
         said: 0,
+        letters_edition: 0,
+        book: Book.new(),
         local: true,
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }
@@ -196,6 +202,7 @@ pub fn World.is_restless(w: World) -> bool { w.style.is_fading(w.now) || w.style
 
 /// Reads one glyph range (a fontstack PBF) into `fonts`.
 pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Error } {
+    w.letters_edition += 1
     let r = proto.Reader.new(bytes, .standard())?
     let table = w.fonts.take_or(stack, Map.new())
     while r.next(bytes)? is .Some(f) {
@@ -212,6 +219,7 @@ pub fn World.add_glyphs(mut w: World, stack: str, bytes: [u8]) fails { proto.Err
 
 /// Takes the answer for `g`: its shape, or that no font has one.
 pub fn World.add_group(mut w: World, g: Group, move d: Option<bloodmap.font.Drawn>) {
+    w.letters_edition += 1
     let table = w.groups.take_or(g.stack, Map.new())
     let glyph: Option<Glyph> = .None
     if move d is .Some(d) {

@@ -52,17 +52,24 @@ priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap
     let compose: u64 = 0
     let draw: u64 = 0
     let wants: u64 = 0
+    let order: u64 = 0
     let bytes: u64 = 0
     let list = bloodmap.gfx.List.new(1, 1)
     let frame = bloodmap.gfx.Frame { width: 0, height: 0, px: [] }
+    let stock = bloodmap.scene.Stock.new()
+    let orders = bloodmap.card.Orders.new()
     for _ in 0..times {
         let t = std.time.Timer.start()
+        e.world.rehearse(cam)
         list = e.world.compose(cam)
         compose += t.elapsed_ns()
         t = std.time.Timer.start()
         frame = bloodmap.gfx.Renderer.draw(list, e.world.assets)
         draw += t.elapsed_ns()
         if times > 1 {
+            t = std.time.Timer.start()
+            e.world.order(cam, bloodmap.color.CLEAR, mut stock, mut orders)
+            order += t.elapsed_ns()
             t = std.time.Timer.start()
             let _ = e.wants(cam)
             wants += t.elapsed_ns()
@@ -77,7 +84,7 @@ priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap
     let t5 = t0.elapsed_ms()
     for n in e.notes { std.sys.Stdio.eprintln("note: $n") }
     std.sys.Stdio.eprintln("style ${t1} ms, data ${t2 - t1} ms, compose ${millis(compose / times)} ms, draw ${millis(draw / times)} ms, png ${t5 - t4} ms")
-    if times > 1 { std.sys.Stdio.eprintln("per frame also: wants ${millis(wants / times)} ms, bytes ${millis(bytes / times)} ms") }
+    if times > 1 { std.sys.Stdio.eprintln("per frame also: wants ${millis(wants / times)} ms, orders for a graphics card ${millis(order / times)} ms, bytes ${millis(bytes / times)} ms") }
     std.sys.Stdio.eprintln("${list.cmds.len()} commands, ${list.contours.len()} contours, ${list.pts.len()} points")
     std.sys.Stdio.write_out("${r.out}\n")?
 }

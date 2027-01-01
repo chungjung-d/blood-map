@@ -20,6 +20,8 @@ pub struct Layer {
     pub glides: Map<str, (f64, f64)>
     /// Changes under way.
     pub fades: Map<str, Fade>
+    /// How often a property was changed.
+    pub changes: u64 = 0
 }
 
 /// Whether symbol layers `a` and `b` have the same symbols in the same places, however these look.
@@ -152,11 +154,19 @@ pub fn Layer.custom(id: str) -> Layer {
 
 /// Sets property `key`; `now` in milliseconds is when a gradual change begins.
 pub fn Layer.set(mut l: Layer, key: str, move to: Expr, usual: (f64, f64), now: f64) {
+    l.changes += 1
     let (span, delay) = l.glides.get_cloned(key) ?? usual
     if is_gliding(key) && span > 0.0 {
         if l.props.get_view(key) is .Some(e) { l.fades.insert(key.clone(), Fade { from: e.to_owned(), start: now + delay, span }) }
     }
     l.props.insert(key.clone(), move to)
+}
+
+/// Goes back to what property `key` is when the style does not say.
+pub fn Layer.unset(mut l: Layer, key: str) {
+    l.changes += 1
+    let _ = l.props.remove(key)
+    let _ = l.fades.remove(key)
 }
 
 /// The properties of `l` at moment `m`, with changes under way mixed in.
