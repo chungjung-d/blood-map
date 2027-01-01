@@ -29,7 +29,10 @@ let crews // those who draw in place of a card
 let alone = false // whether that did not work out
 let card // what draws on a graphics card, if there is a good one
 let canvas // what it draws on
+let direct = false // whether that is the canvas of the page itself, so that no picture has to be handed over
+let surface // such a canvas that nothing was drawn on yet
 let chances = CHANCES
+let had = false // whether there ever was a card
 let hired = 0 // when it was last looked for
 let held = false // whether the picture that is wanted has to wait for the card
 let begun = 0 // when the last one was
@@ -58,8 +61,10 @@ const started = performance.now()
 const now = () => performance.now() - started
 
 const actions = {
-  async open({ module, url, options, gpu, ideographs, lang, width, height, scale }) {
+  async open({ module, url, options, gpu, ideographs, lang, width, height, scale, canvas }) {
     code = module
+    surface = canvas
+    direct = !!canvas
     const core = await load(module)
     try {
       pen = new Pen(ideographs, lang)
@@ -71,6 +76,12 @@ const actions = {
     map.size(width, height, scale)
     if (gpu) hire()
     else chances = 0
+    soon()
+  },
+  surface({ canvas }) {
+    surface = canvas
+    hire()
+    dirty = true
     soon()
   },
   size({ width, height, scale }) {
@@ -137,10 +148,14 @@ function hire() {
   map.forget()
   if (typeof OffscreenCanvas === 'undefined') chances = 0
   if (chances <= 0) return
+  // What one card drew on is of no use to the next.
+  if (direct && !surface) return postMessage({ kind: 'surface' })
   try {
-    canvas = new OffscreenCanvas(1, 1)
+    canvas = surface ?? new OffscreenCanvas(1, 1)
+    surface = undefined
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, depth: true, stencil: true, failIfMajorPerformanceCaveat: true, powerPreference: 'high-performance' })
-    if (!gl) return chances--
+    // One that went away may come back, but one that never was there will not.
+    if (!gl) return (chances = had ? chances - 1 : 0)
     // Phones take it away from pages that are out of sight.
     canvas.addEventListener('webglcontextlost', () => {
       chances = performance.now() - hired < SOON ? chances - 1 : CHANCES
@@ -149,6 +164,7 @@ function hire() {
       soon()
     })
     card = new Card(gl, map.programs())
+    had = true
   } catch (e) {
     fire(e)
   }
@@ -306,15 +322,17 @@ function spend(time) {
 }
 
 function draw(cam0, still, state) {
+  // A picture that is not handed over cannot be moved by the page either.
+  const bare = !!card && direct
   // For a card, a canvas of another size is more work than the pixels that nobody sees.
-  const margin = still && !card ? 0 : edge()
+  const margin = bare || (still && !card) ? 0 : edge()
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
   const pans = !shown || [2, 3, 4, 5].every(i => shown.cam[i] === cam0[i])
   const together = !card && !!crews?.ready
   // A crew begins with the next picture while it is at one.
   const each = together ? cost / 2 : cost
   const scale = still || pans || each < SLOW ? view.scale : Math.max(1, view.scale / 2)
-  const plain = state.deep && quick
+  const plain = bare || (state.deep && quick)
   const cam = still || plain ? cam0 : ahead(cam0)
   if (!still) map.look(cam)
   if (scale !== map.scale) map.size(view.width, view.height, scale)
@@ -336,11 +354,12 @@ function draw(cam0, still, state) {
       if (scale === view.scale) spend(took)
       soon()
     }
-    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture])
+    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, picture ? [picture] : [])
   })
 }
 
-/** The picture of the map as it is now, or nothing if the card went away over it. */
+/** The picture of the map as it is now, of nothing if it is on the canvas of the page already. No promise at all if the
+ * card went away over it. */
 function paint(margin) {
   if (card) {
     try {
@@ -351,7 +370,7 @@ function paint(margin) {
       const { words, floats } = map.order(now(), margin, shape => card.keep(shape))
       card.draw(words, floats, width, height)
       if (card.gl.isContextLost()) return
-      return Promise.resolve(canvas.transferToImageBitmap())
+      return Promise.resolve(direct ? undefined : canvas.transferToImageBitmap())
     } catch (e) {
       if (card.gl.isContextLost()) return
       if (fatal(e)) throw e // That was not the card, but the map.

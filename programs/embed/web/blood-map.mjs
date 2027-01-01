@@ -24,6 +24,17 @@ const SOON = 10000
 /** How many milliseconds the last picture may be behind the view before it is moved there, if it is not flat. */
 const LATE = 100
 
+/** Firefox copies every picture that a thread hands over, out of the graphics card and back into it. There the thread
+ * draws on the canvas of the page itself, which the others are not better off with: pictures on it cannot be moved. */
+const DIRECT = globalThis.CSS?.supports('-moz-appearance', 'none') && !!globalThis.HTMLCanvasElement?.prototype.transferControlToOffscreen
+
+/** A canvas for the pictures of a map. */
+function sheet() {
+  const it = document.createElement('canvas')
+  it.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform'
+  return it
+}
+
 /** How fast a throw fades: the share of its speed that is left after a second. */
 const FADE = 0.02
 
@@ -47,8 +58,7 @@ export class BloodMap extends EventTarget {
     this.box.tabIndex = 0
     this.box.setAttribute('role', 'application')
     this.box.setAttribute('aria-label', 'Map')
-    this.canvas = document.createElement('canvas')
-    this.canvas.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform'
+    this.canvas = sheet()
     this.ink = this.canvas.getContext('bitmaprenderer')
     this.credit = document.createElement('div')
     this.credit.style.cssText = 'position:absolute;right:0;bottom:0;padding:2px 6px;font:11px system-ui,sans-serif;background:#ffffffcc;color:#333'
@@ -93,10 +103,26 @@ export class BloodMap extends EventTarget {
     // Later on the thread says itself when something is wrong.
     this.alive = false
     this.worker.onerror = e => this.alive || this.#broke(e.message ?? 'its thread could not be started')
+    const canvas = DIRECT && gpu && this.breaks < 2 ? this.#surface() : undefined
     this.worker.postMessage({
-      kind: 'open', module: this.module, url: new URL(style, location.href).href, options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
+      kind: 'open', canvas, module: this.module, url: new URL(style, location.href).href, options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
-    })
+    }, canvas ? [canvas] : [])
+  }
+
+  /** A new canvas for the thread to draw on. It waits below the one that is there until something is on it. */
+  #surface() {
+    this.next?.remove()
+    this.next = sheet()
+    this.canvas.before(this.next)
+    return this.next.transferControlToOffscreen()
+  }
+
+  /** Has `canvas` take the place of the one that is there. */
+  #take(canvas, ink) {
+    this.canvas.replaceWith(canvas)
+    this.canvas = canvas
+    this.ink = ink
   }
 
   /** The map went wrong in a way that it does not recover from. It starts over, the second time in a row without a
@@ -132,17 +158,29 @@ export class BloodMap extends EventTarget {
       this.round = data.round
       const { picture, margin } = data
       this.behind = data.cam.every((v, i) => v === this.cam[i]) ? undefined : data.when
-      this.canvas.width = picture.width
-      this.canvas.height = picture.height
+      if (picture) {
+        if (!this.ink) {
+          const canvas = sheet()
+          this.#take(canvas, canvas.getContext('bitmaprenderer'))
+        }
+        this.canvas.width = picture.width
+        this.canvas.height = picture.height
+        this.ink.transferFromImageBitmap(picture)
+      } else if (this.next) {
+        this.#take(this.next)
+        this.next = undefined
+      }
       this.canvas.style.width = `${data.cam[6] + margin * 2}px`
       this.canvas.style.height = `${data.cam[7] + margin * 2}px`
-      this.ink.transferFromImageBitmap(picture)
       if (this.credit.textContent !== data.credit) this.credit.textContent = data.credit
       this.#place()
       this.dispatchEvent(new CustomEvent('picture', { detail: { took: data.took, waiting: data.waiting, notes: data.notes } }))
     } else if (data.kind === 'used') {
       const { kind, ...used } = data
       this.dispatchEvent(new CustomEvent('used', { detail: used }))
+    } else if (data.kind === 'surface') {
+      const canvas = this.#surface()
+      this.worker.postMessage({ kind: 'surface', canvas }, [canvas])
     } else if (data.kind === 'broken') {
       this.#broke(data.what)
     } else if (data.kind === 'trouble') {
@@ -158,9 +196,9 @@ export class BloodMap extends EventTarget {
 
   /** Lays the last picture where it belongs in the view as it is now. */
   #place() {
-    const { cam, margin, plain } = this.seen
+    const { cam, margin, plain, picture } = this.seen
     // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
-    const waits = plain && cam[6] === this.cam[6] && cam[7] === this.cam[7] && !(performance.now() - this.behind > LATE)
+    const waits = !picture || plain && cam[6] === this.cam[6] && cam[7] === this.cam[7] && !(performance.now() - this.behind > LATE)
     const m = (!waits && this.core.over(this.cam, cam, margin, this.round)) || [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
     const [a, b, c, d, e, f, g, h, i] = m.map(v => v / m[8])
     this.canvas.style.transform = `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join()})`
