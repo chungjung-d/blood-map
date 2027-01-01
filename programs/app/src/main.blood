@@ -47,7 +47,7 @@ priv struct State {
     /// Whether the world is to become a globe or flat, when somebody just asked for that.
     globe: Option<bool> = .None
     /// The picture, what it shows, and how it lies in the window.
-    image: ui.ImageId = ui.ImageId.external(SLOT)
+    image: ui.ImageId = ui.ImageId.none()
     seen: bloodmap.scene.Camera
     lie: bloodmap.scene.Lie = bloodmap.scene.Lie { x: 0.0, y: 0.0, scale: 1.0 }
     /// What keeps the map from opening. Empty once it is open.
@@ -58,8 +58,6 @@ priv struct State {
 }
 
 priv fn State.hold(s: State) -> bloodmap.host.Hold { bloodmap.host.Hold { cam: s.cam, round: s.round } }
-
-const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
 
 priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.92)), radius: 6.0, clip_children: true })
@@ -208,6 +206,7 @@ priv fn window_loop(
     events: std.sync.Channel<Event>,
     begins: std.sync.Channel<Begin>,
     shots: std.sync.Channel<Shot>,
+    rooms: std.sync.Channel<Vec<u8>>,
     snapshot: str,
     fly: f64,
     way: str,
@@ -269,9 +268,8 @@ priv fn window_loop(
         }
         let got = shots.try_recv()
         if move got is .Ok(shot) {
-            // Not every system can keep one texture for pictures that come and go.
-            if s.image == ui.ImageId.external(SLOT) { if !sh.upload_external(SLOT, shot.rgba, shot.w, shot.h, .Rgba8) { s.image = ui.ImageId.none() } }
-            if s.image != ui.ImageId.external(SLOT) { s.image = sh.replace_image(s.image, shot.rgba, shot.w, shot.h) }
+            s.image = sh.replace_image(s.image, shot.rgba, shot.w, shot.h)
+            let _ = rooms.try_send(std.mem.take(mut shot.rgba))
             if fly > 0.0 { flight.note(shot) }
             s.ms = shot.ms
             s.waiting = shot.waiting
@@ -358,22 +356,24 @@ pub fn main() -> u8 {
                         let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
                         let letters: std.sync.Channel<Job> = std.sync.Channel.unbounded()
                         let shots: std.sync.Channel<Shot> = std.sync.Channel.new(1)
+                        let rooms: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(2)
                         let begins: std.sync.Channel<Begin> = std.sync.Channel.unbounded()
                         let engines: std.sync.Channel<bloodmap.host.Engine> = std.sync.Channel.new(1)
                         let code: u8 = 0
                         scope {
                             let opening = fork { open_loop(start, engines, begins, events) }
-                            let drawing = fork { draw_loop(engines, events, errands, shots) }
+                            let drawing = fork { draw_loop(engines, events, errands, shots, rooms) }
                             let sharing = fork { hand_out(errands, jobs, letters, events) }
                             let writing = fork { load_loop(letters, errands) }
                             let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }
-                            code = window_loop(mut sh, move s, events, begins, shots, o.snapshot, fly, o.way)
+                            code = window_loop(mut sh, move s, events, begins, shots, rooms, o.snapshot, fly, o.way)
                             std.sync.Channel.close(engines)
                             std.sync.Channel.close(events)
                             std.sync.Channel.close(errands)
                             std.sync.Channel.close(jobs)
                             std.sync.Channel.close(letters)
                             std.sync.Channel.close(shots)
+                            std.sync.Channel.close(rooms)
                             opening.cancel()
                             drawing.cancel()
                             sharing.cancel()
@@ -387,6 +387,7 @@ pub fn main() -> u8 {
                         std.sync.Channel.release(move jobs)
                         std.sync.Channel.release(move letters)
                         std.sync.Channel.release(move shots)
+                        std.sync.Channel.release(move rooms)
                         sh.close()
                         code
                     } catch {

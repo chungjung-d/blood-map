@@ -35,6 +35,16 @@ test "a polygon round-trips with its tags" {
     assert l.features[0].bounds.x1 == 30.0
 }
 
+test "a packed tile holds the same in no more memory than it needs" {
+    let t = decode(encoded())?
+    let loose = t.size()
+    t.pack()
+    let l = t.layers[0]
+    assert t.size() < loose && l.pts.cap() == l.pts.len()
+    assert l.name == "landuse" && l.extent == 512.0 && l.prop(0, "class").same(.Str("park"))
+    assert l.part(0).len() == 4 && l.part(0)[2].y == 30.0
+}
+
 test "damaged input fails instead of trapping" {
     let bytes = encoded()
     for cut in 1..bytes.len() {

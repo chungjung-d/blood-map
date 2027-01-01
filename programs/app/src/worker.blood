@@ -88,8 +88,8 @@ pub fn space(round: f64) -> (u8, u8, u8) {
     ((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8())
 }
 
-/// The two things worked out from a camera before drawing.
-priv enum Half { List(bloodmap.gfx.List), Needs(Vec<bloodmap.host.Need>) }
+/// What one of two threads works out from a camera before drawing: the list or what is missing.
+priv struct Half { list: bloodmap.gfx.List, needs: Vec<bloodmap.host.Need> }
 
 /// CSS pixels drawn beyond every edge of the window while the map moves, for the window to move the picture by.
 const MARGIN: u64 = 64
@@ -109,7 +109,7 @@ priv fn rest(c: bloodmap.scene.Camera, last: bloodmap.scene.Camera) -> f64 {
 }
 
 /// Draws the newest camera until `events` closes. The engine comes through a channel because a thread cannot take a
-/// local along.
+/// local along. Pictures that the window is done with come back through `rooms`, for their memory.
 ///
 /// While the map moves, the window moves the last picture, and a new one comes along now and then. Seen at an angle
 /// that does not work, and every move is drawn, smaller if need be to keep up. Once the map is still it is drawn as
@@ -119,6 +119,7 @@ pub fn draw_loop(
     events: std.sync.Channel<Event>,
     errands: std.sync.Channel<Errand>,
     shots: std.sync.Channel<Shot>,
+    rooms: std.sync.Channel<Vec<u8>>,
 ) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Clock } {
     let handed: Option<bloodmap.host.Engine> = try engines.recv()
     let .Some(e) = move handed else { return }
@@ -139,6 +140,8 @@ pub fn draw_loop(
     let pause = FIRST_PAUSE
     // When there is something to do even if nothing happens.
     let due: Option<f64> = .None
+    // The list of the last picture stays for its memory.
+    let halves: Vec<Half> = [Half { list: bloodmap.gfx.List.new(0, 0), needs: [] } for _ in 0..2u64]
     loop {
         let next: Option<Event> = .None
         if due is .Some(t) {
@@ -213,23 +216,15 @@ pub fn draw_loop(
         let wide = if moving && level { c.grown(MARGIN) } else { c }
         let view = bloodmap.scene.Camera { scale: c.scale * part, ..wide }
         e.trim(view)
-        let halves = std.tasks.par_map_dynamic([0u64, 1u64], 1, { i =>
-            if i == 0 { Half.List(e.world.compose(view)) } else { Half.Needs(e.wants(view)) }
+        std.tasks.par_for_chunks_mut(mut halves.view_of_mut(), 1, { i, mut half =>
+            if i == 0 { e.world.recompose(view, mut half[0].list) } else { half[0].needs = e.wants(view) }
         })
-        let list = bloodmap.gfx.List.new(0, 0)
-        let waiting: u64 = 0
-        for h in move halves {
-            match move h {
-                .List(l) => { list = move l }
-                .Needs(needs) => {
-                    waiting = needs.len()
-                    if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
-                }
-            }
-        }
-        let f = bloodmap.gfx.Renderer.draw(list, e.world.assets)
+        let needs = std.mem.take(mut halves[1].needs)
+        let waiting = needs.len()
+        if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
+        let f = bloodmap.gfx.Renderer.draw(halves[0].list, e.world.assets)
         let round = e.world.roundness(view)
-        let rgba = f.over(space(round))
+        let rgba = f.over(space(round), queued(rooms) ?? [])
         let ms = clock.elapsed_ns().to_f64() / 1.0e6 - now
         // A picture that lasts a while may take longer.
         if moving || restless { share = pace(share, if level && !restless { ms / 3.0 } else { ms }) }
