@@ -115,6 +115,7 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                 e.world.local = !p.pens
                 e.world.eastern = p.pens && p.eastern
                 e.world.indian = p.pens
+                e.world.splits = p.pens
                 p.engine = .Some(move e)
                 p.trouble = ""
             }
@@ -184,7 +185,7 @@ pub fn Page.ready(mut p: Page) -> Option<(Vec<bloodmap.host.Need>, Map<str, Resu
     let rest: Vec<bloodmap.host.Need> = []
     for n in std.mem.take(mut p.todo) {
         let urls = sources_of(n, p.fonts)
-        let more = needs.is_empty() || (n.what is .Group(_) && needs[0].what is .Group(_) && needs.len() < LETTERS)
+        let more = needs.is_empty() || (is_small(n) && is_small(needs[0]) && needs.len() < LETTERS)
         if more && urls.all({ u => p.here.contains(u) }) {
             for u in urls { if p.here.remove(u) is .Some(got) { given.insert(u.clone(), got) } }
             needs.push(n.clone())
@@ -193,6 +194,8 @@ pub fn Page.ready(mut p: Page) -> Option<(Vec<bloodmap.host.Need>, Map<str, Resu
     p.todo = move rest
     if needs.is_empty() { .None } else { .Some((needs, given)) }
 }
+
+priv fn is_small(n: bloodmap.host.Need) -> bool { n.what is .Group(_) || n.what is .Words(_) }
 
 /// Letters taken at once.
 const LETTERS: u64 = 64

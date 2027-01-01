@@ -16,8 +16,13 @@ final class Pen {
     ]
     private var fonts: [String: CTFont] = [:]
 
-    /// The letter that the map asks for at `address`, as it wants it, and nothing if the phone has none.
+    /// What the pen answers.
+    static func draws(_ address: String) -> Bool { address.hasPrefix("letter:") || address.hasPrefix("words:") }
+
+    /// The letter that the map asks for at `address`, as it wants it, and nothing if the phone has none. Or where the words
+    /// end of a text that has no spaces between them.
     func draw(_ address: String) -> Data {
+        if address.hasPrefix("words:") { return Data(Self.ends(address.dropFirst("words:".count).removingPercentEncoding ?? "").map(String.init).joined(separator: ",").utf8) }
         let parts = address.dropFirst("letter:".count).split(separator: "/", omittingEmptySubsequences: false).map { String($0).removingPercentEncoding ?? "" }
         guard parts.count == 2 else { return Data() }
         let text = NSAttributedString(string: parts[1], attributes: [
@@ -46,6 +51,14 @@ final class Pen {
             CTLineDraw(line, into)
         }
         return out
+    }
+
+    private static func ends(_ text: String) -> [Int] {
+        let all = CFRange(location: 0, length: CFStringGetLength(text as CFString))
+        guard let cut = CFStringTokenizerCreate(nil, text as CFString, all, kCFStringTokenizerUnitLineBreak, nil) else { return [] }
+        var ends: [Int] = []
+        while !CFStringTokenizerAdvanceToNextToken(cut).isEmpty { ends.append(CFStringTokenizerGetCurrentTokenRange(cut).location) }
+        return Array(ends.dropFirst())
     }
 
     /// The first font of `stack` that the app or the phone has, or else the phone's own. Either borrows the letters that

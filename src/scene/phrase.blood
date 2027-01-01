@@ -148,7 +148,9 @@ fn World.phrase(w: World, d: Desk, f: u64, src: bloodmap.tile.Layer) -> Phrase {
     if !words.parts.is_empty() {
         let size = d.print.size_of(d.cam.zoom, f, src)
         if w.spell(words, size, mut out.pictures, mut out.tints) is .Some(text) {
-            out.lacking = d.falls || text.any({ i => i.picture == 0 && i.glyph.is_none() })
+            let split: Set<str> = Set.new()
+            if !d.on_line { for p in words.parts { w.words_of(p.text, mut split) } }
+            out.lacking = d.falls || !split.is_empty() || text.any({ i => i.picture == 0 && i.glyph.is_none() })
             out.options = options_of(d, text, size, f, src)
         } else {
             out.silent = true
@@ -304,6 +306,7 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
         let font = w.fonts.get_view(p.stack)
         if font.is_none() && cps.any({ c => w.is_out(p.stack, c) }) { return .None }
         let pieces: Vec<bloodmap.script.Piece> = if bloodmap.script.is_complex(cps) { bloodmap.script.pieces(cps) } else { [] }
+        let ends = if pieces.is_empty() { [] } else { w.ends_of(cps, pieces) }
         let next: u64 = 0
         let i: u64 = 0
         while i < cps.len() {
@@ -313,7 +316,7 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
             if next < pieces.len() && pieces[next].from == i && w.comes_whole(p.stack, cps, pieces[next]) {
                 let .Some(known) = w.group(p.stack, pieces[next].text(cps)) else { return .None }
                 if known.is_some() {
-                    out.push(Item { cp: c, glyph: known, scale: p.scale, tint, align: p.align, level })
+                    out.push(Item { cp: c, glyph: known, scale: p.scale, tint, align: p.align, level, ends: ends.contains(pieces[next].to) })
                     at += pieces[next].to - i
                     i = pieces[next].to
                     continue
@@ -340,10 +343,18 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
             }
             // What the font has for it is better than another character.
             if may_turn(cp) && w.has_font(p.stack, cp) { if w.group(p.stack, down(cp)) is .Some(.Some(g)) { below = .Some((UPRIGHT, g)) } }
-            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level, below })
+            out.push(Item { cp, glyph, scale: p.scale, tint, align: p.align, level, below, ends: ends.contains(i) })
         }
     }
     .Some(out)
+}
+
+/// After how many characters of `cps` a line may end though nothing that shows says so.
+priv fn World.ends_of(w: World, cps: [u32], pieces: [bloodmap.script.Piece]) -> Vec<u64> {
+    let out: Vec<u64> = [p.to for p in pieces if p.to < cps.len() && bloodmap.script.ends_syllable(cps[p.to - 1], cps[p.to])]
+    if w.words.is_empty() { return out }
+    for (from, to) in bloodmap.script.runs(cps) { if w.words.get_view(bloodmap.script.written(cps[from..to])) is .Some(ends) { for e in ends { out.push(from + e.to_u64()) } } }
+    out
 }
 
 /// Some character that stands upright in text that runs down.
@@ -487,5 +498,27 @@ test "labels are worked out once, and again when something about them changes" {
         let _ = w.tiles.remove("g/0/0/0")
         w.rehearse(cam)
         assert w.book.count() == 0
+    }
+}
+
+test "lines end between words that have no space there, once somebody has said where those are" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"names","type":"symbol","source":"g","layout":{"text-field":"สถานีรถไฟ","text-font":["A"],"text-max-width":3}}]}"##).view_of())?
+    let w = World.new(move style)
+    w.splits = true
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"Point","coordinates":[0,0]}"#)?))
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("สถานีรถไฟ") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 14.0, width: 300, height: 200 }
+    provide { std.tasks.Tasks.Deterministic } {
+        w.rehearse(cam)
+        let line = w.book.all[0].options[0].y1 - w.book.all[0].options[0].y0
+        assert w.letters(w.stage(cam), Set.new()).words == ["สถานีรถไฟ"]
+        // The second of these would be between a letter and the mark on it.
+        w.add_words("สถานีรถไฟ", [5, 4, 9])
+        w.rehearse(cam)
+        assert w.letters(w.stage(cam), Set.new()).words.is_empty() && w.book.all[0].options[0].y1 - w.book.all[0].options[0].y0 == line * 2.0
+        assert w.book.all[0].options[0].spots.count({ s => s.row < 0.0 }) == 5
     }
 }

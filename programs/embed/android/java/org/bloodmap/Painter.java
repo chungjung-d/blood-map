@@ -342,8 +342,8 @@ final class Painter {
         if (!asks.isEmpty()) {
             // What the newest view needs comes first.
             String[] urls = asks.split("\n");
-            for (int i = urls.length - 1; i >= 0; i--) if (!urls[i].startsWith("letter:")) waiting.addFirst(urls[i]);
-            for (String url : urls) if (url.startsWith("letter:")) letters.add(url);
+            for (int i = urls.length - 1; i >= 0; i--) if (!Pen.draws(urls[i])) waiting.addFirst(urls[i]);
+            for (String url : urls) if (Pen.draws(url)) letters.add(url);
         }
         fetch();
         while (!letters.isEmpty() && SystemClock.uptimeMillis() - start < TURN * 2) {

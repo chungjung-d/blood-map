@@ -1,0 +1,55 @@
+/// Where lines may end in scripts that do not put spaces between words.
+namespace bloodmap.script
+
+/// Whether it takes a dictionary to find the words around `c`: in Thai, Lao, Burmese and Khmer.
+pub fn runs_on(c: u32) -> bool {
+    if c < 0xe01 || c > 0xaa7f { return false }
+    (c <= 0xe4e && c != 0xe3f) || (c >= 0xe81 && c <= 0xecd) || (c >= 0xedc && c <= 0xedf) || (c >= 0x1000 && c <= 0x103f) || (c >= 0x1050 && c <= 0x108f) || (c >= 0x109a && c <= 0x109d)
+        || (c >= 0x1780 && c <= 0x17d3) || c == 0x17d7 || c == 0x17dd || (c >= 0xa9e0 && c <= 0xa9ef) || (c >= 0xa9fa && c <= 0xa9fe) || (c >= 0xaa60 && c <= 0xaa76) || c >= 0xaa7a
+}
+
+/// No line ends within fewer letters than these.
+const WORD: u64 = 4
+
+/// The stretches of `cps` that only a dictionary can take apart, each from its first letter to before the next other
+/// character.
+pub fn runs(cps: [u32]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < cps.len() {
+        let from = i
+        while i < cps.len() && runs_on(cps[i]) { i += 1 }
+        if i - from >= WORD { out.push((from, i)) }
+        if i == from { i += 1 }
+    }
+    out
+}
+
+/// Whether the word that `c` begins may stand at the beginning of a line: not if `c` is a mark, or says that the word
+/// before is said twice or cut short.
+pub fn may_begin(c: u32) -> bool { !(hangs_on(c) || stacks(c) || c == 0xe2f || c == 0xe45 || c == 0xe46 || c == 0xeaf || c == 0xec6 || c == 0x17d7) }
+
+/// Whether a line may end after the syllable that ends in `c` if `next` follows, in scripts where that is the rule:
+/// Tibetan, which has a dot there, Javanese and Balinese.
+pub fn ends_syllable(c: u32, next: u32) -> bool {
+    if c == 0xf0b { return next >= 0xf40 && next <= 0xf6c }
+    (c >= 0xa980 && c <= 0xa9c0 && next >= 0xa984 && next <= 0xa9b2) || (c >= 0x1b00 && c <= 0x1b44 && next >= 0x1b05 && next <= 0x1b33)
+}
+
+pub fn written(cps: [u32]) -> str {
+    let out = ""
+    for c in cps { push(mut out, c) }
+    out
+}
+
+test "only what has no spaces takes a dictionary" {
+    let cps: Vec<u32> = []
+    for c in "BTS จตุจักร (ตลาดนัด) ใน".chars() {
+        let cp: u32 = c
+        cps.push(cp)
+    }
+    let got = runs(cps)
+    assert got.len() == 2 && written(cps[got[0].0..got[0].1]) == "จตุจักร" && written(cps[got[1].0..got[1].1]) == "ตลาดนัด"
+    assert !runs_on('a') && !runs_on(0xac00) && !may_begin(0xe46) && !may_begin(0xe34) && may_begin(0xe01)
+    assert ends_syllable(0xf0b, 0xf56) && !ends_syllable(0xf0b, 0xf0d) && !ends_syllable(0xf56, 0xf56)
+}
