@@ -2,6 +2,7 @@ import { BloodMap } from '../blood-map.mjs'
 
 const $ = id => document.getElementById(id)
 const el = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+const press = (id, on) => $(id).setAttribute('aria-pressed', on)
 const wait = ms => new Promise(ok => setTimeout(ok, ms))
 
 const OFM = 'https://tiles.openfreemap.org/styles/', VT = 'https://tiles.versatiles.org/assets/styles/'
@@ -28,14 +29,17 @@ const PLACES = {
 const HEIGHTS = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 13, attribution: 'Terrain Tiles' }
 const SHADE = { id: 'blood-map-shade', type: 'hillshade', source: 'blood-map-heights', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#4d4640', 'hillshade-accent-color': '#5c5248' } }
 
-// What the address asks for: `?style=name` or an address of a style, and `#zoom/latitude/longitude/bearing/pitch`.
-const asked = new URLSearchParams(location.search).get('style')
+// What the address asks for: `?style=name` or an address of a style, `by=cpu` to do without the graphics card, and
+// `#zoom/latitude/longitude/bearing/pitch`.
+const query = new URLSearchParams(location.search)
+const asked = query.get('style')
 const typed = location.hash.slice(1).split('/').map(Number)
 const first = Number.isFinite(typed[2]) ? { zoom: typed[0], center: [typed[2], typed[1]], bearing: typed[3] || 0, pitch: typed[4] || 0 } : PLACES.Seoul
 
 let map // the map in front
 let style // { key, url, dark }
 let hills = false, ball = false
+let by = query.get('by') === 'cpu' ? 'cpu' : 'gpu'
 let rival // MapLibre GL JS, when it is there to compare with
 let leads = 'ours'
 
@@ -66,15 +70,17 @@ let use = { busy: 0, at: performance.now() }, before = use
 setInterval(() => {
   if (document.hidden) return
   // A map that rests says nothing, so what it tells next counts from the last look at it.
-  const share = use === before ? 0 : Math.min((use.busy - before.busy) / (use.at - before.at), 1)
+  const share = use === before ? 0 : Math.max((use.busy - before.busy) / (use.at - before.at), 0)
   before = use === before ? { ...use, at: performance.now() } : use
   use = before
   shares.push(share)
   shares.shift()
+  if (rival) score(share)
   if ($('dash').hidden) return
-  $('d-core').textContent = `${Math.round(share * 100)}% of a core`
+  $('d-core').textContent = cores(share)
   bars('core', shares, 1)
 }, 500)
+const cores = n => (n < 0.995 ? `${Math.round(n * 100)}% of a core` : `${n.toFixed(1)} cores`)
 const mega = n => `${n < 9.95e6 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)} MB`
 function spend(next, fresh) {
   use = { ...next, at: performance.now() }
@@ -83,8 +89,11 @@ function spend(next, fresh) {
   if (!next.memory) return
   $('d-memory').textContent = mega(next.memory + (next.gpuMemory ?? 0))
   $('d-data').textContent = `${mega(next.bytes)}, ${next.files} files`
-  $('d-by').textContent = next.gpu ? 'GPU' : `CPU, ${next.threads ?? 1} thread${next.threads > 1 ? 's' : ''}`
+  press('by-gpu', next.gpu)
+  press('by-cpu', !next.gpu)
+  $('d-by').textContent = next.gpu ? '' : threads(next)
 }
+const threads = ({ threads: n = 1 }) => `${n} thread${n > 1 ? 's' : ''}`
 function dash(open) {
   $('dash').hidden = !open
   $('cost').setAttribute('aria-expanded', open)
@@ -117,9 +126,11 @@ function load(waiting) {
 /** The style as its server gives it, to look at, once for each address. */
 const read = (kept => url => (kept[url] ??= fetch(url).then(r => { if (!r.ok) throw new Error(`The server answered ${r.status}.`); return r.json() })))({})
 
-/** Terrain and globe of the page, put on a map that was just opened. */
+const projection = () => ({ type: ball ? 'globe' : 'mercator' })
+/** Terrain and globe of the page, put on a map that was just opened. Some styles say themselves that they are globes,
+ * but whether there is one is for the button to say. */
 async function dress(m, url) {
-  if (ball) await m.change({ do: 'set_projection', value: { type: 'globe' } }).catch(() => {})
+  await m.change({ do: 'set_projection', value: projection() }).catch(() => {})
   if (hills) await raise(m, url)
 }
 async function raise(m, url) {
@@ -149,13 +160,13 @@ async function open(next, view) {
   const mine = (open.last = {})
   const box = el('div', { className: 'layer' })
   $('maps').append(box)
-  const m = new BloodMap(box, { style: new URL(next.url, location.href).href, ...view })
+  const m = new BloodMap(box, { style: new URL(next.url, location.href).href, gpu: by === 'gpu', ...view })
   let waiting = true, trouble
   m.addEventListener('trouble', ({ detail }) => { trouble = detail; say(detail) })
   m.addEventListener('picture', ({ detail }) => {
     waiting = !!detail.waiting
     if (open.last === mine) load(detail.waiting)
-    if (map === m || !map) { beat(detail.took); credit(m.credit.textContent) }
+    if (map === m || !map) { beat(detail.took); ours.picture(detail.took); credit(m.credit.textContent) }
   })
   m.addEventListener('used', ({ detail }) => { m.used = detail; if (map === m || !map) spend(detail) })
   // With nothing in front yet, every picture on the way is worth seeing.
@@ -185,6 +196,7 @@ async function open(next, view) {
 async function pick(next) {
   const before = style
   chosen(next)
+  if (next.ball && !ball) { ball = true; press('ball', true) }
   $('found').replaceChildren()
   try {
     await open(next, map?.view ?? first)
@@ -218,7 +230,7 @@ const isDark = ({ layers = [] }) => {
 async function foreign(url) {
   const json = await read(url)
   if (json.version !== 8 || !Array.isArray(json.layers)) throw new Error('This is not a MapLibre style, version 8.')
-  return { url, name: json.name, dark: isDark(json) }
+  return { url, name: json.name, dark: isDark(json), ball: json.projection?.type === 'globe' }
 }
 $('own').querySelector('form').onsubmit = async e => {
   if (e.submitter?.value !== 'yes') return
@@ -233,12 +245,25 @@ $('own').querySelector('form').onsubmit = async e => {
   }
 }
 
+/** Has the graphics card or the processor draw the map from here on: another map in place of this one. */
+async function draw(next) {
+  if (!style || next === (use.gpu ? 'gpu' : 'cpu')) return
+  by = next
+  for (const b of ['gpu', 'cpu']) press(`by-${b}`, b === by)
+  await open(style, map.view).catch(e => say(e.message))
+  if (by === 'gpu') for (let t = 0; !map.used && t < 40; t++) await wait(50)
+  if (by === 'gpu' && !map.used?.gpu) say('This browser has no graphics card for a page to draw with.')
+}
+$('by-gpu').onclick = () => draw('gpu')
+$('by-cpu').onclick = () => draw('cpu')
+
 // ——— Where and how ———
 
 for (const [name, p] of Object.entries(PLACES)) $('places').append(el('button', { type: 'button', textContent: name, onclick: () => visit(name, p) }))
 const mark = name => { for (const b of $('places').children) b.setAttribute('aria-pressed', b.textContent === name) }
 async function visit(name, { hills: high = false, ball: round = false, ...view }) {
   leads = 'ours'
+  spin(0)
   mark(name)
   $('found').replaceChildren()
   await map?.ready
@@ -246,7 +271,6 @@ async function visit(name, { hills: high = false, ball: round = false, ...view }
   if (high !== hills) await setHills(high)
   map.jumpTo(view)
 }
-const press = (id, on) => $(id).setAttribute('aria-pressed', on)
 async function setHills(on) {
   hills = on
   press('hills', on)
@@ -256,10 +280,10 @@ async function setHills(on) {
 async function setBall(on) {
   ball = on
   press('ball', on)
-  await map.change({ do: 'set_projection', value: { type: on ? 'globe' : 'mercator' } })
-  rival?.setProjection({ type: on ? 'globe' : 'mercator' })
+  await map.change({ do: 'set_projection', value: projection() })
+  rival?.setProjection(projection())
 }
-const act = (id, does) => { $(id).onclick = async () => { leads = 'ours'; await map?.ready; does() } }
+const act = (id, does) => { $(id).onclick = async () => { leads = 'ours'; spin(0); await map?.ready; does() } }
 act('in', () => map.zoomBy(1))
 act('out', () => map.zoomBy(-1))
 act('north', () => map.easeTo({ bearing: 0, pitch: 0 }))
@@ -270,10 +294,11 @@ act('ball', () => { setBall(!ball); if (ball && map.view.zoom > 5) map.easeTo({ 
 let noted
 const note = () => {
   const { center, zoom, bearing, pitch } = map.view
-  const query = style.key === 'liberty' ? '' : `?style=${style.key ?? encodeURIComponent(style.url)}`
-  history.replaceState(null, '', `${location.pathname}${query}#${[zoom.toFixed(2), center[1].toFixed(5), center[0].toFixed(5), bearing.toFixed(1), pitch.toFixed(1)].join('/')}`)
+  const asks = [style.key !== 'liberty' && `style=${style.key ?? encodeURIComponent(style.url)}`, by === 'cpu' && 'by=cpu'].filter(Boolean).join('&')
+  history.replaceState(null, '', `${location.pathname}${asks && `?${asks}`}#${[zoom.toFixed(2), center[1].toFixed(5), center[0].toFixed(5), bearing.toFixed(1), pitch.toFixed(1)].join('/')}`)
 }
 function moved() {
+  moved.last = performance.now()
   const { bearing, pitch } = map.view
   $('needle').style.transform = `rotate(${-bearing}deg)`
   press('tilt', pitch > 1)
@@ -281,8 +306,9 @@ function moved() {
   noted = setTimeout(note, 200)
   if (rival && leads === 'ours') rival.jumpTo(map.view)
 }
-$('maps').addEventListener('pointerdown', () => { leads = 'ours'; mark() }, { capture: true })
-$('maps').addEventListener('wheel', () => { leads = 'ours'; mark() }, { capture: true, passive: true })
+const taken = who => { leads = who; spin(0); mark() }
+$('maps').addEventListener('pointerdown', () => taken('ours'), { capture: true })
+$('maps').addEventListener('wheel', () => taken('ours'), { capture: true, passive: true })
 $('link').onclick = async () => {
   note()
   try { await navigator.clipboard.writeText(location.href); say('Link copied. It leads to this view in this style.') } catch { say('The link is in the address bar.') }
@@ -300,6 +326,74 @@ async function tell({ detail: { x, y } }) {
 
 // ——— Next to MapLibre GL JS ———
 
+/** One side of the comparison: how many pictures reach the screen in a second, and what they take. */
+class Side {
+  constructor(id) {
+    this.box = $(id)
+    this.clear()
+  }
+  clear() {
+    this.frames = [] // when the last ones were shown, and how long they took
+    this.work = 0
+    for (const c of ['.fps b', '.ms', '.core']) this.put(c, '–')
+    this.box.classList.add('rests')
+  }
+  put(where, text) { this.box.querySelector(where).textContent = text }
+  picture(took) {
+    this.work += took
+    // The screen shows the last of those that come between two of its own pictures.
+    const frame = document.timeline.currentTime, last = this.frames.at(-1)
+    if (last?.frame === frame) last.took = took
+    else this.frames.push({ frame, took })
+  }
+  /** Writes down the last second, with `share` of a core that it worked. Pictures of a map that rests do not count. */
+  score(share, moves) {
+    const now = document.timeline.currentTime
+    this.frames = moves ? this.frames.filter(f => now - f.frame < 1000) : []
+    const n = this.frames.length
+    moves &&= n > 2
+    this.box.classList.toggle('rests', !moves)
+    if (!moves) return
+    this.put('.fps b', Math.round(((n - 1) * 1000) / (this.frames[n - 1].frame - this.frames[0].frame)))
+    this.put('.ms', `${this.frames.map(f => f.took).sort((a, b) => a - b)[n >> 1].toFixed(1)} ms`)
+    this.put('.core', `${Math.round(share * 100)}%`)
+  }
+}
+const ours = new Side('ours'), theirs = new Side('theirs')
+let scored = performance.now()
+/** Both sides, twice a second. `share` is what ours worked. */
+function score(share) {
+  const now = performance.now(), moves = now - moved.last < 150
+  ours.score(share, moves)
+  theirs.score(theirs.work / (now - scored), moves)
+  theirs.work = 0
+  scored = now
+  if (!map?.used) return
+  ours.put('.memory', mega(map.used.memory + (map.used.gpuMemory ?? 0)))
+  ours.put('.by', map.used.gpu ? 'GPU' : `CPU, ${threads(map.used)}`)
+}
+
+/** Turns both for `ms` milliseconds. */
+function spin(ms) {
+  const mine = (spin.last = ms ? {} : undefined)
+  $('spin').setAttribute('aria-pressed', !!ms)
+  $('spin').lastElementChild.textContent = ms ? 'Stop' : 'Turn both'
+  if (!ms) return
+  leads = 'ours'
+  const from = map.view.bearing, start = performance.now()
+  const step = () => {
+    if (spin.last !== mine) return
+    const t = performance.now() - start
+    if (t > ms) return spin(0)
+    // All the way around in half a minute, as slowly at first and last as a hand would.
+    const eased = Math.min(t, 600) / 2 + Math.max(t - 600, 0)
+    map.jumpTo({ bearing: ((((from + eased * 0.012) % 360) + 540) % 360) - 180 })
+    requestAnimationFrame(step)
+  }
+  requestAnimationFrame(step)
+}
+$('spin').onclick = () => spin(spin.last ? 0 : 30000)
+
 function lift() {
   if (!rival.getSource(SHADE.source)) rival.addSource(SHADE.source, HEIGHTS)
   rival.setTerrain({ source: SHADE.source, exaggeration: 1.3 })
@@ -311,17 +405,25 @@ async function challenge() {
   const view = map.view
   rival = new Other({ container: 'other', style: new URL(style.url, location.href).href, ...view, maxPitch: 85, attributionControl: false, fadeDuration: 0 })
   rival.on('move', () => { if (leads === 'theirs') map.jumpTo({ center: rival.getCenter().toArray(), zoom: rival.getZoom(), bearing: rival.getBearing(), pitch: rival.getPitch() }) })
-  rival.once('style.load', () => { if (ball) rival.setProjection({ type: 'globe' }); if (hills) lift() })
+  rival.once('style.load', () => { rival.setProjection(projection()); if (hills) lift() })
+  theirs.clear()
+  const other = rival, paint = other._render
+  if (paint) other._render = (...a) => { const start = performance.now(), done = paint.apply(other, a); theirs.picture(performance.now() - start); return done }
+  const gl = other.getCanvas().getContext('webgl2'), names = gl?.getExtension('WEBGL_debug_renderer_info')
+  theirs.put('.by', /swiftshader|llvmpipe|software|basic render/i.test(gl?.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '') ? 'CPU, in place of a GPU' : 'GPU')
+  // Numbers say more than a divided picture, so both turn a little once they are complete.
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) other.once('idle', () => { if (rival === other && leads === 'ours') spin(6000) })
 }
-$('other').addEventListener('pointerdown', () => { leads = 'theirs'; mark() }, { capture: true })
-$('other').addEventListener('wheel', () => { leads = 'theirs'; mark() }, { capture: true, passive: true })
+$('other').addEventListener('pointerdown', () => taken('theirs'), { capture: true })
+$('other').addEventListener('wheel', () => taken('theirs'), { capture: true, passive: true })
+const compare = on => { document.body.classList.toggle('both', on); $('cut').hidden = $('race').hidden = !on }
 $('both').onclick = async () => {
   await map?.ready
   const on = !document.body.classList.contains('both')
   press('both', on)
   if (on) {
-    try { document.body.classList.add('both'); $('cut').hidden = false; await challenge() } catch (e) { say('MapLibre GL JS did not start here.'); document.body.classList.remove('both'); $('cut').hidden = true; press('both', false) }
-  } else { document.body.classList.remove('both'); $('cut').hidden = true; rival?.remove(); rival = undefined }
+    try { compare(true); ours.clear(); await challenge() } catch (e) { say('MapLibre GL JS did not start here.'); compare(false); press('both', false) }
+  } else { spin(0); compare(false); rival?.remove(); rival = undefined }
 }
 const cut = share => { const c = Math.min(Math.max(share, 4), 96); document.body.style.setProperty('--cut', `${c}%`); $('cut').setAttribute('aria-valuenow', Math.round(c)) }
 $('cut').onpointerdown = e => { $('cut').setPointerCapture(e.pointerId); $('cut').onpointermove = m => cut((m.clientX / innerWidth) * 100) }

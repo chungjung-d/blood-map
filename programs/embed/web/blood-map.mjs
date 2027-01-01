@@ -20,7 +20,7 @@ export class BloodMap extends EventTarget {
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
    * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded.
    * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
-   * taken so far: `busy` milliseconds of its thread, `memory` bytes, `files` with `bytes` of data, unpacked, how many
+   * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
    */
   constructor(container, options) {

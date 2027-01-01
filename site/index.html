@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <title>blood-map</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="A MapLibre-compatible map renderer that draws on the CPU, written from scratch in Blood.">
+    <meta name="description" content="A MapLibre-compatible map renderer, written from scratch in Blood. It draws on the GPU, and keeps its pace where there is none.">
     <meta name="theme-color" content="#0c0909">
     <meta property="og:title" content="blood-map">
-    <meta property="og:description" content="A MapLibre-compatible map renderer that draws on the CPU, written from scratch in Blood.">
+    <meta property="og:description" content="A MapLibre-compatible map renderer, written from scratch in Blood. It draws on the GPU, and keeps its pace where there is none.">
     <meta property="og:image" content="https://chungjung-d.github.io/blood-map/social.jpg">
     <meta property="og:url" content="https://chungjung-d.github.io/blood-map/">
     <meta name="twitter:card" content="summary_large_image">
@@ -29,8 +29,8 @@
         <nav aria-label="Main"><a href="map/">Map</a><a href="#race">Speed</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
       </header>
       <div class="lead">
-        <h1>Maps that need no&nbsp;GPU</h1>
-        <p>blood-map reads MapLibre styles and draws them on the processor. It is written from scratch in <a href="https://blood-lang.org">Blood</a>.</p>
+        <h1>Maps, with or without a&nbsp;GPU</h1>
+        <p>blood-map reads MapLibre styles and draws them on the graphics card, or on the processor where there is none. It is written from scratch in <a href="https://blood-lang.org">Blood</a>.</p>
         <p class="live"><span id="live">This picture of Seoul was drawn by it.</span></p>
         <p class="do"><a class="button" href="map/">Open the map</a><a class="button quiet" href="https://github.com/chungjung-d/blood-map">Source on GitHub</a></p>
       </div>
@@ -44,7 +44,7 @@
       <section id="race">
         <div class="say">
           <h2>Three renderers on a server without a GPU</h2>
-          <p>Seoul, turned by three degrees at a time. Each panel plays at the pace its renderer kept there with four CPUs.</p>
+          <p>Here the processor draws everything. Seoul turns by three degrees at a time, and each panel plays at the pace its renderer kept with four CPUs.</p>
         </div>
         <div class="lanes">
           <figure data-ms="78.7"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>79 ms a picture</span><output>0</output></figcaption></figure>
@@ -108,8 +108,8 @@
         <h2>Before you build on it</h2>
         <ul>
           <li><b>It is young.</b> Blood is pre-alpha and changes often. Do not put this in production yet.</li>
-          <li><b>With a GPU, MapLibre GL JS is usually quicker.</b> blood-map is for where there is none.</li>
-          <li><b>On the web it uses one core.</b> The numbers above are from the native build, which uses all of them.</li>
+          <li><b>With a GPU, MapLibre GL JS is usually quicker.</b> Without one, blood-map is. <a href="map/">Compare them</a> on your own computer.</li>
+          <li><b>The GPU draws in web pages only.</b> The window, the phone apps and the pictures are drawn by the processor, on all of its cores.</li>
           <li><b>Some things are missing.</b> The <a href="https://github.com/chungjung-d/blood-map#what-it-covers">README</a> lists what it covers and what it does not.</li>
         </ul>
         <p class="do"><a class="button" href="https://github.com/chungjung-d/blood-map">Get it on GitHub</a><a class="button quiet" href="map/">Open the map</a></p>

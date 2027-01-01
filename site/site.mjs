@@ -22,6 +22,7 @@ class Live {
       this.onpicture?.(detail)
     })
     this.map.addEventListener('trouble', ({ detail }) => this.ontrouble?.(detail))
+    this.map.addEventListener('used', ({ detail }) => { this.gpu = detail.gpu })
     return this.map
   }
   /** Resolves when nothing is left to load, or after `most` milliseconds. */
@@ -74,7 +75,9 @@ const tell = () => {
   $('scale').firstChild.style.width = `${length * metre}px`
   $('scale').lastChild.textContent = length < 1000 ? `${length} m` : `${length / 1000} km`
 }
-hero.onpicture = ({ took }) => { if (!hero.waiting) $('live').textContent = `Your processor just drew this picture of ${city} in ${Math.round(took)} ms.` }
+const brief = ms => `${Math.max(Math.round(ms), 1)} ms`
+// What a graphics card does after it was told is not counted.
+hero.onpicture = ({ took }) => { if (!hero.waiting) $('live').textContent = hero.gpu ? `This picture of ${city} took ${brief(took)} to lay out for your graphics card.` : `Your processor just drew this picture of ${city} in ${brief(took)}.` }
 hero.ontrouble = () => { $('live').textContent = `This picture of Seoul was drawn by it. The live map could not start here.`; $('hero').classList.remove('waits') }
 
 async function go(name) {
@@ -205,7 +208,7 @@ const SHOWS = {
 }
 const PLAIN = '#9ebdff'
 const trial = new Live($('map'), { style: 'https://tiles.openfreemap.org/styles/liberty', ...SHOWS.Buildings.look })
-trial.onpicture = ({ took, waiting }) => { $('ms').textContent = waiting ? `${Math.round(took)} ms, still loading` : `${Math.round(took)} ms on your processor` }
+trial.onpicture = ({ took, waiting }) => { $('ms').textContent = `${brief(took)}, ${waiting ? 'still loading' : trial.gpu ? 'drawn by the GPU' : 'drawn by the CPU'}` }
 trial.ontrouble = what => { $('ms').textContent = `It stopped: ${what}` }
 
 const escape = s => s.replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'))
