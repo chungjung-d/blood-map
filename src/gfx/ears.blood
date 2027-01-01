@@ -13,23 +13,43 @@ priv struct Corner {
     at: u32
     prev: u32
     next: u32
-    /// Where it is on a curve that visits what is close together one after the other, and who comes before and after it
-    /// there.
+    /// Whether it is among the `dents`.
+    listed: bool
+}
+
+/// A corner where the outline turns back inwards, or had done so when it was listed. Only those can be in the way.
+@derive(Copy)
+priv struct Dent {
+    /// Where it is on a curve that visits what is close together one after the other.
     z: u32
-    less: u32
-    more: u32
-    alone: bool
+    i: u32
+    x: f64
+    y: f64
 }
 
 /// The corners of one polygon, in memory that the next one uses again.
-pub struct Ears { all: Vec<Corner>, rings: Vec<u32>, x0: f64, y0: f64, shrink: f64, order: Vec<u32> }
+pub struct Ears { all: Vec<Corner>, rings: Vec<u32>, x0: f64, y0: f64, shrink: f64, dents: Dents, strips: Strips }
+
+/// What is listed, along the curve, and how many corners were dropped since somebody looked whether all of that is true.
+priv struct Dents { all: Vec<Dent>, dropped: u64 }
+
+/// Which sides of an outline are at which height, for finding those next to a hole without looking at all of them.
+priv struct Strips {
+    y0: f64
+    /// How many strips there are for a unit of height.
+    fine: f64
+    /// For each strip the place in `all` of what was noted last, and there which corner a side starts at and the place of
+    /// the one before. What is not true any more stays there.
+    last: Vec<u32>
+    all: Vec<(u32, u32)>
+}
 
 const NOBODY: u32 = 0xffff_ffff
 
 /// Outlines with more corners than this are worth sorting by place.
 const MANY: u64 = 80
 
-pub fn Ears.new() -> Ears { Ears { all: [], rings: [], x0: 0.0, y0: 0.0, shrink: 0.0, order: [] } }
+pub fn Ears.new() -> Ears { Ears { all: [], rings: [], x0: 0.0, y0: 0.0, shrink: 0.0, dents: Dents { all: [], dropped: 0 }, strips: Strips { y0: 0.0, fine: 0.0, last: [], all: [] } } }
 
 /// Takes the outline of a polygon, or one of its holes after that. The first point is number `first`. One that is the
 /// same as the first does not have to be at the end.
@@ -55,7 +75,7 @@ pub fn Ears.ring(mut e: Ears, pts: [bloodmap.tile.Pt], first: u32) {
             x: p.x, y: p.y, at: first + at
             prev: if i == 0 { base + count - 1 } else { base + i - 1 }
             next: if i + 1 == count { base } else { base + i + 1 }
-            z: 0, less: NOBODY, more: NOBODY, alone: false
+            listed: false
         })
     }
     e.rings.push(base)
@@ -67,8 +87,26 @@ priv fn Ears.drop(mut e: Ears, i: u32) {
     let c = e.to(i)
     e.all[c.prev.to_u64()].next = c.next
     e.all[c.next.to_u64()].prev = c.prev
-    if c.less != NOBODY { e.all[c.less.to_u64()].more = c.more }
-    if c.more != NOBODY { e.all[c.more.to_u64()].less = c.less }
+    if e.shrink <= 0.0 { return }
+    e.dents.dropped += 1
+    // Where an outline crosses itself, a corner can turn inwards by losing the one next to it.
+    for k in [c.prev, c.next] {
+        let p = e.to(k)
+        if p.listed || turn(e.to(p.prev), p, e.to(p.next)) < 0.0 { continue }
+        e.all[k.to_u64()].listed = true
+        let z = e.place(p.x, p.y)
+        e.dents.all.insert(e.dents.from(z), Dent { z, i: k, x: p.x, y: p.y }) catch { _ => {} }
+    }
+}
+
+/// How many are before place `z`.
+priv fn Dents.from(d: Dents, z: u32) -> u64 {
+    let (a, b) = (0u64, d.all.len())
+    while a < b {
+        let m = (a + b) / 2
+        if d.all[m].z < z { a = m + 1 } else { b = m }
+    }
+    a
 }
 
 priv fn turn(p: Corner, q: Corner, r: Corner) -> f64 { (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y) }
@@ -88,8 +126,8 @@ pub fn Ears.cut(mut e: Ears, mut out: Vec<u32>) {
         if e.rings.len() == 1 && n == 3 {
             for c in e.all { out.push(c.at) }
         } else {
-            if e.rings.len() > 1 { start = e.join_holes(start) }
             e.shrink = 0.0
+            if e.rings.len() > 1 { start = e.join_holes(start) }
             if n > MANY {
                 let (x0, y0, x1, y1) = (e.all[0].x, e.all[0].y, e.all[0].x, e.all[0].y)
                 for c in e.all {
@@ -114,7 +152,7 @@ pub fn Ears.cut(mut e: Ears, mut out: Vec<u32>) {
 /// passes: points that do not matter, sides that cross, and then the polygon is taken apart.
 priv fn Ears.cut_from(mut e: Ears, from: u32, pass: u64, mut out: Vec<u32>) {
     let here = from
-    if pass == 0 && e.shrink > 0.0 { e.sort_by_place(here) }
+    if pass == 0 && e.shrink > 0.0 { e.list_dents(here) }
     let stop = here
     while e.to(here).prev != e.to(here).next {
         let c = e.to(here)
@@ -123,6 +161,7 @@ priv fn Ears.cut_from(mut e: Ears, from: u32, pass: u64, mut out: Vec<u32>) {
             out.push(c.at)
             out.push(e.to(c.next).at)
             e.drop(here)
+            if e.shrink > 0.0 && e.dents.dropped > e.dents.all.len() { e.sweep() }
             // Skipping one makes for fewer thin triangles.
             here = e.to(c.next).next
             stop = here
@@ -160,21 +199,13 @@ priv fn Ears.is_ear(e: Ears, i: u32) -> bool {
         }
         return true
     }
-    let low = e.place(x0, y0)
+    let low = e.dents.from(e.place(x0, y0))
     let high = e.place(x1, y1)
-    let k = b.less
-    while k != NOBODY {
-        let p = e.to(k)
-        if p.z < low { break }
-        if k != b.prev && k != b.next && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && !same(a, p) && within(a, b, c, p.x, p.y) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
-        k = p.less
-    }
-    k = b.more
-    while k != NOBODY {
-        let p = e.to(k)
-        if p.z > high { break }
-        if k != b.prev && k != b.next && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && !same(a, p) && within(a, b, c, p.x, p.y) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
-        k = p.more
+    for d in e.dents.all.view_of()[low..] {
+        if d.z > high { break }
+        if d.x < x0 || d.x > x1 || d.y < y0 || d.y > y1 || d.i == b.prev || d.i == b.next || !within(a, b, c, d.x, d.y) || !e.is_there(d.i) { continue }
+        let p = e.to(d.i)
+        if !same(a, p) && turn(e.to(p.prev), p, e.to(p.next)) >= 0.0 { return false }
     }
     true
 }
@@ -186,7 +217,7 @@ priv fn Ears.tidy(mut e: Ears, from: u32, to: u32) -> u32 {
     loop {
         let again = false
         let c = e.to(p)
-        if !c.alone && (same(c, e.to(c.next)) || turn(e.to(c.prev), c, e.to(c.next)) == 0.0) {
+        if same(c, e.to(c.next)) || turn(e.to(c.prev), c, e.to(c.next)) == 0.0 {
             e.drop(p)
             p = c.prev
             end = p
@@ -260,39 +291,108 @@ priv fn Ears.join_holes(mut e: Ears, from: u32) -> u32 {
         let (p, q) = (e.to(a), e.to(b))
         if p.x < q.x { .Less } else if p.x > q.x { .Greater } else if p.y < q.y { .Less } else if p.y > q.y { .Greater } else { .Equal }
     }
+    e.cut_strips(from)
     let outline = from
     for h in lefts {
-        let .Some(at) = e.bridge(h, outline) else { continue }
+        let .Some(at) = e.bridge(h) else { continue }
         let back = e.split(at, h)
-        let _ = e.tidy(back, e.to(back).next)
-        outline = e.tidy(at, e.to(at).next)
+        let k = h
+        while k != back {
+            e.note(k)
+            k = e.to(k).next
+        }
+        for k in [at, back, e.to(back).next] { e.note(k) }
+        let _ = e.tidy_side(back)
+        outline = e.tidy_side(at)
     }
-    outline
+    e.tidy(outline, outline)
+}
+
+/// Notes every side of the outline.
+priv fn Ears.cut_strips(mut e: Ears, from: u32) {
+    let (y0, y1, n) = (e.to(from).y, e.to(from).y, 0u64)
+    let p = from
+    loop {
+        let c = e.to(p)
+        y0 = std.f64.min(y0, c.y)
+        y1 = std.f64.max(y1, c.y)
+        n += 1
+        p = c.next
+        if p == from { break }
+    }
+    let count = std.num.clamp(n / 8, 1, 2048)
+    e.strips.y0 = y0
+    e.strips.fine = if y1 > y0 { count.to_f64() / (y1 - y0) } else { 0.0 }
+    e.strips.all.clear()
+    e.strips.last.clear()
+    for _ in 0..count { e.strips.last.push(NOBODY) }
+    loop {
+        e.note(p)
+        p = e.to(p).next
+        if p == from { break }
+    }
+}
+
+priv fn Strips.at(s: Strips, y: f64) -> u64 { std.num.min((std.f64.max(y - s.y0, 0.0) * s.fine).to_u64(), s.last.len() - 1) }
+
+/// Notes the side that starts at corner `i`.
+priv fn Ears.note(mut e: Ears, i: u32) {
+    let (a, b) = (e.to(i).y, e.to(e.to(i).next).y)
+    for k in e.strips.at(std.f64.min(a, b))..e.strips.at(std.f64.max(a, b)) + 1 {
+        e.strips.all.push((i, e.strips.last[k]))
+        e.strips.last[k] = (e.strips.all.len() - 1).to_u32()
+    }
+}
+
+/// Whether corner `i` is still part of an outline.
+priv fn Ears.is_there(e: Ears, i: u32) -> bool { e.to(e.to(i).prev).next == i }
+
+/// Like `tidy`, but only for corner `from` and what gets in line by leaving that out.
+priv fn Ears.tidy_side(mut e: Ears, from: u32) -> u32 {
+    let end = e.to(from).next
+    let p = from
+    while p != end {
+        let c = e.to(p)
+        if same(c, e.to(c.next)) || turn(e.to(c.prev), c, e.to(c.next)) == 0.0 {
+            e.drop(p)
+            p = c.prev
+            e.note(p)
+        } else { p = c.next }
+    }
+    end
 }
 
 /// The corner of the outline that the leftmost one of a hole can be joined to.
-priv fn Ears.bridge(e: Ears, hole: u32, outline: u32) -> Option<u32> {
+priv fn Ears.bridge(e: Ears, hole: u32) -> Option<u32> {
     let h = e.to(hole)
     let qx = -1.0e300
     let found: Option<u32> = .None
-    let p = outline
-    if same(h, e.to(p)) { return .Some(p) }
-    loop {
+    let touched: Option<u32> = .None
+    let here = e.strips.at(h.y)
+    let k = e.strips.last[here]
+    while k != NOBODY {
+        let (p, before) = e.strips.all[k.to_u64()]
+        k = before
+        if !e.is_there(p) { continue }
         let c = e.to(p)
         let d = e.to(c.next)
-        if same(h, d) { return .Some(c.next) }
+        for (at, k) in [(c, p), (d, c.next)] {
+            if !same(h, at) { continue }
+            // An outline can come by the same point more than once.
+            if e.looks_in(k, h.prev) && e.looks_in(k, h.next) { return .Some(k) }
+            if touched.is_none() { touched = .Some(k) }
+        }
         if h.y <= c.y && h.y >= d.y && d.y != c.y {
             let x = c.x + (h.y - c.y) * (d.x - c.x) / (d.y - c.y)
             if x <= h.x && x > qx {
                 qx = x
                 found = .Some(if c.x < d.x { p } else { c.next })
-                if x == h.x { return found }
             }
         }
-        p = c.next
-        if p == outline { break }
     }
+    if touched.is_some() { return touched }
     let .Some(m0) = found else { return .None }
+    if qx == h.x { return found }
     // Corners in the triangle between the hole, where it meets the side and the end of the side are in the way: of
     // these the one seen at the smallest angle is free.
     let m = m0
@@ -301,10 +401,13 @@ priv fn Ears.bridge(e: Ears, hole: u32, outline: u32) -> Option<u32> {
     let a = Corner { x: if h.y < my { h.x } else { qx }, y: h.y, ..h }
     let b = Corner { x: mx, y: my, ..h }
     let c = Corner { x: if h.y < my { qx } else { h.x }, y: h.y, ..h }
-    p = m0
-    loop {
-        let q = e.to(p)
-        if h.x >= q.x && q.x >= mx && h.x != q.x && within(a, b, c, q.x, q.y) {
+    for strip in e.strips.at(std.f64.min(h.y, my))..e.strips.at(std.f64.max(h.y, my)) + 1 {
+        k = e.strips.last[strip]
+        while k != NOBODY {
+            let (p, before) = e.strips.all[k.to_u64()]
+            k = before
+            let q = e.to(p)
+            if h.x < q.x || q.x < mx || h.x == q.x || !within(a, b, c, q.x, q.y) || !e.is_there(p) { continue }
             let slope = std.f64.abs(h.y - q.y) / (h.x - q.x)
             let best = e.to(m)
             if e.looks_in(p, hole) && (slope < least || (slope == least && (q.x > best.x || (q.x == best.x && turn(e.to(best.prev), best, e.to(q.prev)) < 0.0 && turn(e.to(q.next), best, e.to(best.next)) < 0.0)))) {
@@ -312,33 +415,42 @@ priv fn Ears.bridge(e: Ears, hole: u32, outline: u32) -> Option<u32> {
                 least = slope
             }
         }
-        p = q.next
-        if p == m0 { break }
     }
     .Some(m)
 }
 
-/// Gives the corners their places on the curve, and sorts them by it.
-priv fn Ears.sort_by_place(mut e: Ears, from: u32) {
-    e.order.clear()
+/// Lists the corners that turn inwards by their places on the curve.
+priv fn Ears.list_dents(mut e: Ears, from: u32) {
+    e.dents.all.clear()
+    e.dents.dropped = 0
     let p = from
     loop {
         let c = e.to(p)
-        e.all[p.to_u64()].z = e.place(c.x, c.y)
-        e.order.push(p)
+        let inwards = turn(e.to(c.prev), c, e.to(c.next)) >= 0.0
+        e.all[p.to_u64()].listed = inwards
+        if inwards { e.dents.all.push(Dent { z: e.place(c.x, c.y), i: p, x: c.x, y: c.y }) }
         p = c.next
         if p == from { break }
     }
-    let order = std.mem.take(mut e.order)
-    order.sort_by { a, b => e.all[a.to_u64()].z.cmp(e.all[b.to_u64()].z) }
-    let last = NOBODY
-    for i in order {
-        e.all[i.to_u64()].less = last
-        if last != NOBODY { e.all[last.to_u64()].more = i }
-        last = i
+    e.dents.all.sort_by { a, b => a.z.cmp(b.z) }
+}
+
+/// Forgets those of the list that are no longer there, or no longer turn inwards.
+priv fn Ears.sweep(mut e: Ears) {
+    let n = 0u64
+    for k in 0..e.dents.all.len() {
+        let d = e.dents.all[k]
+        if !e.is_there(d.i) { continue }
+        let c = e.to(d.i)
+        if turn(e.to(c.prev), c, e.to(c.next)) < 0.0 {
+            e.all[d.i.to_u64()].listed = false
+            continue
+        }
+        e.dents.all[n] = d
+        n += 1
     }
-    e.all[last.to_u64()].more = NOBODY
-    e.order = move order
+    e.dents.all.truncate(n)
+    e.dents.dropped = 0
 }
 
 /// The bits of `x`, which is below 2 to the 15, with a zero after each.
@@ -410,8 +522,8 @@ priv fn Ears.split(mut e: Ears, a: u32, b: u32) -> u32 {
     let (p, q) = (e.to(a), e.to(b))
     let c = e.all.len().to_u32()
     let d = c + 1
-    e.all.push(Corner { prev: d, next: p.next, z: 0, less: NOBODY, more: NOBODY, ..p })
-    e.all.push(Corner { prev: q.prev, next: c, z: 0, less: NOBODY, more: NOBODY, ..q })
+    e.all.push(Corner { prev: d, next: p.next, listed: false, ..p })
+    e.all.push(Corner { prev: q.prev, next: c, listed: false, ..q })
     e.all[a.to_u64()].next = b
     e.all[b.to_u64()].prev = a
     e.all[p.next.to_u64()].prev = c
@@ -462,6 +574,56 @@ test "a polygon of many points is cut up as well" {
     e.cut(mut out)
     let want = 60.0 * 1000.0 * 400.0 * std.f64.sin(std.f64.TAU / 120.0)
     assert out.len() == 118 * 3 && std.f64.abs(total(star, out) - want) < 1.0e-3
+}
+
+test "many holes are left out" {
+    let pts = pts_of([0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0])
+    let e = Ears.new()
+    e.ring(pts.view_of(), 0)
+    // Some of them touch each other, and the outline.
+    for i in 0..100u64 {
+        let (x, y) = ((i % 10).to_f64() * 10.0, (i / 10).to_f64() * 10.0 + (i % 10).to_f64() * 0.25)
+        let size = if i % 7 == 0 { 7.0 } else { 3.0 }
+        let first = pts.len()
+        pts.append_copy(pts_of([x, y, x + size, y, x + size, y + size, x, y + size]))
+        e.ring(pts.view_of()[first..], first.to_u32())
+    }
+    let out: Vec<u32> = []
+    e.cut(mut out)
+    assert std.f64.abs(total(pts, out) - (10_000.0 - 15.0 * 49.0 - 85.0 * 9.0)) < 1.0e-6
+}
+
+test "holes that meet at one point are left out" {
+    let e = Ears.new()
+    let pts = pts_of([0.0, 0.0, 80.0, 0.0, 80.0, 80.0, 0.0, 80.0])
+    e.ring(pts.view_of(), 0)
+    // A fan that opens to the right.
+    for y in [40.0f64, 10.0, 70.0, 25.0, 55.0] {
+        let first = pts.len()
+        pts.append_copy(pts_of([20.0, 40.0, 60.0, y - 5.0, 60.0, y + 5.0]))
+        e.ring(pts.view_of()[first..], first.to_u32())
+    }
+    let out: Vec<u32> = []
+    e.cut(mut out)
+    assert std.f64.abs(total(pts, out) - 5400.0) < 1.0e-6
+}
+
+test "a small polygon after a large one" {
+    // A saw with more corners than MANY.
+    let saw: Vec<f64> = [0.0, 0.0, 60.0, 0.0]
+    for i in 0..60u64 {
+        saw.push(60.0 - i.to_f64())
+        saw.push(if i % 2 == 0 { 9.0 } else { 5.0 })
+    }
+    let pts = pts_of(saw)
+    let dart = pts_of([0.0, 0.0, 4.0, 1.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.5])
+    let e = Ears.new()
+    for some in [pts, dart] {
+        e.ring(some.view_of(), 0)
+        let out: Vec<u32> = []
+        e.cut(mut out)
+        assert out.len() == (some.len() - 2) * 3 && std.f64.abs(total(some, out) - std.f64.abs(bloodmap.tile.signed_area(some.view_of())) / 2.0) < 1.0e-6
+    }
 }
 
 test "an outline that crosses itself does not get stuck" {
