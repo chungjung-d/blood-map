@@ -20,10 +20,12 @@ pub struct Open {
     globe: bool
     @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
     markers: str
-    @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit", default: "")
+    @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit; with --fly, on the way", default: "")
     snapshot: str
     @cli.Command(help: "Fly around for this many seconds, report how smooth it was, then quit", default: "0")
     fly: str
+    @cli.Command(help: "How to fly: turn, pan or zoom", default: "turn")
+    way: str
 }
 
 priv enum Msg { Input(ui.InputEvent), Zoom(f64), North, Tilt, Globe, Pan { dx: f64, dy: f64 } }
@@ -44,6 +46,9 @@ priv struct State {
     asks: Option<(f64, f64)> = .None
     /// Whether the world is to become a globe or flat, when somebody just asked for that.
     globe: Option<bool> = .None
+    /// What the picture shows, and how it lies in the window.
+    seen: bloodmap.scene.Camera
+    lie: bloodmap.scene.Lie = bloodmap.scene.Lie { x: 0.0, y: 0.0, scale: 1.0 }
     /// What keeps the map from opening. Empty once it is open.
     trouble: str = "opening"
     /// Where a button went down.
@@ -59,14 +64,29 @@ priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.92)), radius: 6.0, clip_children: true })
 }
 
+/// The map. The picture may be of where it was a moment ago, and then lies partly outside the window.
+priv fn picture(s: State, mut v: ui.View<Msg>) {
+    let (x, y) = (s.lie.x.to_f32(), s.lie.y.to_f32())
+    let size = ui.Size { w: (s.seen.width.to_f64() * s.lie.scale).to_f32(), h: (s.seen.height.to_f64() * s.lie.scale).to_f32() }
+    let (w, h) = (s.cam.width.to_f32(), s.cam.height.to_f32())
+    // Only what is centred may begin above its row: a sheet with as much above as below.
+    let more = std.f32.max(-y, 0.0)
+    v.row("ground", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v =>
+        v.col("sheet", ui.Box { w: .Fixed(size.w), h: .Fixed(h + more * 2.0), pad: ui.Insets { top: y + more } }) { mut v =>
+            v.image("map", size, ui.ImageId.external(SLOT))
+            v.describe_image("Map")
+        }
+        v.margin_x(x, 0.0)
+    }
+}
+
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = s.cam.width.to_f32()
     let h = s.cam.height.to_f32()
     let (r, g, b) = space(s.round)
     let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(r, g, b, 1.0)), clip_children: true })
     v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
-        v.image("map", ui.Size { w, h }, ui.ImageId.external(SLOT))
-        v.describe_image("Map")
+        picture(s, mut v)
         v.on_input { move e => .Send(.Input(move e)) }
         v.col("chrome", ui.Box { h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
             v.row("top", ui.Box { justify: .End }) { mut v =>
@@ -168,9 +188,16 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     move cmds
 }
 
-priv fn same(a: bloodmap.scene.Camera, b: bloodmap.scene.Camera) -> bool {
-    a.lng == b.lng && a.lat == b.lat && a.zoom == b.zoom && a.bearing == b.bearing && a.pitch == b.pitch && a.roll == b.roll
-        && a.width == b.width && a.height == b.height && a.scale == b.scale
+/// How the picture of `seen` lies in a window that should show `cam`.
+priv fn placed(cam: bloodmap.scene.Camera, seen: bloodmap.scene.Camera, round: f64) -> bloodmap.scene.Lie {
+    if round == 0.0 {
+        if cam.over(seen) is .Some(l) {
+            if l.scale != 1.0 { return l }
+            // Whole pixels stay sharp.
+            return bloodmap.scene.Lie { x: std.f64.round(l.x * cam.scale) / cam.scale, y: std.f64.round(l.y * cam.scale) / cam.scale, scale: 1.0 }
+        }
+    }
+    bloodmap.scene.Lie { x: (cam.width.to_f64() - seen.width.to_f64()) / 2.0, y: (cam.height.to_f64() - seen.height.to_f64()) / 2.0, scale: 1.0 }
 }
 
 /// Runs the window until it closes.
@@ -182,13 +209,15 @@ priv fn window_loop(
     shots: std.sync.Channel<Shot>,
     snapshot: str,
     fly: f64,
+    way: str,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
     let s = move first
-    let flight = Flight.new(s.cam, fly)
+    let flight = Flight.new(s.cam, fly, way)
     let scene = ui.Scene.new<Msg>(s.cam.width.to_f32(), s.cam.height.to_f32())
     let ev = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let asked: Option<bloodmap.scene.Camera> = .None
     let shown: Option<bloodmap.scene.Camera> = .None
+    let taken = false
     // The picture changes though nobody touches anything.
     let busy = false
     loop {
@@ -197,7 +226,7 @@ priv fn window_loop(
                 .At(cam) => {
                     s.cam = cam
                     s.trouble = ""
-                    flight = Flight.new(s.cam, fly)
+                    flight = Flight.new(s.cam, fly, way)
                 }
                 .Trouble(what) => {
                     // Without anybody there to see it, it is better to give up.
@@ -220,7 +249,7 @@ priv fn window_loop(
                 return 0
             }
         }
-        let fresh = if asked is .Some(c) { same(c, s.cam) } else { false }
+        let fresh = if asked is .Some(c) { c == s.cam } else { false }
         if !fresh && s.trouble.is_empty() {
             asked = .Some(s.cam)
             let _ = events.send(.Look(s.cam))
@@ -244,13 +273,23 @@ priv fn window_loop(
             s.credit = shot.credit
             busy = shot.moving
             shown = .Some(shot.cam)
+            s.seen = shot.cam
+            scene.invalidate()
+        }
+        let lie = placed(s.cam, s.seen, s.round)
+        if lie != s.lie {
+            s.lie = lie
             scene.invalidate()
         }
         let kind = scene.step_host_with(s, mut sh, draw)
         let active = scene.wants_frame()
         let _ = sh.present(mut scene, kind, active)
-        let settled = !busy && s.waiting == 0 && (if shown is .Some(c) { same(c, s.cam) } else { false })
-        if settled && s.ready && !snapshot.is_empty() {
+        if fly > 0.0 && !snapshot.is_empty() && !taken && flight.time() > fly / 2.0 {
+            taken = true
+            let _ = sh.screenshot(snapshot)
+        }
+        let settled = !busy && s.waiting == 0 && shown == .Some(s.cam)
+        if settled && s.ready && fly <= 0.0 && !snapshot.is_empty() {
             let _ = sh.screenshot(snapshot)
             return 0
         }
@@ -317,7 +356,8 @@ pub fn main() -> u8 {
                         let fly = bloodmap.host.number(o.fly, "--fly")?
                         let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
                         let start = Start { url: o.style.clone(), look, globe: o.globe, markers: bloodmap.host.number(o.markers, "--markers")?.to_u64() }
-                        let s = State { cam: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 1200, height: 800, scale: 2.0 }, credit: "" }
+                        let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 1200, height: 800, scale: 2.0 }
+                        let s = State { cam, seen: cam, credit: "" }
                         let sh = ui.Window.open(1200.0, 800.0, "Blood Map", .Light, .Standard { min_w_pt: 320.0, min_h_pt: 240.0 })
                         if !sh.is_open() { return 2 }
                         let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
@@ -334,7 +374,7 @@ pub fn main() -> u8 {
                             let sharing = fork { hand_out(errands, jobs, letters, events) }
                             let writing = fork { load_loop(letters, errands) }
                             let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }
-                            code = window_loop(mut sh, move s, events, begins, shots, o.snapshot, fly)
+                            code = window_loop(mut sh, move s, events, begins, shots, o.snapshot, fly, o.way)
                             std.sync.Channel.close(engines)
                             std.sync.Channel.close(events)
                             std.sync.Channel.close(errands)

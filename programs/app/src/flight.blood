@@ -6,6 +6,7 @@ const WARM_UP: f64 = 3.0
 
 pub struct Flight {
     pub seconds: f64
+    way: str
     from: bloodmap.scene.Camera
     clock: std.time.Timer
     last: std.time.Timer
@@ -14,8 +15,9 @@ pub struct Flight {
     widths: Vec<f64>
 }
 
-pub fn Flight.new(from: bloodmap.scene.Camera, seconds: f64) -> Flight needs { std.sys.Clock } {
-    Flight { seconds, from, clock: std.time.Timer.start(), last: std.time.Timer.start(), gaps: [], draws: [], widths: [] }
+/// `way` is `turn` to do everything at once, or `pan` or `zoom` for only that.
+pub fn Flight.new(from: bloodmap.scene.Camera, seconds: f64, way: str) -> Flight needs { std.sys.Clock } {
+    Flight { seconds, way: way.clone(), from, clock: std.time.Timer.start(), last: std.time.Timer.start(), gaps: [], draws: [], widths: [] }
 }
 
 /// Seconds in the air; negative while still loading.
@@ -28,6 +30,8 @@ pub fn Flight.camera(f: Flight, c: bloodmap.scene.Camera) -> bloodmap.scene.Came
     let t = std.f64.max(f.time(), 0.0)
     let from = f.from
     let reach = 0.012 * std.f64.exp2(14.0 - from.zoom)
+    if f.way == "zoom" { return bloodmap.scene.Camera { zoom: from.zoom + 0.6 * std.f64.sin(t * 0.9), ..c } }
+    if f.way == "pan" { return bloodmap.scene.Camera { lng: from.lng + reach * std.f64.sin(t), lat: from.lat + reach / 2.0 * std.f64.sin(t * 0.7), ..c } }
     bloodmap.scene.Camera {
         lng: from.lng + reach * std.f64.sin(t),
         lat: from.lat + reach / 2.0 * std.f64.sin(t * 0.7),

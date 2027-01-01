@@ -62,7 +62,7 @@ const BUDGET: f64 = 13.0
 const FIRST_PAUSE: f64 = 1000.0
 const LAST_PAUSE: f64 = 30_000.0
 /// The map counts as still after this long without a new camera, in milliseconds.
-const STILL: u64 = 70
+const STILL: f64 = 70.0
 
 /// The share of full resolution for the next moving picture, after one at `share` took `ms`.
 priv fn pace(share: f64, ms: f64) -> f64 {
@@ -91,11 +91,29 @@ pub fn space(round: f64) -> (u8, u8, u8) {
 /// The two things worked out from a camera before drawing.
 priv enum Half { List(bloodmap.gfx.List), Needs(Vec<bloodmap.host.Need>) }
 
-/// Draws the newest camera over and over until `events` closes. The engine comes through a
-/// channel because a thread cannot take a local along.
+/// CSS pixels drawn beyond every edge of the window while the map moves, for the window to move the picture by.
+const MARGIN: u64 = 64
+/// How long the window makes do with moving the last picture, in milliseconds: letters that grow with the map show
+/// sooner than ones that move. Where the picture cannot be moved, this is as often as screens show one.
+const REST_MOVING: f64 = 90.0
+const REST_ZOOMING: f64 = 30.0
+const REST_TURNING: f64 = 15.0
+/// How long what has just arrived waits for more.
+const REST_LOADING: f64 = 50.0
+
+/// How long the picture of `last` will do for the view of `c`.
+priv fn rest(c: bloodmap.scene.Camera, last: bloodmap.scene.Camera) -> f64 {
+    let .Some(l) = c.over(last) else { return REST_TURNING }
+    let covers = l.x <= 0.0 && l.y <= 0.0 && l.x + last.width.to_f64() * l.scale >= c.width.to_f64() && l.y + last.height.to_f64() * l.scale >= c.height.to_f64()
+    if !covers || l.scale != 1.0 { REST_ZOOMING } else { REST_MOVING }
+}
+
+/// Draws the newest camera until `events` closes. The engine comes through a channel because a thread cannot take a
+/// local along.
 ///
-/// While cameras keep coming the picture may be drawn smaller to keep up; once they stop it is
-/// drawn again at full size.
+/// While the map moves, the window moves the last picture, and a new one comes along now and then. Seen at an angle
+/// that does not work, and every move is drawn, smaller if need be to keep up. Once the map is still it is drawn as
+/// it should be.
 pub fn draw_loop(
     engines: std.sync.Channel<bloodmap.host.Engine>,
     events: std.sync.Channel<Event>,
@@ -106,38 +124,26 @@ pub fn draw_loop(
     let .Some(e) = move handed else { return }
     let cam: Option<bloodmap.scene.Camera> = .None
     let seen: u64 = 0
-    let calm = std.time.Timer.start()
-    let moved = std.time.Timer.start()
-    let share = 1.0
-    // The last picture was smaller than it should be.
-    let rough = false
-    // Something in the last picture was still changing.
-    let restless = false
     let clock = std.time.Timer.start()
+    let share = 1.0
     let about: Vec<str> = []
+    // The last picture, when it was begun, and when the camera last moved, in milliseconds.
+    let last: Option<bloodmap.scene.Camera> = .None
+    let drawn = 0.0
+    let moved = -1.0e9
+    // Something else than the camera has changed since, or changes by itself.
+    let stale = true
+    let restless = false
     // When to ask again for what the network did not deliver, and how long to wait the time after that.
     let again: Option<f64> = .None
     let pause = FIRST_PAUSE
+    // When there is something to do even if nothing happens.
+    let due: Option<f64> = .None
     loop {
         let next: Option<Event> = .None
-        let soon = e.next_picture()
-        let due = clock.elapsed_ns().to_f64() / 1.0e6
-        if again is .Some(t) {
-            if t <= due {
-                e.retry()
-                again = .None
-                pause = std.f64.min(pause * 2.0, LAST_PAUSE)
-            }
-        } else if e.is_lacking() { again = .Some(due + pause) } else { pause = FIRST_PAUSE }
-        if again is .Some(t) && !rough && !restless && soon.is_none() {
-            if move events.recv_timeout((std.f64.clamp(t - due, 1.0, LAST_PAUSE) * 1.0e6).to_u64()) is .Ok(e) { next = .Some(move e) }
-        } else if rough || restless || soon.is_some() {
-            // Silence is an answer too: time for the full picture, or for the next one.
-            let wait = if restless { 2.0 } else if soon is .Some(ms) { std.f64.clamp(ms + e.world.now - clock.elapsed_ns().to_f64() / 1.0e6, 1.0, STILL.to_f64()) } else { STILL.to_f64() }
-            match move events.recv_timeout((wait * 1.0e6).to_u64()) {
-                .Ok(e) => { next = .Some(move e) }
-                .Err(_) => ()
-            }
+        if due is .Some(t) {
+            let wait = std.f64.clamp(t - clock.elapsed_ns().to_f64() / 1.0e6, 0.1, LAST_PAUSE)
+            if move events.recv_timeout((wait * 1.0e6).to_u64()) is .Ok(e) { next = .Some(move e) }
         } else {
             next = try events.recv()
         }
@@ -145,32 +151,68 @@ pub fn draw_loop(
         while next.is_some() {
             match move next {
                 .Some(.Look(c)) => {
+                    let now = clock.elapsed_ns().to_f64() / 1.0e6
+                    // Somebody is back: perhaps the network is too.
+                    if now - moved > 3000.0 { e.retry() }
                     cam = .Some(c)
-                    moved = std.time.Timer.start()
-                    if calm.elapsed_ms() > 3000 {
-                        e.retry()
-                        calm = std.time.Timer.start()
-                    }
+                    moved = now
                 }
-                .Some(.Wrap(round)) => e.set_globe(round)
-                .Some(.Replace(other)) => { e = other }
-                .Some(.Ask { cam: c, x, y }) => { about = described(e, c, x, y) }
+                .Some(.Wrap(round)) => {
+                    e.set_globe(round)
+                    stale = true
+                }
+                .Some(.Replace(other)) => {
+                    e = other
+                    stale = true
+                }
+                .Some(.Ask { cam: c, x, y }) => {
+                    about = described(e, c, x, y)
+                    stale = true
+                }
                 .Some(.Arrived { needs, got, batch }) => {
                     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
                     seen = batch
+                    stale = true
                 }
                 .None => ()
             }
             next = queued(events)
         }
         if events.is_closed() { return }
+        let now = clock.elapsed_ns().to_f64() / 1.0e6
+        if again is .Some(t) {
+            if t <= now {
+                e.retry()
+                again = .None
+                pause = std.f64.min(pause * 2.0, LAST_PAUSE)
+                stale = true
+            }
+        } else if e.is_lacking() { again = .Some(now + pause) } else { pause = FIRST_PAUSE }
+        let film = if e.next_picture() is .Some(ms) { ms + e.world.now } else { 1.0e18 }
+        due = .None
         let .Some(c) = cam else { continue }
+        let moving = now - moved < STILL
+        let exact = if last is .Some(l) { l == c } else { false }
+        if exact && !stale && !restless && film > now {
+            // Nothing to do until somebody calls, or the next picture of a video or another try is due.
+            let t = std.f64.min(film, again ?? 1.0e18)
+            if t < 1.0e18 { due = .Some(t) }
+            continue
+        }
+        if last is .Some(l) {
+            let wait = drawn + if moving { rest(c, l) } else if exact && !restless { REST_LOADING } else { 0.0 }
+            if wait > now {
+                due = .Some(if moving { std.f64.min(wait, moved + STILL) } else { wait })
+                continue
+            }
+        }
+        drawn = now
         e.trim(c)
-        e.tick(clock.elapsed_ns().to_f64() / 1.0e6 + 1.0)
-        let moving = moved.elapsed_ms() < STILL || restless
-        let part = if moving { share } else { 1.0 }
-        let view = bloodmap.scene.Camera { scale: c.scale * part, ..c }
-        let t = std.time.Timer.start()
+        e.tick(now + 1.0)
+        let level = c.pitch == 0.0 && e.world.roundness(c) == 0.0
+        let part = if moving || restless { share } else { 1.0 }
+        let wide = if moving && level { c.grown(MARGIN) } else { c }
+        let view = bloodmap.scene.Camera { scale: c.scale * part, ..wide }
         let halves = std.tasks.par_map_dynamic([0u64, 1u64], 1, { i =>
             if i == 0 { Half.List(e.world.compose(view)) } else { Half.Needs(e.wants(view)) }
         })
@@ -186,13 +228,17 @@ pub fn draw_loop(
             }
         }
         let f = bloodmap.gfx.Renderer.draw(list, e.world.assets)
-        let rgba = f.over(space(e.world.roundness(view)))
-        let ms = t.elapsed_ns().to_f64() / 1.0e6
-        if moving { share = pace(share, ms) }
-        rough = part < 1.0
-        // A bounded channel: waits here when the window is behind.
+        let round = e.world.roundness(view)
+        let rgba = f.over(space(round))
+        let ms = clock.elapsed_ns().to_f64() / 1.0e6 - now
+        // A picture that lasts a while may take longer.
+        if moving || restless { share = pace(share, if level && !restless { ms / 3.0 } else { ms }) }
         restless = e.world.is_restless()
-        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round: e.world.roundness(view), about: about.clone(), moving: restless || e.next_picture().is_some(), credit: credits(e.world.style) })
+        stale = false
+        last = .Some(view)
+        due = .Some(if view == c { now } else { moved + STILL })
+        // A bounded channel: waits here when the window is behind.
+        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: credits(e.world.style) })
     }
 }
 
