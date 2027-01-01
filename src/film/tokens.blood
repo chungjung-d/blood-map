@@ -1,0 +1,131 @@
+/// The coefficients of a macroblock, and what becomes of them.
+namespace bloodmap.film
+
+const BANDS: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+/// The chances of the lower bits of large values, in four groups of up to 11.
+const LARGE: [[u8; 11]; 4] = [
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0], [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0], [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0],
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129],
+]
+
+/// Reads the coefficients of one block into `out[to..to + 16]`. Returns where they end.
+priv fn read_block(mut b: Bools, data: [u8], odds: [u8; 1056], plane: u64, near: u64, first: u64, dc: i32, rest: i32, mut out: Vec<i32>, to: u64) -> u64 {
+    let i = first
+    let p = (plane * 24 + BANDS[i].to_u64() * 3 + near) * 11
+    if !b.bit(data, odds[p]) { return 0 }
+    loop {
+        while !b.bit(data, odds[p + 1]) {
+            i += 1
+            if i == 16 { return 16 }
+            p = (plane * 24 + BANDS[i].to_u64() * 3) * 11
+        }
+        let v: i32 = 1
+        let next: u64 = 1
+        if b.bit(data, odds[p + 2]) {
+            next = 2
+            if !b.bit(data, odds[p + 3]) { v = if b.bit(data, odds[p + 4]) { 3 + b.one(data, odds[p + 5]) } else { 2 } } else if !b.bit(data, odds[p + 6]) {
+                v = if b.bit(data, odds[p + 7]) { 7 + b.one(data, 165) * 2 + b.one(data, 145) } else { 5 + b.one(data, 159) }
+            } else {
+                let group: u64 = if b.bit(data, odds[p + 8]) { 2 } else { 0 }
+                if b.bit(data, odds[p + 9 + group / 2]) { group += 1 }
+                v = 0
+                for chance in LARGE[group] {
+                    if chance == 0 { break }
+                    v = v * 2 + b.one(data, chance)
+                }
+                v += 3 + (8 << group.to_i32())
+            }
+        }
+        if b.bit(data, 128) { v = -v }
+        out[to + ZIGZAG[i].to_u64()] = v * if i == 0 { dc } else { rest }
+        i += 1
+        if i == 16 { return 16 }
+        p = (plane * 24 + BANDS[i].to_u64() * 3 + next) * 11
+        if !b.bit(data, odds[p]) { return i }
+    }
+}
+
+/// Reads the 24 or 25 blocks of a macroblock. `ends` tells which are to be added. Returns whether any is.
+priv fn read_values(odds: [u8; 1056], steps: [i32; 24], q: u64, second: bool, mut b: Bools, data: [u8], mut above: Vec<u8>, at: u64, mut left: [u8; 9], mut out: Vec<i32>, mut ends: [u8; 25]) -> bool {
+    let some = false
+    let first: u64 = 0
+    if second {
+        let n = read_block(mut b, data, odds, 1, (above[at + 8] + left[8]).to_u64(), 0, steps[q + 2], steps[q + 3], mut out, 384)
+        above[at + 8] = if n > 0 { 1 } else { 0 }
+        left[8] = above[at + 8]
+        some = n > 0
+        first = 1
+    }
+    for i in 0..16 {
+        let (x, y) = (i % 4, i / 4)
+        let n = read_block(mut b, data, odds, if second { 0 } else { 3 }, (above[at + x] + left[y]).to_u64(), first, steps[q], steps[q + 1], mut out, i * 16)
+        above[at + x] = if n > first { 1 } else { 0 }
+        left[y] = above[at + x]
+        ends[i] = above[at + x]
+        some = some || n > first
+    }
+    for i in 0..8 {
+        let (x, y) = (4 + i / 4 * 2 + i % 2, 4 + i / 4 * 2 + i % 4 / 2)
+        let n = read_block(mut b, data, odds, 2, (above[at + x] + left[y]).to_u64(), 0, steps[q + 4], steps[q + 5], mut out, 256 + i * 16)
+        above[at + x] = if n > 0 { 1 } else { 0 }
+        left[y] = above[at + x]
+        ends[16 + i] = above[at + x]
+        some = some || n > 0
+    }
+    if second && some {
+        unfold(mut out)
+        for i in 0..16 { if out[i * 16] != 0 { ends[i] = 1 } }
+    }
+    some
+}
+
+/// Spreads the 25th block over the first values of the others.
+@overflow(wrap)
+priv fn unfold(mut v: Vec<i32>) {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let (a, b) = (v[384 + i] + v[396 + i], v[388 + i] + v[392 + i])
+        let (c, d) = (v[388 + i] - v[392 + i], v[384 + i] - v[396 + i])
+        t[i] = a + b
+        t[4 + i] = c + d
+        t[8 + i] = a - b
+        t[12 + i] = d - c
+    }
+    for i in 0..4 {
+        let (a, b) = (t[i * 4] + t[i * 4 + 3], t[i * 4 + 1] + t[i * 4 + 2])
+        let (c, d) = (t[i * 4 + 1] - t[i * 4 + 2], t[i * 4] - t[i * 4 + 3])
+        v[i * 64] = (a + b + 3) >> 3
+        v[i * 64 + 16] = (c + d + 3) >> 3
+        v[i * 64 + 32] = (a - b + 3) >> 3
+        v[i * 64 + 48] = (d - c + 3) >> 3
+    }
+}
+
+@inline
+priv fn bounded(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+/// Turns 16 coefficients into differences and adds these to the 4 x 4 pixels at `at`.
+@overflow(wrap)
+priv fn add(mut px: Vec<u8>, at: u64, stride: u64, v: Vec<i32>, from: u64) {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let (p, q, r, s) = (v[from + i], v[from + 4 + i], v[from + 8 + i], v[from + 12 + i])
+        let c = ((q * 35468) >> 16) - s - ((s * 20091) >> 16)
+        let d = q + ((q * 20091) >> 16) + ((s * 35468) >> 16)
+        t[i] = p + r + d
+        t[12 + i] = p + r - d
+        t[4 + i] = p - r + c
+        t[8 + i] = p - r - c
+    }
+    for i in 0..4 {
+        let (p, q, r, s) = (t[i * 4], t[i * 4 + 1], t[i * 4 + 2], t[i * 4 + 3])
+        let c = ((q * 35468) >> 16) - s - ((s * 20091) >> 16)
+        let d = q + ((q * 20091) >> 16) + ((s * 35468) >> 16)
+        let o = at + i * stride
+        px[o] = bounded(px[o].to_i32() + ((p + r + d + 4) >> 3))
+        px[o + 1] = bounded(px[o + 1].to_i32() + ((p - r + c + 4) >> 3))
+        px[o + 2] = bounded(px[o + 2].to_i32() + ((p - r - c + 4) >> 3))
+        px[o + 3] = bounded(px[o + 3].to_i32() + ((p + r - d + 4) >> 3))
+    }
+}

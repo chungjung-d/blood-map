@@ -14,6 +14,7 @@ pub struct Engine {
     /// Texture slots free for reuse.
     priv free: Vec<u64>
     priv ranges: Set<bloodmap.scene.GlyphRange>
+    pub films: Vec<Playing>
     /// Problems worth telling the user, each once.
     pub notes: Vec<str>
 }
@@ -22,7 +23,7 @@ pub struct Engine {
 const MAX_TILES: u64 = 300
 
 /// Where `url` leads when it stands in the document at `base`: an address or a file.
-priv fn absolute(base: str, url: str) -> str {
+fn absolute(base: str, url: str) -> str {
     if url.is_empty() || url.contains("://") || url.starts_with("data:") { return url.clone() }
     if !base.contains("://") {
         // Beside the file it is named in.
@@ -42,7 +43,7 @@ test "addresses are relative to the document they stand in" {
     assert absolute("maps/x.json", "/tmp/data.json") == "/tmp/data.json" && absolute("x.json", "data.json") == "data.json"
 }
 
-priv fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { LoadError } {
+fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { LoadError } {
     let got = Files.load([url.clone()], how)
     match got[0] {
         .Ok(b) => b.clone()
@@ -73,7 +74,7 @@ pub fn Engine.with_style(base: str, move style: bloodmap.style.Style, scale: f64
 /// An engine for `style` before anything is loaded. Addresses in it are relative to `base`.
 pub fn Engine.around(base: str, move style: bloodmap.style.Style) -> Engine {
     let notes = std.mem.take(mut style.warnings)
-    Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), notes }
+    Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), films: [], notes }
 }
 
 /// Loads what source number `i` needs before its first tile.
@@ -83,7 +84,7 @@ pub fn Engine.open_source(mut e: Engine, i: u64) needs { Files } fails { LoadErr
     match s.kind {
         // The application paints it, with `Engine.show_picture`.
         .Canvas => ()
-        .Video => e.notes.push("source `${s.name}` is a video, which cannot be decoded here")
+        .Video => e.open_film(s)
         .Image => {
             if at.is_empty() { return }
             let bytes = load_one(at, .Fixed)?
