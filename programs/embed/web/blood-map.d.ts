@@ -69,11 +69,18 @@ export interface BloodMapEvents {
   move: Event
   /** A new picture is shown. `took` is milliseconds, `waiting` how many files it still lacks, `notes` what is wrong with the style. */
   picture: CustomEvent<{ took: number; waiting: number; notes: string[] }>
-  /** `place` is on the ground, in widths of the world from its north-west corner, and missing where there is sky. */
-  click: CustomEvent<{ x: number; y: number; place?: [number, number] }>
+  /** `lngLat` is what is there on the ground, missing where there is sky. `place` is the same in widths of the world from
+   * its north-west corner. */
+  click: CustomEvent<{ x: number; y: number; lngLat?: [number, number]; place?: [number, number] }>
   /** Why there is no map, or none any more. */
   trouble: CustomEvent<string>
   used: CustomEvent<Used>
+}
+
+/** An element that stands on the map. */
+export interface Pin {
+  moveTo(place: [number, number]): void
+  remove(): void
 }
 
 export class BloodMap extends EventTarget {
@@ -90,6 +97,14 @@ export class BloodMap extends EventTarget {
   zoomBy(levels: number): void
   /** The features at a point of the view, topmost first. */
   featuresAt(x: number, y: number): Promise<Feature[]>
+  /** Has `element` stand on the map at `[longitude, latitude]`, with its `side` there, `'bottom'` by default. It keeps its
+   * size, and is hidden while the place cannot be seen, behind the globe or a hill. */
+  pin(element: HTMLElement | SVGElement, place: [number, number], side?: 'bottom' | 'middle' | 'top' | 'left' | 'right'): Pin
+  /** Where the ground at `[longitude, latitude]` is in the view, `[x, y]`. Undefined if that is behind the globe or the
+   * camera, or the map is not open yet. Hills are not taken into account: what should stand on them is for `pin`. */
+  project(place: [number, number]): [number, number] | undefined
+  /** What is at a point of the view, `[longitude, latitude]`. Hills are not taken into account here either. */
+  unproject(point: [number, number]): [number, number] | undefined
   /** Changes the style, as soon as the map is open. */
   change(what: Change): Promise<void>
   remove(): void

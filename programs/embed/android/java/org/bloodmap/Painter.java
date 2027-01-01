@@ -41,12 +41,17 @@ final class Painter {
         long when;
         String credit;
         int waiting;
+        /** The numbers of the pins, and where they are in it: see `Core.spots`. */
+        int[] pins;
+        double[] spots;
     }
 
     interface Listener {
         void opened(double[] cam);
         void drew(Shot shot);
         void failed(String what);
+        /** Where the pins are in the last picture, after they have changed. */
+        void pinned(int[] pins, double[] spots);
     }
 
     /** Pixels drawn beyond every edge of the view while it moves, for the view to move the picture by. */
@@ -100,6 +105,9 @@ final class Painter {
     /** Null without a graphics card. */
     private Card card;
     private ByteBuffer pixels;
+    /** What stands on the map: numbers, and longitudes and latitudes. */
+    private int[] pins = {};
+    private double[] places = {};
 
     Painter(Listener listener) {
         this.listener = listener;
@@ -171,6 +179,16 @@ final class Painter {
             }
             JSONArray all = found;
             main.post(() -> done.accept(all));
+        });
+    }
+
+    void pin(int[] pins, double[] places) {
+        work.post(() -> {
+            this.pins = pins;
+            this.places = places;
+            if (last == null) return;
+            double[] spots = Core.spots(map, last.cam, places);
+            main.post(() -> listener.pinned(pins, spots));
         });
     }
 
@@ -361,6 +379,8 @@ final class Painter {
         shot.when = when;
         shot.credit = state.optString("credit");
         shot.waiting = state.optInt("waiting");
+        shot.pins = pins;
+        shot.spots = pins.length > 0 ? Core.spots(map, view, places) : places;
         last = shot;
         main.post(() -> listener.drew(shot));
     }

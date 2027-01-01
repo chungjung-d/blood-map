@@ -178,6 +178,35 @@ CORE(jboolean, grip)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdo
     return JNI_TRUE;
 }
 
+CORE(jboolean, place)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdouble x, jdouble y, jdoubleArray place) {
+    jdouble v[8], out[2];
+    (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);
+    if (view_place(v, 8, round, x, y, out, 2) != 1) return JNI_FALSE;
+    (*env)->SetDoubleArrayRegion(env, place, 0, 2, out);
+    return JNI_TRUE;
+}
+
+CORE(jboolean, spot)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdouble lng, jdouble lat, jdoubleArray point) {
+    jdouble v[8], out[2];
+    (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);
+    if (view_spot(v, 8, round, lng, lat, out, 2) != 1) return JNI_FALSE;
+    (*env)->SetDoubleArrayRegion(env, point, 0, 2, out);
+    return JNI_TRUE;
+}
+
+CORE(jdoubleArray, spots)(JNIEnv *env, jclass c, jlong h, jdoubleArray cam, jdoubleArray places) {
+    jdouble v[8];
+    jsize n = (*env)->GetArrayLength(env, places), m = n / 2 * 3;
+    (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);
+    jdoubleArray found = (*env)->NewDoubleArray(env, m);
+    if (!found) return NULL;
+    jdouble *p = (*env)->GetDoubleArrayElements(env, places, NULL), *out = (*env)->GetDoubleArrayElements(env, found, NULL);
+    if (p && out) map_spots((uint64_t)h, v, 8, p, (size_t)n, out, (size_t)m);
+    if (out) (*env)->ReleaseDoubleArrayElements(env, found, out, 0);
+    if (p) (*env)->ReleaseDoubleArrayElements(env, places, p, JNI_ABORT);
+    return found;
+}
+
 CORE(void, drag)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdoubleArray place, jdouble x, jdouble y) {
     jdouble v[8], p[2];
     (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);

@@ -8,6 +8,8 @@ final class Screen: UIViewController {
         map.start = .init(center: (126.978, 37.5665), zoom: 14, pitch: ProcessInfo.processInfo.arguments.contains("--tilted") ? 60 : 0)
         for (flag, uses) in [("--gpu", true), ("--cpu", false)] where ProcessInfo.processInfo.arguments.contains(flag) { map.usesGPU = uses }
         view = map
+        let sign = UIButton(configuration: .filled(), primaryAction: UIAction(title: "경복궁") { [map] _ in map.turn(bearing: 0, pitch: 60) })
+        map.pin(sign, at: (126.9770, 37.5796))
         let keys = UIStackView(arrangedSubviews: [key("plus") { $0.zoom(by: 1) }, key("minus") { $0.zoom(by: -1) }, key("location.north") { $0.turn(bearing: 0, pitch: 0) }, key("cube") { $0.turn(bearing: 0, pitch: $0.pitch > 1 ? 0 : 60) }])
         keys.axis = .vertical
         keys.backgroundColor = UIColor.white.withAlphaComponent(0.9)

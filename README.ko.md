@@ -239,6 +239,13 @@ MapLibre는 타일 경계에서 점선을 새로 시작하지만 여기서는 �
 웹에서는 WebGL 2로, 앱에서는 OpenGL ES 3으로 GPU를 쓰고(안드로이드는 10부터), GPU가 없으면 스레드 여러 개가 나눠 그립니다.
 웹 서버에 특별한 헤더를 설정할 필요는 없습니다.
 
+버튼이나 말풍선처럼 페이지와 앱에서 만든 요소도 `pin`으로 지도 위에 세울 수 있습니다. 지도와 함께 움직이고, 그 자리가
+지구본이나 산 뒤로 넘어가면 보이지 않습니다.
+
+```js
+map.pin(element, [126.977, 37.5796])
+```
+
 Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
 [`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
 

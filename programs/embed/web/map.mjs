@@ -48,6 +48,16 @@ class Core {
     return this.lend([new Float64Array(cam), 16], (c, n, out, size) => (this.x.view_grip(c, n / 8, round, x, y, out, size / 8) ? this.numbers(out, 2) : undefined))
   }
 
+  /** The same as `[longitude, latitude]`. */
+  place(cam, round, x, y) {
+    return this.lend([new Float64Array(cam), 16], (c, n, out, size) => (this.x.view_place(c, n / 8, round, x, y, out, size / 8) ? this.numbers(out, 2) : undefined))
+  }
+
+  /** Where the ground at `[longitude, latitude]` is in the view, or nothing if that is behind the camera or the globe. */
+  spot(cam, round, [lng, lat]) {
+    return this.lend([new Float64Array(cam), 16], (c, n, out, size) => (this.x.view_spot(c, n / 8, round, lng, lat, out, size / 8) ? this.numbers(out, 2) : undefined))
+  }
+
   /** The view with `place`, from `grip`, under a point. */
   drag(cam, round, place, x, y) {
     return this.lend([new Float64Array(cam)], (c, n) => (this.x.view_drag(c, n / 8, round, place[0], place[1], x, y), this.numbers(c, 8)))
@@ -219,6 +229,15 @@ class Map_ {
 
   find(x, y) {
     return JSON.parse(this.answer(this.x.map_find(this.h, x, y)))
+  }
+
+  /** Where `places`, `[longitude, latitude]` each, are in the view of `cam`, with nothing for those that cannot be seen. */
+  spots(cam, places) {
+    return this.core.lend([new Float64Array(cam), new Float64Array(places.flat()), places.length * 24], (c, n, p, m, out, size) => {
+      this.x.map_spots(this.h, c, n / 8, p, m / 8, out, size / 8)
+      const all = this.core.numbers(out, size / 8)
+      return places.map((_, i) => (all[i * 3 + 2] ? all.slice(i * 3, i * 3 + 2) : undefined))
+    })
   }
 
   /** Changes the style: `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */

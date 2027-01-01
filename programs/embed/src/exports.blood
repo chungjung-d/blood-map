@@ -247,6 +247,16 @@ pub fn map_find(h: u64, x: f64, y: f64) -> u32 {
     n
 }
 
+/// Where places are in the view of `cam`. `places` has the longitude and latitude of each, and `out` has room for three
+/// numbers each: how far right and down that is, in CSS pixels, and 1 if it can be seen there, or else 0. What stands on
+/// the map in a page or an app goes there.
+@export("map_spots")
+pub fn map_spots(h: u64, cam: [f64], places: [f64], mut out: [f64]) {
+    let .Some(p) = held(h) else { return }
+    p.spots(camera_of(cam), places, mut out)
+    back(h, move p)
+}
+
 /// Changes the map. `what` is JSON: `{"do": "set_filter", "layer": "roads", ...}`. The answer is empty, or what is wrong.
 @export("map_change")
 pub fn map_change(h: u64, what: [u8]) -> u32 {
@@ -276,6 +286,27 @@ pub fn view_grip(cam: [f64], round: f64, x: f64, y: f64, mut out: [f64]) -> u32 
     let .Some(p) = bloodmap.host.Hold { cam: camera_of(cam), round }.grip(x, y) else { return 0 }
     out[0] = p.x
     out[1] = p.y
+    1
+}
+
+/// The same as longitude and latitude.
+@export("view_place")
+pub fn view_place(cam: [f64], round: f64, x: f64, y: f64, mut out: [f64]) -> u32 {
+    let c = camera_of(cam)
+    let .Some(p) = bloodmap.host.Hold { cam: c, round }.grip(x, y) else { return 0 }
+    let (lng, lat) = bloodmap.tile.degrees_at(c.chart, p)
+    out[0] = std.f64.rem_euclid(lng + 180.0, 360.0) - 180.0
+    out[1] = lat
+    1
+}
+
+/// Where the ground at a longitude and latitude is in the view, into the first two numbers of `out`. 0 when that is behind
+/// the camera or the globe.
+@export("view_spot")
+pub fn view_spot(cam: [f64], round: f64, lng: f64, lat: f64, mut out: [f64]) -> u32 {
+    let .Some((x, y)) = bloodmap.host.Hold { cam: camera_of(cam), round }.spot(lng, lat) else { return 0 }
+    out[0] = x
+    out[1] = y
     1
 }
 

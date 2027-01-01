@@ -25,6 +25,13 @@ pub fn Hold.grip(h: Hold, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
     .Some(bloodmap.tile.Pt { x: p.x + std.f64.round(at.x - p.x), y: p.y })
 }
 
+/// Where a place on the ground is in the view, if it is there: what `grip` finds there again. Hills are not known here.
+pub fn Hold.spot(h: Hold, lng: f64, lat: f64) -> Option<(f64, f64)> {
+    let s = bloodmap.scene.Stage.flat(h.cam)
+    if h.round > 0.0 { s.ball = .Some(bloodmap.scene.Ball.new(h.cam, h.round)) }
+    s.spot(bloodmap.tile.place(h.cam.chart, lng, lat), 0.0)
+}
+
 /// `c`, or what comes closest to it without showing where the world ends.
 priv fn Hold.kept(h: Hold, c: bloodmap.scene.Camera) -> bloodmap.scene.Camera { if h.round > 0.0 { c } else { c.inside() } }
 
@@ -86,6 +93,17 @@ test "zooming and dragging keep the ground under the pointer" {
     assert close(p, q)
     let .Some(r) = h.dragged(p, 200.0, 300.0).unproject(200.0, 300.0) else { fail std.Malformed { at: 2 } }
     assert close(p, r)
+}
+
+test "a place is found where it was taken hold of" {
+    for h in [Hold { cam: seoul(), round: 0.0 }, Hold { cam: bloodmap.scene.Camera { lng: 170.0, lat: 20.0, zoom: 2.0, pitch: 30.0, ..seoul() }, round: 1.0 }] {
+        let .Some(p) = h.grip(520.0, 330.0) else { fail std.Malformed { at: 0 } }
+        let (lng, lat) = bloodmap.tile.degrees_at(h.cam.chart, p)
+        let .Some((x, y)) = h.spot(lng, lat) else { fail std.Malformed { at: 1 } }
+        assert std.f64.abs(x - 520.0) < 1.0e-3 && std.f64.abs(y - 330.0) < 1.0e-3
+        // The other side of the earth is behind the ball, and behind the camera.
+        assert h.spot(h.cam.lng, -h.cam.lat - 60.0).is_none() || h.round < 1.0
+    }
 }
 
 test "zoom and tilt stop at their limits" {

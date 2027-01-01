@@ -22,6 +22,10 @@ public final class MainActivity extends Activity {
         String[] at = Objects.requireNonNullElse(getIntent().getStringExtra("at"), "126.978,37.5665").split(",");
         map.startAt(Double.parseDouble(at[0]), Double.parseDouble(at[1]), 14, 0, getIntent().getBooleanExtra("tilted", false) ? 60 : 0);
         if (getIntent().hasExtra("gpu")) map.setUsesGpu(getIntent().getBooleanExtra("gpu", true));
+        Button sign = new Button(this);
+        sign.setText("경복궁");
+        sign.setOnClickListener(v -> map.turnTo(0, 60));
+        map.pin(sign, 126.9770, 37.5796);
         LinearLayout keys = new LinearLayout(this);
         keys.setOrientation(LinearLayout.VERTICAL);
         key(keys, "+", () -> map.zoomBy(1));
