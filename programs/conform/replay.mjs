@@ -39,8 +39,8 @@ const wrong = await page.evaluate(async ({ names, smooth }) => {
   const core = await load(await (await fetch('/web/blood-map.wasm')).arrayBuffer())
   const programs = core.open('', {}).programs()
   const canvas = document.querySelector('canvas')
-  const gl = canvas.getContext('webgl2', { antialias: smooth, stencil: true, depth: true, alpha: true, preserveDrawingBuffer: true })
-  const card = new Card(gl, programs)
+  const gl = canvas.getContext('webgl2', { antialias: false, stencil: false, depth: false, preserveDrawingBuffer: true })
+  const card = new Card(gl, programs, smooth ? 4 : 0)
   const wrong = []
   for (const name of names) {
     try {
