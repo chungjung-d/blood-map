@@ -60,6 +60,8 @@ priv struct State {
     /// Where a button went down.
     pressed_x: f64 = 0.0
     pressed_y: f64 = 0.0
+    /// What is left of a move that takes a moment.
+    glide: bloodmap.host.Glide = bloodmap.host.Glide {}
 }
 
 priv fn State.hold(s: State) -> bloodmap.host.Hold { bloodmap.host.Hold { cam: s.cam, round: s.round } }
@@ -152,7 +154,8 @@ priv fn input(mut s: State, e: ui.InputEvent) {
         .Down { button, clicks } => {
             s.pressed_x = x
             s.pressed_y = y
-            if button is .Left && clicks >= 2 { s.cam = s.hold().zoomed(1.0, x, y) }
+            s.glide = bloodmap.host.Glide {}
+            if button is .Left && clicks >= 2 { s.glide.zoom_by(1.0, x, y) }
             if button is .Right || e.mods.ctrl {
                 s.grab = .Turn { x, y, bearing: s.cam.bearing, pitch: s.cam.pitch }
             } else if s.hold().grip(x, y) is .Some(p) {
@@ -171,8 +174,13 @@ priv fn input(mut s: State, e: ui.InputEvent) {
         }
         .Cancel => { s.grab = .None }
         .Wheel { dy, precise, .. } => {
-            let by = if precise { dy.to_f64() / 120.0 } else { std.f64.clamp(dy.to_f64(), -3.0, 3.0) * 0.25 }
-            s.cam = s.hold().zoomed(std.f64.clamp(by, -1.0, 1.0), x, y)
+            if precise {
+                s.glide = bloodmap.host.Glide {}
+                s.cam = s.hold().zoomed(std.f64.clamp(dy.to_f64() / 120.0, -1.0, 1.0), x, y)
+            } else {
+                // The steps of a wheel with notches go far.
+                s.glide.zoom_by(std.f64.clamp(dy.to_f64(), -3.0, 3.0) * 0.25, x, y)
+            }
         }
         _ => ()
     }
@@ -183,11 +191,14 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     let y = s.cam.height.to_f64() / 2.0
     match msg {
         .Input(e) => input(mut s, e)
-        .Zoom(by) => { s.cam = s.hold().zoomed(by, x, y) }
-        .North => { s.cam = bloodmap.scene.Camera { bearing: 0.0, pitch: 0.0, roll: 0.0, ..s.cam } }
-        .Tilt => { s.cam = bloodmap.scene.Camera { pitch: if s.cam.pitch > 1.0 { 0.0 } else { 60.0 }, ..s.cam } }
+        .Zoom(by) => s.glide.zoom_by(by, x, y)
+        .North => {
+            s.cam = bloodmap.scene.Camera { roll: 0.0, ..s.cam }
+            s.glide.turn_to(s.cam, 0.0, 0.0)
+        }
+        .Tilt => s.glide.turn_to(s.cam, s.cam.bearing, if s.cam.pitch > 1.0 { 0.0 } else { 60.0 })
         .Globe => { s.globe = .Some(s.round <= 0.0) }
-        .Pan { dx, dy } => { s.cam = s.hold().nudged(dx, dy) }
+        .Pan { dx, dy } => s.glide.move_by(dx, dy)
     }
     move cmds
 }
@@ -233,6 +244,8 @@ priv fn window_loop(
     let beat = Beat.new()
     // When something new was last on screen.
     let stirred = 0.0
+    // When the map last went on by itself.
+    let went = 0.0
     loop {
         if move begins.try_recv() is .Ok(b) {
             match move b {
@@ -262,6 +275,9 @@ priv fn window_loop(
                 return 0
             }
         }
+        let hour = clock.elapsed_ns().to_f64() / 1.0e6
+        if !s.glide.is_over() { s.cam = s.glide.step(s.hold(), std.f64.min(hour - went, 50.0)) }
+        went = hour
         let fresh = if asked is .Some(c) { c == s.cam } else { false }
         if !fresh && s.trouble.is_empty() {
             asked = .Some(s.cam)
@@ -321,7 +337,7 @@ priv fn window_loop(
             taken = true
             let _ = sh.screenshot(snapshot)
         }
-        let settled = idle && !busy && s.waiting == 0 && shown == .Some(s.cam)
+        let settled = idle && !busy && s.waiting == 0 && shown == .Some(s.cam) && s.glide.is_over()
         if settled && s.ready && fly <= 0.0 && !snapshot.is_empty() {
             let _ = sh.screenshot(snapshot)
             return 0
