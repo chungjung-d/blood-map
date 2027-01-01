@@ -1,0 +1,67 @@
+/// Patterns: one small picture over and over.
+namespace bloodmap.soft
+
+/// A pattern. `inv` takes pixels to its texels, and `texels` is a picture `across` wide with the pattern at `spot`. With
+/// an `ink` they are distances to an edge.
+@derive(Copy)
+priv struct Pattern { inv: bloodmap.gfx.Mat3, wide: f64, high: f64, spot: bloodmap.gfx.Spot, across: u64, k: f32, ink: u32 }
+
+/// Pixels of a row along which a pattern goes on evenly enough, where the far end of the row is no further away than the
+/// near one, and where it is.
+const EVEN: u64 = 256
+const UNEVEN: u64 = 8
+
+/// Paints what the mask holds. The first row is `top`.
+@overflow(wrap)
+priv fn paper(mut m: Mask, mut px: [u32], texels: [u32], p: Pattern, top: f64) {
+    let w = m.w
+    let (wide, high) = (p.spot.w.to_u64(), p.spot.h.to_u64())
+    let base = p.spot.y.to_u64() * p.across + p.spot.x.to_u64()
+    if wide == 0 || high == 0 || base + (high - 1) * p.across + wide > texels.len() {
+        m.drain { _, _, _, _ => () }
+        return
+    }
+    let most = if p.inv.g == 0.0 { EVEN } else { UNEVEN }
+    m.drain { y, x0, x1, c =>
+        let a = weight(c * p.k)
+        let x = x0
+        while x < x1 {
+            let n = std.num.min(x1 - x, most)
+            let row = y.to_f64() + 0.5 + top
+            let (u, v) = p.inv.apply(x.to_f64() + 0.5, row)
+            let (du, dv): (f64, f64) = if n == 1 { (0.0, 0.0) } else {
+                let (u1, v1) = p.inv.apply((x + n).to_f64() - 0.5, row)
+                ((u1 - u) / (n - 1).to_f64(), (v1 - v) / (n - 1).to_f64())
+            }
+            swatch(mut px[y * w + x..y * w + x + n], texels[base..], p, wrap(u, p.wide).to_f32(), wrap(v, p.high).to_f32(), du.to_f32(), dv.to_f32(), a)
+            x += n
+        }
+    }
+}
+
+/// Paints a run of pixels with weight `a` of 256. The first has the middle at texel `(u0, v0)`, and each that follows at
+/// `(du, dv)` from the one before.
+@overflow(wrap)
+priv fn swatch(mut px: [u32], texels: [u32], p: Pattern, u0: f32, v0: f32, du: f32, dv: f32, a: u32) {
+    let u = u0
+    let v = v0
+    let (wide, high) = (p.spot.w.to_f32(), p.spot.h.to_f32())
+    for i in 0..px.len() {
+        let x = std.f32.clamp(u, 0.5, wide - 0.5) - 0.5
+        let y = std.f32.clamp(v, 0.5, high - 0.5) - 0.5
+        let xi = x.to_u64()
+        let yi = y.to_u64()
+        let fx = ((x - xi.to_f32()) * 256.0).to_u32()
+        let fy = ((y - yi.to_f32()) * 256.0).to_u32()
+        // Beyond the last there is nothing, and none of it is asked for.
+        let right: u64 = if fx > 0 { 1 } else { 0 }
+        let at = yi * p.across + xi
+        let texel = over(texels[at], texels[at + right], fx)
+        if fy > 0 { texel = over(texel, over(texels[at + p.across], texels[at + p.across + right], fx), fy) }
+        px[i] = lay(px[i], if p.ink == 0 { texel } else { drawn(texel, p.ink, 1.0) }, a)
+        u += du
+        v += dv
+        if u < 0.0 || u >= wide { u -= std.f32.floor(u / wide) * wide }
+        if v < 0.0 || v >= high { v -= std.f32.floor(v / high) * high }
+    }
+}

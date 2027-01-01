@@ -52,7 +52,7 @@ priv fn on_side(ring: [bloodmap.tile.Pt], p: bloodmap.tile.Pt) -> bool {
     for i in 1..ring.len() {
         let (a, b) = (ring[i - 1], ring[i])
         let (dx, dy) = (b.x - a.x, b.y - a.y)
-        let len = std.f64.hypot(dx, dy)
+        let len = bloodmap.gfx.length(dx, dy)
         if len == 0.0 { continue }
         let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len
         if t >= 0.0 && t <= len && std.f64.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len < 1.0e-6 * len { return true }
@@ -330,7 +330,7 @@ priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile
     let gone = 0.0
     for i in 1..ring.len() {
         let (before, here) = (ring[i - 1], ring[i])
-        let side = std.f64.hypot(here.x - before.x, here.y - before.y)
+        let side = bloodmap.gfx.length(here.x - before.x, here.y - before.y)
         // Where the ring was cut there is no wall.
         let on_border = (before.x == here.x && (here.x == box.x0 || here.x == box.x1)) || (before.y == here.y && (here.y == box.y0 || here.y == box.y1))
         if on_border && h.margin > 0.0 { continue }
@@ -338,7 +338,7 @@ priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile
         gone += side
         let .Some((a, b)) = trimmed(clip, before, here) else { continue }
         if on_border && !on_side(whole, bloodmap.tile.Pt { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }) { continue }
-        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        let len = bloodmap.gfx.length(b.x - a.x, b.y - a.y)
         if len * h.px < 0.1 { continue }
         // Rings run with the inside on the right of a y-down plane, so this points out.
         let nx = (b.y - a.y) / len
@@ -376,7 +376,7 @@ priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile
             let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
             // The picture starts with the ring and the ground, at what it shows in the corner of the tile. It runs along
             // each wall from left to right, seen from outside, and that is against the ring.
-            let at = start + side - std.f64.hypot(a.x - before.x, a.y - before.y)
+            let at = start + side - bloodmap.gfx.length(a.x - before.x, a.y - before.y)
             let (u, v) = h.texels.apply((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
             let (u0, v0) = (std.f64.floor(u / h.tile) * h.tile, std.f64.floor(v / h.tile) * h.tile)
             inv = bloodmap.gfx.Mat3 { a: -h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())

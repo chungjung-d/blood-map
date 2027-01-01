@@ -33,32 +33,20 @@ priv fn letter(mut px: [u32], w: u64, g: bloodmap.gfx.Sdf, l: Letter, x0: u64, y
         let fy = (v - top).to_f32()
         let row = (top + 1.0).to_u64()
         // The field is 0 all around, so that its edge can be looked up like the rest.
-        let first = g.w + 2
-        let last: u64 = 0
         if row == 0 || row == g.h {
             let k = if row == 0 { fy } else { 1.0 - fy }
             let from = g.dist.view_of()[(if row == 0 { 0 } else { row - 1 }) * g.w..][0..g.w]
-            for i in 0..g.w {
-                let d = from[i].to_f32() * k
-                line[i + 1] = d
-                if d > least {
-                    if first > i + 1 { first = i + 1 }
-                    last = i + 1
-                }
-            }
+            between(mut line[1..g.w + 1], from, from, k, 0.0)
         } else {
             let a = g.dist.view_of()[(row - 1) * g.w..][0..g.w]
             let b = g.dist.view_of()[row * g.w..][0..g.w]
-            for i in 0..g.w {
-                let d = a[i].to_f32() * (1.0 - fy) + b[i].to_f32() * fy
-                line[i + 1] = d
-                if d > least {
-                    if first > i + 1 { first = i + 1 }
-                    last = i + 1
-                }
-            }
+            between(mut line[1..g.w + 1], a, b, 1.0 - fy, fy)
         }
-        if last == 0 { continue }
+        let first: u64 = 1
+        while first <= g.w && line[first] <= least { first += 1 }
+        if first > g.w { continue }
+        let last = g.w
+        while line[last] <= least { last -= 1 }
         // Column 0 of `line` is the one before the field. Between two that are too low there is nothing to see.
         let u0 = l.u + 0.5
         let from = std.num.max(x0, x0 + std.f64.max(std.f64.ceil((first.to_f64() - 1.0 - u0) / l.du), 0.0).to_u64())
@@ -78,4 +66,9 @@ priv fn letter(mut px: [u32], w: u64, g: bloodmap.gfx.Sdf, l: Letter, x0: u64, y
             px[at0 + i] = if a >= 256 { l.src } else { over(px[at0 + i], l.src, a) }
         }
     }
+}
+
+/// Puts `a` times `p` and `b` times `q` into `out`. All are as long.
+priv fn between(mut out: [f32], a: [u8], b: [u8], p: f32, q: f32) {
+    for i in 0..std.num.min(out.len(), std.num.min(a.len(), b.len())) { out[i] = a[i].to_f32() * p + b[i].to_f32() * q }
 }

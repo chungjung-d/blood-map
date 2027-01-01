@@ -39,14 +39,14 @@ priv fn position(j: std.json.Value, chart: bloodmap.style.Chart) -> Option<Pt> {
 
 /// Twice the signed area of a closed ring.
 pub fn signed_area(ring: [Pt]) -> f64 {
+    if ring.is_empty() { return 0.0 }
     let sum = 0.0
-    let n = ring.len()
-    for i in 0..n {
-        let a = ring[i]
-        let b = ring[(i + 1) % n]
+    let a = ring[0]
+    for b in ring[1..] {
         sum += a.x * b.y - b.x * a.y
+        a = b
     }
-    sum
+    sum + (a.x * ring[0].y - ring[0].x * a.y)
 }
 
 /// Appends a run of positions as one part. `turn` forces a winding: 1 outer, -1 hole, 0 as given.
