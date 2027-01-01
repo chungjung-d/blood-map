@@ -1,0 +1,18 @@
+name: Install Blood
+description: Puts the compiler that workspace.blood pins on the path, after checking it against the sums of its release
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\([0-9.]*\)".*/\1/p' workspace.blood)
+        file="blood-$version-linux-x86_64.tar.gz"
+        mkdir -p "$RUNNER_TEMP/blood"
+        cd "$RUNNER_TEMP/blood"
+        gh release download "v$version" --repo anomalyco/blood --pattern "$file" --pattern SHA256SUMS.txt
+        grep -F "  $file" SHA256SUMS.txt | sha256sum --check --strict -
+        tar -xzf "$file"
+        ./blood --version
+        pwd >> "$GITHUB_PATH"
