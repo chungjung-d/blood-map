@@ -48,7 +48,8 @@ pub enum Strip {
     Ink(bloodmap.color.Rgba)
     /// 256 colours from `inks[lut]` on, spread over `length`.
     Ramp { lut: u64, start: f64, length: f64 }
-    /// A picture repeated along the line, `per` texels to a unit. `ink` as in `Cmd.Pattern`.
+    /// A picture as high as the line is wide, repeated along it, `per` texels to a unit. `ink` as in
+    /// `Cmd.Pattern`.
     Picture { texture: u64, src: Texels, per: f64, ink: u32 }
 }
 

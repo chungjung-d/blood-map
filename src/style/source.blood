@@ -2,7 +2,7 @@
 namespace bloodmap.style
 
 @derive(Copy, Eq, Show)
-pub enum SourceKind { Vector, Raster, Dem, GeoJson, Image, Video }
+pub enum SourceKind { Vector, Raster, Dem, GeoJson, Image, Canvas, Video }
 
 /// How the colours of a `raster-dem` tile spell heights: metres are the weighted channels (0 to
 /// 255) less `base`.
@@ -123,6 +123,7 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
         "raster-dem" => .Dem
         "geojson" => .GeoJson
         "image" => .Image
+        "canvas" => .Canvas
         "video" => .Video
         _ => fail Unsupported { what: "source type `$type_name`" }
     }
@@ -232,5 +233,5 @@ test "what the style says about a source outranks its TileJSON" {
 test "elevation encodings" {
     let s = Source.from_json("d", std.json.Value.parse(r#"{"type":"raster-dem","encoding":"custom","redFactor":2,"baseShift":5}"#)?)?
     assert s.heights.red == 2.0 && s.heights.blue == 1.0 && s.heights.base == 5.0
-    assert (try Source.from_json("x", std.json.Value.parse(r#"{"type":"canvas"}"#)?)).is_err()
+    assert (try Source.from_json("x", std.json.Value.parse(r#"{"type":"hologram"}"#)?)).is_err()
 }

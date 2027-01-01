@@ -33,16 +33,50 @@ priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
     }
 }
 
-/// What tests need that cannot be here: programs of their own, other servers, drawings for
-/// debugging.
-priv const OUT_OF_REACH: [(str, str); 6] = [
-    ("\"type\": \"custom\"", "draws with a program of its own")
-    ("addCustomLayer", "draws with a program of its own")
-    ("\"canvas\"", "shows a canvas")
+/// What tests need that cannot be here.
+priv const OUT_OF_REACH: [(str, str); 3] = [
     ("\"video\"", "shows a video")
     ("\"identity\", \"", "uses another projection")
-    ("https://", "needs the network")
+    ("\"https://", "needs the network")
 ]
+
+priv fn peg(x: f64, y: f64, up: f64) -> bloodmap.scene.Peg { bloodmap.scene.Peg { at: bloodmap.tile.Pt { x, y }, up } }
+
+/// What the layers of the tests' own draw. On hills (`draped`) the reference has them paint pictures of
+/// twice as many pixels. Their heights are in widths of the world unless it is a globe.
+priv fn drawing(name: str, world: f64, draped: bool) -> Option<bloodmap.scene.Drawing> {
+    let red = bloodmap.color.from_hex(0xff0000)
+    match name {
+        "null-island" => .Some(.Flat([bloodmap.scene.Cutout.square(peg(0.5, 0.5, 0.0), if draped { 10.0 } else { 20.0 }, red)]))
+        "tent-3d" | "tent-3d-globe" => {
+            let (x, y, d) = (0.485f64, 0.49f64, 0.01f64)
+            let globe = name == "tent-3d-globe"
+            let z = if globe { 500_000.0 } else { 0.01 * world }
+            let at = [peg(x, y, 0.0), peg(x + d, y, 0.0), peg(x, y + d, z), peg(x + d, y + d, z), peg(x, y + d + d, 0.0), peg(x + d, y + d + d, 0.0)]
+            let back = if globe { bloodmap.color.Rgba { r: 0.25, ..red } } else { red }
+            let sides: Vec<bloodmap.scene.Side> = []
+            let corners: [(u64, u64, u64); 4] = [(0, 2, 1), (1, 2, 3), (2, 4, 3), (3, 4, 5)]
+            for (a, b, c) in corners { sides.push(bloodmap.scene.Side { corners: [at[a], at[b], at[c]], front: red, back }) }
+            .Some(.Solid { sides, afloat: true })
+        }
+        // It only upsets a state that nothing here shares.
+        "unbind-uniform-buffers" => .Some(.Screen(bloodmap.gfx.List.new(1, 1)))
+        _ => .None
+    }
+}
+
+/// The picture at `path` among the files of the tests.
+priv fn picture_at(path: str) -> Option<bloodmap.gfx.Texture> needs { bloodmap.host.Files } {
+    let loaded = bloodmap.host.Files.load(["local://${path.replace("./", "")}"], .Fixed)
+    if loaded[0] is .Ok(data) { bloodmap.host.texture(data) } else { .None }
+}
+
+/// Paints `path` on every canvas of the style.
+priv fn paint_canvas(mut e: bloodmap.host.Engine, path: str) needs { bloodmap.host.Files } {
+    let .Some(pic) = picture_at(path) else { return }
+    let names: Vec<str> = [s.name.clone() for s in e.world.style.sources if s.kind is .Canvas]
+    for n in names { e.show_picture(n, pic.clone()) }
+}
 
 priv fn num_in(j: std.json.Value, key: str, usual: f64) -> f64 { bloodmap.style.number_of(j, key, usual) }
 
@@ -120,6 +154,7 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
         scale: num_in(spec, "pixelRatio", 1.0)
     }.sane()
     e.world.marks = bloodmap.scene.Marks { tiles: asks(spec, "debug"), rooms: asks(spec, "collisionDebug"), padding: asks(spec, "showPadding"), overdraw: asks(spec, "showOverdrawInspector") }
+    if spec.get_view("addFakeCanvas") is .Some(c) { paint_canvas(mut e, bloodmap.style.text_of(c, "image")) }
     // Whether the centre of the view stays on the ground, and how high it is if not.
     let held = true
     let high = 0.0
@@ -148,6 +183,12 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
                 }
                 "setPaintProperty" | "setLayoutProperty" => { let _ = try e.set_property(s, b.as_str() ?? "", c) }
                 "addLayer" => { let _ = try e.add_layer(a, b.as_str() ?? "") }
+                "addCustomLayer" => {
+                    let world = 40_075_016.685_578_49 * std.f64.cos(cam.lat * std.f64.PI / 180.0)
+                    let .Some(d) = drawing(s, world, e.world.style.terrain.is_some()) else { return .Skipped("draws $s") }
+                    let _ = try e.draw(s, d, b.as_str() ?? "")
+                }
+                "updateFakeCanvas" => paint_canvas(mut e, b.as_str() ?? "")
                 "removeLayer" => { let _ = try e.remove_layer(s) }
                 "addSource" => { let _ = try e.add_source(s, b) }
                 "removeSource" => e.remove_source(s)

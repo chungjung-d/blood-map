@@ -93,8 +93,7 @@ pub fn Rig.at(r: Rig, up: f64) -> bloodmap.gfx.Mat3 {
 
 /// How what lies within `b` of a sheet stands.
 pub fn rig_over(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
-    let (x, y) = fit.to_world.apply((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
-    let (mat, rise) = shot.stage.rig(w, bloodmap.tile.Pt { x, y })
+    let (mat, rise) = shot.stage.rig(w, middle_of(fit, b))
     Rig.new(mat.after(fit.to_world), rise)
 }
 
@@ -187,7 +186,16 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
             for i in from..std.num.min(from + BLOCKS, ids[p].len()) {
                 seen.clear()
                 look_at(w, src, p, ids[p][i], how, shot, fit, rigs[p], mut seen)
-                for s in seen { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
+                for s in seen {
+                    let cells = bends(shot, fit, s.bounds)
+                    if cells.is_empty() { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
+                    for cell in cells {
+                        // Blocks that stand at an angle to each other have to reach into each other to leave no gap.
+                        let lean = (cell.x1 - cell.x0) * fit.to_world.a * std.f64.PI
+                        let more = (1.0 + s.top_m * shot.stage.metre * shot.cam.scale * lean) / fit.device()
+                        block(w, src, s, how, shot, Fit { clip: cell.grow(more), ..fit }, rig_within(w, shot, fit, cell), mut part)
+                    }
+                }
             }
             part
         })
@@ -218,6 +226,53 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     list.reserve(parts)
     for part in parts { list.join(part) }
     list.cmds.push(.End)
+}
+
+/// How something stands on a piece `b` of a globe that is drawn as if it were flat: at its corners it is
+/// where it should be, as far as they lie in a parallelogram.
+priv fn rig_within(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
+    let at: Vec<(f64, f64, f64)> = []
+    for (u, v) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+        let (x, y) = fit.to_world.apply(u, v)
+        let p = bloodmap.tile.Pt { x, y }
+        at.push(shot.stage.put(p, shot.stage.height(w, p)))
+    }
+    let (_, rise) = shot.stage.rig(w, middle_of(fit, b))
+    let (w2, h2) = (2.0 * (b.x1 - b.x0), 2.0 * (b.y1 - b.y0))
+    let (mx, my) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    let (ax, ay, aw) = at[0]
+    let (bx, by, bw) = at[1]
+    let (cx, cy, cw) = at[2]
+    let (dx, dy, dw) = at[3]
+    let (a, e1) = ((bx - ax + cx - dx) / w2, (dx - ax + cx - bx) / h2)
+    let (d, e2) = ((by - ay + cy - dy) / w2, (dy - ay + cy - by) / h2)
+    let (g, e3) = ((bw - aw + cw - dw) / w2, (dw - aw + cw - bw) / h2)
+    Rig.new(bloodmap.gfx.Mat3 {
+        a, b: e1, c: (ax + bx + cx + dx) / 4.0 - a * mx - e1 * my
+        d, e: e2, f: (ay + by + cy + dy) / 4.0 - d * mx - e2 * my
+        g, h: e3, i: (aw + bw + cw + dw) / 4.0 - g * mx - e3 * my
+    }, rise)
+}
+
+/// The world position in the middle of `b`.
+pub fn middle_of(fit: Fit, b: bloodmap.tile.Box2) -> bloodmap.tile.Pt {
+    let (x, y) = fit.to_world.apply((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    bloodmap.tile.Pt { x, y }
+}
+
+/// Something large on a globe bends with it: the parts of a tile to draw it in, each as if it were
+/// flat. None when it is small enough to be drawn as a whole.
+priv fn bends(shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Vec<bloodmap.tile.Box2> {
+    let .Some(ball) = shot.stage.ball else { return [] }
+    let all = b.within(fit.clip)
+    // An arc of this length is a quarter of a pixel off a straight line.
+    let most = std.f64.sqrt(2.0 / std.f64.max(ball.radius * shot.cam.scale, 1.0)) / std.f64.TAU / fit.to_world.a
+    let n = std.f64.clamp(std.f64.ceil(std.f64.max(all.x1 - all.x0, all.y1 - all.y0) / most), 1.0, 32.0).to_u64()
+    if n == 1 { return [] }
+    let (w, h) = ((all.x1 - all.x0) / n.to_f64(), (all.y1 - all.y0) / n.to_f64())
+    let out: Vec<bloodmap.tile.Box2> = []
+    for j in 0..n { for i in 0..n { out.push(bloodmap.tile.Box2 { x0: all.x0 + w * i.to_f64(), y0: all.y0 + h * j.to_f64(), x1: all.x0 + w * (i + 1).to_f64(), y1: all.y0 + h * (j + 1).to_f64() }) } }
+    out
 }
 
 /// Adds the polygons of feature `id` that can be seen to `out`.

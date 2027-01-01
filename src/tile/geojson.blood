@@ -57,6 +57,11 @@ priv fn add_run(mut l: Layer, j: std.json.Value, turn: i64, mut bounds: Box2) {
         }
     }
     let area = signed_area(run)
+    // Rings end where they begin, even those that forget to.
+    if turn != 0 && run.len() > 2 && (run[0].x != run[run.len() - 1].x || run[0].y != run[run.len() - 1].y) {
+        run.push(run[0])
+        tall.push(tall[0])
+    }
     if (turn > 0 && area < 0.0) || (turn < 0 && area > 0.0) {
         run.reverse()
         tall.reverse()

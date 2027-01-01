@@ -155,6 +155,7 @@ priv fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs {
             extrusion_layer(w, l, props, shot, mut list)
         }
         .Symbol => ()
+        .Custom => own_layer(w, l.id, shot, mut list)
     }
     if whole { list.cmds.push(.End) }
 }
@@ -164,6 +165,7 @@ priv fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
     match l.kind {
         .Background | .Fill | .Raster | .Heatmap | .Hillshade | .ColorRelief => true
         .Line => !w.is_aloft(l)
+        .Custom => !w.stands(l.id)
         _ => false
     }
 }
@@ -188,7 +190,7 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
     let rim: u64 = 0
     for k in 0..shown.len() {
         let kind = w.style.layers[shown[k]].kind
-        if kind is .Extrusion {
+        if kind is .Extrusion || (kind is .Custom && w.stands(w.style.layers[shown[k]].id)) {
             rim = k
             break
         }

@@ -44,6 +44,8 @@ pub struct World {
     /// Global state the application set, over the defaults of the style.
     pub state: Map<str, bloodmap.Value>
     pub assets: bloodmap.gfx.Assets
+    /// What the application draws itself, by the id of the layer.
+    pub own: Map<str, Drawing>
     /// What to show of how the map is made.
     pub marks: Marks
     /// An empty layer for evaluating properties that belong to no feature.
@@ -70,6 +72,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         dressed: false,
         state: Map.new(),
         assets: bloodmap.gfx.Assets.new(),
+        own: Map.new(),
         marks: Marks {},
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }

@@ -81,6 +81,8 @@ pub fn Engine.open_source(mut e: Engine, i: u64) needs { Files } fails { LoadErr
     let s = e.world.style.sources[i].clone()
     let at = absolute(e.base, s.url)
     match s.kind {
+        // The application paints it, with `Engine.show_picture`.
+        .Canvas => ()
         .Video => e.notes.push("source `${s.name}` is a video, which cannot be decoded here")
         .Image => {
             if at.is_empty() { return }

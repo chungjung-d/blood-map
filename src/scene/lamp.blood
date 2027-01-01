@@ -18,6 +18,8 @@ pub struct Lamp {
     pub x: f64
     pub y: f64
     pub z: f64
+    /// What east counts for on walls: on a globe MapLibre lights them as if they were mirrored.
+    pub side: f64 = 1.0
 }
 
 pub fn World.lamp(w: World, cam: Camera) -> Lamp {

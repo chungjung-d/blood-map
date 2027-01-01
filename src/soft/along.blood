@@ -66,7 +66,7 @@ pub fn along(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodm
                 .Ink(color) => bloodmap.gfx.premixed(color)
                 .Ramp { lut, start, length } => list.inks[lut + std.f64.clamp((far_along - start) / length * 255.0 + 0.5, 0.0, 255.0).to_u64()]
                 .Picture { texture, src, per, ink } => {
-                    let m = std.f64.clamp(src.h / 2.0 + off * across * per, 0.0, src.h)
+                    let m = std.f64.clamp(src.h / 2.0 * (1.0 + off * across / c.half), 0.0, src.h)
                     let spot = spot_of(src)
                     let texel = sample(assets.textures[texture], spot, wrap(far_along * per, src.w).to_f32(), m.to_f32(), true)
                     if ink == 0 { texel } else { drawn(texel, ink, 1.0) }

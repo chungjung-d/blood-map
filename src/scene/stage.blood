@@ -128,6 +128,15 @@ pub fn Ball.near(b: Ball, p: bloodmap.tile.Pt, up: f64) -> bloodmap.gfx.Mat3 {
     }
 }
 
+/// Where light comes from at `p`, as east, south and up there. `d` is the same for a flat map; on a ball
+/// it comes from the other side of straight up, as in MapLibre.
+pub fn Ball.lit_from(b: Ball, p: bloodmap.tile.Pt, d: (f64, f64, f64)) -> (f64, f64, f64) {
+    let (n, e, s) = on_sphere(p)
+    let v = b.turned(V3 { x: -d.0, y: -d.1, z: d.2 })
+    let (x, y, z) = (dot(v, unit_of(e)), dot(v, unit_of(s)), dot(v, n))
+    (d.0 + (x - d.0) * b.round, d.1 + (y - d.1) * b.round, d.2 + (z - d.2) * b.round)
+}
+
 /// Whether the camera sees the side of the ball that `p` is on.
 pub fn Ball.faces(b: Ball, p: bloodmap.tile.Pt) -> bool {
     if b.round < 1.0 { return true }

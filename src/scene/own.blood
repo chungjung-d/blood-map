@@ -1,0 +1,150 @@
+/// Layers an application draws itself, among those of the style.
+///
+/// It says what there is rather than how to draw it, so that the same drawing works on a flat map, over
+/// hills and on a globe, with any renderer. For everything else there is a whole display list.
+namespace bloodmap.scene
+
+/// A place, and metres above the ground there, or above sea level if the drawing says so.
+@derive(Copy)
+pub struct Peg { pub at: bloodmap.tile.Pt, pub up: f64 = 0.0 }
+
+/// The place at a longitude and a latitude.
+pub fn Peg.at(lng: f64, lat: f64, up: f64 = 0.0) -> Peg { Peg { at: bloodmap.tile.mercator(lng, lat), up } }
+
+/// A flat piece of something solid, with three corners or more. From where they run anticlockwise it
+/// has the colour `front`, and from the other side `back`.
+pub struct Side { pub corners: Vec<Peg>, pub front: bloodmap.color.Rgba, pub back: bloodmap.color.Rgba }
+
+/// An area on the ground. Each corner is a place and CSS pixels to the right of it and below.
+pub struct Cutout { pub corners: Vec<(Peg, (f64, f64))>, pub color: bloodmap.color.Rgba }
+
+pub enum Drawing {
+    /// Lies on the ground like a fill.
+    Flat(Vec<Cutout>)
+    /// Stands on the map, and hides and is hidden by buildings and hills. Heights are above sea level
+    /// if it is `afloat`.
+    Solid { sides: Vec<Side>, afloat: bool }
+    /// Commands in device pixels for a view of the size of the map. `World.stage` and `Stage.put` say
+    /// where things are.
+    Screen(bloodmap.gfx.List)
+}
+
+/// A square `size` CSS pixels wide that faces the viewer.
+pub fn Cutout.square(at: Peg, size: f64, color: bloodmap.color.Rgba) -> Cutout {
+    let h = size / 2.0
+    Cutout { corners: [(at, (-h, -h)), (at, (h, -h)), (at, (h, h)), (at, (-h, h))], color }
+}
+
+/// The closest to the camera that anything is drawn.
+const NEXT: f64 = 0.02
+
+/// The device positions and nearness of an outline, without what is behind the camera. The points are
+/// given times their distance, and their distance.
+priv fn in_front(ring: Vec<(f64, f64, f64)>) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    for i in 0..ring.len() {
+        let (x, y, w) = ring[i]
+        let (px, py, pw) = ring[(i + ring.len() - 1) % ring.len()]
+        if (w >= NEXT) != (pw >= NEXT) {
+            let t = (NEXT - pw) / (w - pw)
+            out.push(((px + (x - px) * t) / NEXT, (py + (y - py) * t) / NEXT, 1.0 / NEXT))
+        }
+        if w >= NEXT { out.push((x / w, y / w, 1.0 / w)) }
+    }
+    out
+}
+
+/// Twice the area of an outline on the screen: positive when it runs clockwise.
+priv fn turn_of(ring: Vec<(f64, f64, f64)>) -> f64 {
+    let sum = 0.0
+    for i in 0..ring.len() {
+        let p = ring[i]
+        let q = ring[(i + 1) % ring.len()]
+        sum += p.0 * q.1 - q.0 * p.1
+    }
+    sum
+}
+
+/// Whether the application draws layer `id` and it does not lie on the ground.
+pub fn World.stands(w: World, id: str) -> bool { if w.own.get_view(id) is .Some(d) { !(d is .Flat(_)) } else { false } }
+
+/// Paints what the application draws as layer `id`.
+pub fn own_layer(w: World, id: str, shot: Shot, mut list: bloodmap.gfx.List) {
+    let .Some(d) = w.own.get_view(id) else { return }
+    match d {
+        .Screen(other) => list.append(other)
+        .Flat(patches) => {
+            for p in patches {
+                let ring: Vec<(f64, f64, f64)> = []
+                let k = shot.cam.scale
+                for (s, (x, y)) in p.corners {
+                    let (u, v) = shot.ground.apply(s.at.x, s.at.y)
+                    let far = shot.ground.w(s.at.x, s.at.y)
+                    ring.push(((u + x * k) * far, (v + y * k) * far, far))
+                }
+                let from = list.mark()
+                let seen = in_front(ring)
+                if turn_of(seen) < 0.0 { for i in 0..seen.len() { list.point(seen[seen.len() - 1 - i].0, seen[seen.len() - 1 - i].1) } } else { for q in seen { list.point(q.0, q.1) } }
+                list.close()
+                list.fill(from, p.color)
+            }
+        }
+        .Solid { sides, afloat } => {
+            list.cmds.push(.Begin { opacity: 1.0, solid: true })
+            for s in sides {
+                let ring: Vec<(f64, f64, f64)> = []
+                for c in s.corners {
+                    ring.push(shot.stage.put(c.at, c.up + if afloat { 0.0 } else { shot.stage.height(w, c.at) }))
+                }
+                let seen = in_front(ring)
+                if seen.len() < 3 { continue }
+                let turn = turn_of(seen)
+                let color = if turn < 0.0 { s.front } else { s.back }
+                let near = plane_of(seen)
+                let from = list.mark()
+                for i in 0..seen.len() {
+                    let q = if turn < 0.0 { seen[seen.len() - 1 - i] } else { seen[i] }
+                    list.point(q.0, q.1)
+                }
+                list.close()
+                if near is .Some(n) { list.face(from, color, n) }
+            }
+            list.cmds.push(.End)
+        }
+    }
+}
+
+/// The plane that a flat outline lies in, as device positions and nearness, unless it is seen edge on.
+priv fn plane_of(ring: Vec<(f64, f64, f64)>) -> Option<bloodmap.gfx.Plane> {
+    // The widest of the triangles at its first corner says it best.
+    let best: (f64, u64) = (1.0e-3, 0)
+    let p = ring[0]
+    let (lo, hi) = (p.2, p.2)
+    for i in 1..ring.len() {
+        lo = std.f64.min(lo, ring[i].2)
+        hi = std.f64.max(hi, ring[i].2)
+        if i + 1 == ring.len() { break }
+        let (q, r) = (ring[i], ring[i + 1])
+        let det = std.f64.abs((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0))
+        if det > best.0 { best = (det, i) }
+    }
+    if best.1 == 0 { return .None }
+    let (q, r) = (ring[best.1], ring[best.1 + 1])
+    let (ux, uy, vx, vy) = (q.0 - p.0, q.1 - p.1, r.0 - p.0, r.1 - p.1)
+    let det = ux * vy - uy * vx
+    let x = ((q.2 - p.2) * vy - (r.2 - p.2) * uy) / det
+    let y = ((r.2 - p.2) * ux - (q.2 - p.2) * vx) / det
+    .Some(bloodmap.gfx.Plane { x: x.to_f32(), y: y.to_f32(), c: (p.2 - x * p.0 - y * p.1).to_f32(), lo: lo.to_f32(), hi: hi.to_f32() })
+}
+
+test "what is behind the camera is cut off" {
+    let all = in_front([(0.0, 0.0, 1.0), (4.0, 0.0, 1.0), (4.0, 4.0, -1.0), (0.0, 4.0, -1.0)])
+    assert all.len() == 4 && all.all({ p => p.2 > 0.0 })
+    assert in_front([(0.0, 0.0, -1.0), (4.0, 0.0, -1.0), (4.0, 4.0, -1.0)]).is_empty()
+    assert turn_of([(0.0, 0.0, 1.0), (4.0, 0.0, 1.0), (4.0, 4.0, 1.0)]) > 0.0
+}
+
+test "a plane goes through its corners" {
+    let .Some(p) = plane_of([(0.0, 0.0, 1.0), (10.0, 0.0, 0.5), (0.0, 10.0, 0.8)]) else { fail std.Malformed { at: 0 } }
+    assert std.f32.abs(p.c + p.x * 10.0 - 0.5) < 1.0e-6 && std.f32.abs(p.c + p.y * 10.0 - 0.8) < 1.0e-6
+}

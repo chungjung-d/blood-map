@@ -81,10 +81,25 @@ pub fn Engine.add_layer(mut e: Engine, j: std.json.Value, before: str) fails { C
     e.resift(source, serial)
 }
 
+/// Makes `what` a layer, in front of all others or behind the layer `before` unless that is empty. For
+/// one that is there already this changes only what it draws.
+pub fn Engine.draw(mut e: Engine, id: str, move what: bloodmap.scene.Drawing, before: str) fails { ControlError } {
+    if !e.world.own.contains(id) {
+        let l = bloodmap.style.Layer.custom(id)
+        let _ = try e.remove_layer(id)
+        l.serial = e.next_serial()
+        e.serials = l.serial
+        let at = if before.is_empty() { e.world.style.layers.len() } else { e.layer_at(before)? }
+        let _ = try e.world.style.layers.insert(at, move l)
+    }
+    e.world.own.insert(id.clone(), move what)
+}
+
 pub fn Engine.remove_layer(mut e: Engine, id: str) fails { ControlError } {
     let i = e.layer_at(id)?
     let serial = e.world.style.layers[i].serial
     let _ = try e.world.style.layers.remove(i)
+    let _ = e.world.own.remove(id)
     e.world.tiles.for_each_mut { _, t => let _ = t.picks.remove(serial) }
 }
 
