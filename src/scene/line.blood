@@ -192,7 +192,7 @@ priv fn part_on(pts: [bloodmap.tile.Pt], view: bloodmap.tile.Box2) -> Option<(f6
     for i in 1..pts.len() {
         let a = pts[i - 1]
         let b = pts[i]
-        let len = std.f64.hypot(b.x - a.x, b.y - a.y)
+        let len = bloodmap.gfx.length(b.x - a.x, b.y - a.y)
         let (enter, leave) = view.span(a, b)
         if enter <= leave {
             from = std.f64.min(from, all + enter * len)
@@ -218,7 +218,7 @@ pub fn lay_line(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, pts: [bl
     let shown: (f64, f64) = (1.0e9, 1.0e9)
     for i in 0..pts.len() {
         let q = pts[i]
-        d += std.f64.hypot(q.x - last.x, q.y - last.y)
+        d += bloodmap.gfx.length(q.x - last.x, q.y - last.y)
         last = q
         let w = pen.mat.w(q.x, q.y)
         if w < 0.05 {

@@ -583,34 +583,48 @@ pub fn Frame.over(f: Frame, back: (u8, u8, u8), move room: Vec<u8> = []) -> Vec<
 /// Like `over`, into `out`, which has to have four bytes for each pixel.
 pub fn Frame.lay(f: Frame, back: (u8, u8, u8), mut out: [u8]) needs { std.tasks.Tasks } {
     let chunk: u64 = 65_536
+    std.tasks.par_for_chunks_mut(mut out, chunk * 4, { i, mut part => bytes_over(mut part, f.px.view_of()[i * chunk..], back) })
+}
+
+/// The pixels over `back`, four bytes to each.
+@overflow(wrap)
+priv fn bytes_over(mut out: [u8], px: [u32], back: (u8, u8, u8)) {
     let (r, g, b): (u32, u32, u32) = (back.0.to_u32(), back.1.to_u32(), back.2.to_u32())
-    std.tasks.par_for_chunks_mut(mut out, chunk * 4, { i, mut part =>
-        for k in 0..part.len() / 4 {
-            let p = f.px[i * chunk + k]
+    for k in 0..std.num.min(out.len() / 4, px.len()) {
+        let p = px[k]
+        let gap = 255 - (p >> 24)
+        if gap > 0 {
             // Colours are multiplied by their alpha already.
-            let gap = 255 - (p >> 24)
-            part[k * 4] = std.num.min((p & 255) + (r * gap + 127) / 255, 255).to_u8()
-            part[k * 4 + 1] = std.num.min(((p >> 8) & 255) + (g * gap + 127) / 255, 255).to_u8()
-            part[k * 4 + 2] = std.num.min(((p >> 16) & 255) + (b * gap + 127) / 255, 255).to_u8()
-            part[k * 4 + 3] = 255
+            let x = std.num.min((p & 255) + (r * gap + 127) / 255, 255)
+            let y = std.num.min(((p >> 8) & 255) + (g * gap + 127) / 255, 255)
+            let z = std.num.min(((p >> 16) & 255) + (b * gap + 127) / 255, 255)
+            p = x | (y << 8) | (z << 16)
         }
-    })
+        out[k * 4] = (p & 255).to_u8()
+        out[k * 4 + 1] = ((p >> 8) & 255).to_u8()
+        out[k * 4 + 2] = ((p >> 16) & 255).to_u8()
+        out[k * 4 + 3] = 255
+    }
 }
 
 /// The picture as bytes: red, green, blue, alpha. Colours are multiplied by it.
 pub fn Frame.bytes(f: Frame) -> Vec<u8> needs { std.tasks.Tasks } {
     let chunk: u64 = 65_536
     let out: Vec<u8> = Vec.filled(f.px.len() * 4, 0)
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part =>
-        for k in 0..part.len() / 4 {
-            let p = f.px[i * chunk + k]
-            part[k * 4] = (p & 255).to_u8()
-            part[k * 4 + 1] = ((p >> 8) & 255).to_u8()
-            part[k * 4 + 2] = ((p >> 16) & 255).to_u8()
-            part[k * 4 + 3] = (p >> 24).to_u8()
-        }
-    })
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part => bytes_of(mut part, f.px.view_of()[i * chunk..]) })
     out
+}
+
+/// The pixels as they are, four bytes to each.
+@overflow(wrap)
+priv fn bytes_of(mut out: [u8], px: [u32]) {
+    for k in 0..std.num.min(out.len() / 4, px.len()) {
+        let p = px[k]
+        out[k * 4] = (p & 255).to_u8()
+        out[k * 4 + 1] = ((p >> 8) & 255).to_u8()
+        out[k * 4 + 2] = ((p >> 16) & 255).to_u8()
+        out[k * 4 + 3] = (p >> 24).to_u8()
+    }
 }
 
 /// Turns display lists into pixels. Swap the layer to swap the renderer.
