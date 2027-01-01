@@ -56,8 +56,8 @@ function Map({ style }) {
 
 ## With a bundler
 
-Vite and webpack 5 find the threads and the WebAssembly by themselves. Only the development server of Vite 7 and older
-has to be told to leave the package as it is:
+Vite, webpack 5 and Next.js find the threads and the WebAssembly by themselves. Only the development server of Vite 7
+and older has to be told to leave the package as it is:
 
 ```js
 // vite.config.js
