@@ -322,16 +322,16 @@ function spend(time) {
 }
 
 function draw(cam0, still, state) {
+  // A picture that is not handed over cannot be moved by the page either.
+  const bare = !!card && direct
   // For a card, a canvas of another size is more work than the pixels that nobody sees.
-  const margin = still && !card ? 0 : edge()
+  const margin = bare || (still && !card) ? 0 : edge()
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
   const pans = !shown || [2, 3, 4, 5].every(i => shown.cam[i] === cam0[i])
   const together = !card && !!crews?.ready
   // A crew begins with the next picture while it is at one.
   const each = together ? cost / 2 : cost
   const scale = still || pans || each < SLOW ? view.scale : Math.max(1, view.scale / 2)
-  // A picture that is not handed over cannot be moved by the page either.
-  const bare = !!card && direct
   const plain = bare || (state.deep && quick)
   const cam = still || plain ? cam0 : ahead(cam0)
   if (!still) map.look(cam)
