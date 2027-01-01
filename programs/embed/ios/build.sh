@@ -9,5 +9,5 @@ cd "$here/../../.."
 blood build --release bloodmap.embed --target ios-sim-arm64 --emit staticlib --emit-header "$out/bloodmap.h" -o "$out/libbloodmap.a"
 xcrun --sdk iphonesimulator swiftc -O -Xcc -DGLES_SILENCE_DEPRECATION -target arm64-apple-ios17.4-simulator -import-objc-header "$out/bloodmap.h" \
   "$here/BloodMapView.swift" "$here/Pen.swift" "$here/main.swift" "$out/libbloodmap.a" -o "$out/BloodMap.app/BloodMap"
-cp "$here/Info.plist" "$out/BloodMap.app/Info.plist"
+cp "$here/Info.plist" "$here/../style.json" "$out/BloodMap.app/"
 echo "$out/BloodMap.app"

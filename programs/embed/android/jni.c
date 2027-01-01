@@ -79,6 +79,16 @@ CORE(jbyteArray, change)(JNIEnv *env, jclass c, jlong h, jbyteArray what) {
     return answer(env, h, m);
 }
 
+CORE(jbyteArray, image)(JNIEnv *env, jclass c, jlong h, jbyteArray name, jbyteArray picture, jbyteArray options) {
+    jsize n = (*env)->GetArrayLength(env, name), m = (*env)->GetArrayLength(env, picture), k = (*env)->GetArrayLength(env, options);
+    jbyte *u = (*env)->GetByteArrayElements(env, name, NULL), *p = (*env)->GetByteArrayElements(env, picture, NULL), *o = (*env)->GetByteArrayElements(env, options, NULL);
+    uint32_t said = map_image((uint64_t)h, (const uint8_t *)u, (size_t)n, (const uint8_t *)p, (size_t)m, (const uint8_t *)o, (size_t)k);
+    (*env)->ReleaseByteArrayElements(env, name, u, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, picture, p, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, options, o, JNI_ABORT);
+    return answer(env, h, said);
+}
+
 CORE(void, draw)(JNIEnv *env, jclass c, jlong h, jdouble now, jint margin, jobject pixels, jint size) {
     uint8_t *out = (*env)->GetDirectBufferAddress(env, pixels);
     if (out && (*env)->GetDirectBufferCapacity(env, pixels) >= size) map_draw((uint64_t)h, now, (uint32_t)margin, out, (size_t)size);

@@ -1,13 +1,21 @@
 package org.bloodmap.example;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import org.bloodmap.BloodMapView;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.util.Objects;
 
@@ -26,6 +34,9 @@ public final class MainActivity extends Activity {
         sign.setText("경복궁");
         sign.setOnClickListener(v -> map.turnTo(0, 60));
         map.pin(sign, 126.9770, 37.5796);
+        map.setOnOpen(this::mark);
+        // A style that comes with the app, shown after the other.
+        if (getIntent().getBooleanExtra("own", false)) map.postDelayed(this::change, 10_000);
         LinearLayout keys = new LinearLayout(this);
         keys.setOrientation(LinearLayout.VERTICAL);
         key(keys, "+", () -> map.zoomBy(1));
@@ -36,6 +47,38 @@ public final class MainActivity extends Activity {
         all.addView(map);
         all.addView(keys, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
         setContentView(all);
+    }
+
+    private void change() {
+        map.setStyle("file:///android_asset/style.json");
+        map.easeTo(126.984, 37.573, 12.2, 0, 0, 1);
+    }
+
+    /** Puts an icon of the app's own at the south gate. */
+    private void mark() {
+        float d = getResources().getDisplayMetrics().density;
+        Bitmap flag = Bitmap.createBitmap(getResources().getDisplayMetrics(), (int) (24 * d), (int) (30 * d), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(flag);
+        canvas.scale(d, d);
+        Paint red = new Paint(Paint.ANTI_ALIAS_FLAG);
+        red.setColor(Color.RED);
+        canvas.drawRect(0, 0, 3, 30, red);
+        Path cloth = new Path();
+        cloth.moveTo(3, 1);
+        cloth.lineTo(24, 9);
+        cloth.lineTo(3, 17);
+        canvas.drawPath(cloth, red);
+        map.addImage("flag", flag, this::hear);
+        try {
+            map.change(new JSONObject("{'do': 'add_source', 'source': 'gate', 'value': {'type': 'geojson', 'data': {'type': 'Point', 'coordinates': [126.9753, 37.56]}}}"), this::hear);
+            map.change(new JSONObject("{'do': 'add_layer', 'value': {'id': 'gate', 'type': 'symbol', 'source': 'gate', 'layout': {'icon-image': 'flag', 'icon-anchor': 'bottom-left'}}}"), this::hear);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    private void hear(String wrong) {
+        if (!wrong.isEmpty()) Log.e("blood-map", "the change failed: " + wrong);
     }
 
     private void key(LinearLayout keys, String name, Runnable does) {

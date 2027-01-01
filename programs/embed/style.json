@@ -1,0 +1,29 @@
+{
+  "version": 8,
+  "name": "A style that comes with the small apps and needs no network: roughly the old walls of Seoul",
+  "center": [126.988, 37.573],
+  "zoom": 12.5,
+  "sources": {
+    "walls": {
+      "type": "geojson",
+      "attribution": "Blood Map",
+      "data": {
+        "type": "Feature",
+        "properties": { "name": "한양도성" },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [[
+            [126.9753, 37.56], [126.9683, 37.568], [126.958, 37.5847], [126.9737, 37.593], [126.9812, 37.5957], [127.004, 37.588],
+            [127.0075, 37.58], [127.0095, 37.5711], [127.0098, 37.5644], [126.9882, 37.5512], [126.9753, 37.56]
+          ]]
+        }
+      }
+    }
+  },
+  "layers": [
+    { "id": "ground", "type": "background", "paint": { "background-color": "#dfe7d5" } },
+    { "id": "town", "type": "fill", "source": "walls", "paint": { "fill-color": "#f6efe0" } },
+    { "id": "walls", "type": "line", "source": "walls", "layout": { "line-join": "round" }, "paint": { "line-color": "#8a6f4d", "line-width": 6 } },
+    { "id": "name", "type": "symbol", "source": "walls", "layout": { "text-field": ["get", "name"], "text-size": 24 }, "paint": { "text-color": "#5b4630" } }
+  ]
+}

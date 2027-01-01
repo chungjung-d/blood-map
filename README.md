@@ -312,6 +312,19 @@ map.startAt(126.978, 37.5665, 14, 0, 0);
 map.pin(button, 126.977, 37.5796);
 ```
 
+All three go by the same names, as far as the languages let them:
+
+| | |
+|---|---|
+| `jumpTo`, `easeTo`, `view` or `camera` | where the map is, and where it goes |
+| `change`, `setStyle`, `addImage` | changes the style as above, shows another one, and adds icons |
+| `request`, or `prepare` in apps | has a last look at what is fetched, for instance to add a key |
+| `project`, `unproject` | from places to points of the view and back |
+
+An app can bring its style along as a file: its address in the bundle on iPhones, `file:///android_asset/…` on Android.
+[The small](programs/embed/ios/main.swift) [apps](programs/embed/android/java/org/bloodmap/example/MainActivity.java)
+do most of it.
+
 ```sh
 programs/embed/ios/build.sh                       # the app for the iPhone simulator; needs Xcode
 programs/embed/android/build.sh                   # the app as an APK; needs the Android SDK and NDK

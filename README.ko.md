@@ -248,6 +248,8 @@ map.pin(element, [126.977, 37.5796])
 
 Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
 [`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
+웹과 마찬가지로 `jumpTo`/`easeTo`로 지도를 옮기고, `change`/`setStyle`/`addImage`로 스타일과 아이콘을 바꿉니다. 키가 필요한
+서버에는 `request`(Swift는 `prepare`, Java는 `setPrepare`)로 헤더를 붙일 수 있습니다. 앱에 넣어 둔 스타일 파일도 됩니다.
 
 ```sh
 # 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.

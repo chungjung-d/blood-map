@@ -104,6 +104,10 @@ jobs:
           xcrun simctl launch "$device" org.bloodmap.example --tilted
           sleep 20
           xcrun simctl io "$device" screenshot ios-cores.png
+          xcrun simctl terminate "$device" org.bloodmap.example
+          xcrun simctl launch "$device" org.bloodmap.example --own
+          sleep 20
+          xcrun simctl io "$device" screenshot ios-own.png
           xcrun simctl spawn "$device" log show --last 15m --style compact --predicate 'subsystem == "org.bloodmap"' >ios-log.txt
           if [ "$(grep -c "the graphics card draws" ios-log.txt)" != 2 ] || grep "failed" ios-log.txt; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
