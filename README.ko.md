@@ -1,66 +1,117 @@
-<h1>
+<div align="center">
+
+<a href="https://chungjung-d.github.io/blood-map/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
-    <img src="docs/brand/logo-light.svg" alt="blood-map" height="72">
+    <img src="docs/brand/logo-light.svg" alt="blood-map" height="84">
   </picture>
-</h1>
+</a>
 
-[Blood](https://github.com/anomalyco/blood) 언어로 처음부터 새로 짠 지도 렌더러입니다.
-[MapLibre 스타일](https://maplibre.org/maplibre-style-spec/)을 읽어 CPU로 그립니다. PNG로 저장할 수도 있고,
-네이티브 창에서 바로 움직여 볼 수도 있습니다. 웹 페이지에서는 GPU로 그립니다. MapLibre를 쓰거나 감싸거나 옮긴 것이 아니라 타일 해석, 표현식,
-라벨 배치, 지형, 지구본, 래스터라이저까지 모두 이 저장소에 있습니다.
+### GPU가 있든 없든 그려지는 지도
 
-[English README](README.md)
+[Blood](https://github.com/anomalyco/blood) 언어로 처음부터 새로 짠 [MapLibre 스타일](https://maplibre.org/maplibre-style-spec/) 지도 렌더러
 
-**[브라우저에서 바로 보기](https://chungjung-d.github.io/blood-map/)**
+[![Release](https://img.shields.io/github/v/release/chungjung-d/blood-map?style=flat-square&color=c4162c&labelColor=2a2022)](https://github.com/chungjung-d/blood-map/releases)
+[![Check](https://img.shields.io/github/actions/workflow/status/chungjung-d/blood-map/check.yml?branch=main&style=flat-square&label=check&labelColor=2a2022)](https://github.com/chungjung-d/blood-map/actions/workflows/check.yml)
+[![License](https://img.shields.io/badge/license-MIT-5592cf?style=flat-square&labelColor=2a2022)](LICENSE)
 
-![기울여 본 서울](docs/seoul.jpg)
+**[지도 열기](https://chungjung-d.github.io/blood-map/map/)** ·
+[소개 페이지](https://chungjung-d.github.io/blood-map/) ·
+[설치](#설치) ·
+[속도](#속도) ·
+[어디까지 되나](#어디까지-되나) ·
+[English](README.md)
 
-| | |
-|---|---|
-| ![북한산 3D 지형](docs/terrain.jpg) | ![대기가 있는 지구본](docs/globe.jpg) |
-| ![아랍어 라벨이 있는 카이로](docs/cairo.jpg) | ![서울 위의 마커 10만 개](docs/markers.jpg) |
-| ![지붕 모양과 그림자](docs/roofs.jpg) | |
+</div>
+
+<a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="여섯 가지 스타일로 나눠 그린 맨해튼" width="100%"></a>
+
+- **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
+- **GPU로도 CPU로도 그립니다.** 웹 페이지에서는 GPU가 있으면 GPU로 그리고, 없으면 스레드 여러 개가 나눠 그립니다.
+- **여러 곳에서 돕니다.** 웹 페이지, macOS, Linux, Windows의 창과 그림 파일, 아이폰과 안드로이드 앱에서 쓸 수 있습니다.
+- **모두 직접 만들었습니다.** MapLibre를 쓰거나 감싸거나 옮긴 것이 아닙니다. 타일 해석, 표현식, 라벨 배치, 지형, 지구본,
+  래스터라이저가 모두 이 저장소에 있습니다.
 
 > [!WARNING]
 > 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
-> `workspace.blood`에 0.0.30로 고정해 두었습니다.
+> `workspace.blood`에 0.0.30으로 고정해 두었습니다.
 
-macOS, Linux, Windows에서 돌고, 웹 페이지와 아이폰, 안드로이드 앱에도 들어갑니다. macOS, Linux, Windows,
-WebAssembly에서 그린 그림은 픽셀까지 같습니다.
+<table>
+  <tr>
+    <td width="33%"><img src="docs/seoul.jpg" alt="기울여 본 서울과 건물들"></td>
+    <td width="33%"><img src="docs/terrain.jpg" alt="서울 북쪽의 산"></td>
+    <td width="33%"><img src="docs/globe.jpg" alt="대기가 있는 지구본"></td>
+  </tr>
+  <tr>
+    <td align="center">건물, 라벨, 안개</td>
+    <td align="center">지형</td>
+    <td align="center">대기가 있는 지구본</td>
+  </tr>
+  <tr>
+    <td><img src="docs/cairo.jpg" alt="아랍어 라벨이 있는 카이로"></td>
+    <td><img src="docs/roofs.jpg" alt="여러 모양의 지붕과 그림자"></td>
+    <td><img src="docs/markers.jpg" alt="서울 위의 마커 10만 개"></td>
+  </tr>
+  <tr>
+    <td align="center">모든 문자</td>
+    <td align="center">지붕, 그림자, 둥근 모서리</td>
+    <td align="center">마커 10만 개</td>
+  </tr>
+</table>
 
-## 실행
+## 설치
 
-Blood를 설치합니다. 필요한 것은 [Blood README](https://github.com/anomalyco/blood#get-started)에 있습니다.
+### 웹 페이지
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.3.0/blood-map-web.tgz
 ```
 
-그다음 이 디렉터리에서 실행합니다.
+```js
+import { BloodMap } from 'blood-map'
+
+const map = new BloodMap(document.querySelector('#map'), {
+  style: 'https://tiles.openfreemap.org/styles/liberty',
+  center: [126.978, 37.5665],
+  zoom: 14,
+})
+```
+
+설치하지 않고 시험해 보려면 `'https://chungjung-d.github.io/blood-map/blood-map.mjs'`에서 바로 불러오면 됩니다. 항상 최신
+버전입니다.
+
+타입이 들어 있고, Vite와 webpack에서 그대로 묶입니다. 지도를 바꾸는 법, 이벤트, Content Security Policy에 허용할 것은
+[패키지 README](programs/embed/web#readme)(영어)에 있습니다.
+
+### 명령줄
+
+[mise](https://mise.jdx.dev)로 설치합니다. macOS(Apple Silicon), Linux(x64, arm64), Windows(x64)에서 됩니다.
 
 ```sh
+mise use -g github:chungjung-d/blood-map
+```
+
+```sh
+# 그림 한 장
+blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
+
 # 창. 드래그로 이동, 스크롤로 확대, 오른쪽 드래그로 회전과 기울이기, 클릭하면 그 자리에 있는 것을 보여 줍니다.
 # 키: + - 확대/축소, N 북쪽, T 기울이기, G 지구본, 화살표 이동
-blood run --release bloodmap.app.main
-
-# 다른 곳, 지구본, 마커 백만 개
-blood run --release bloodmap.app.main -- --center 2.35,48.86 -z 14 --pitch 60
-blood run --release bloodmap.app.main -- --globe -z 2
-blood run --release bloodmap.app.main -- --markers 1000000 -z 11
-
-# 그림 한 장
-blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
+blood-map-window --center 2.35,48.86 -z 14 --pitch 60
+blood-map-window --globe -z 2
+blood-map-window --markers 1000000 -z 11
 ```
 
-`--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면
-주소든 파일이든 되고, 직접 띄운 타일 서버(`--style http://localhost:3000/…`)도 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고, `BLOODMAP_CACHE`로 바꿀 수 있습니다.
+같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다.
 
-## 프로그램에서 쓰기
+`--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면 주소든
+파일이든 되고, 직접 띄운 타일 서버(`--style http://localhost:3000/…`)도 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고,
+`BLOODMAP_CACHE`로 바꿀 수 있습니다.
+
+### Blood 프로그램
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.2.2 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.3.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
@@ -70,32 +121,69 @@ let camera = bloodmap.scene.Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, pit
 std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 ```
 
-실행 중에 소스, 레이어, 필터, 속성, 조명, 하늘, 지형을 바꾸고 화면의 피처를 조회할 수 있습니다. 네트워크 없이
-코드만으로 지도를 만드는 예제가 [`programs/demo`](programs/demo/src/main.blood)에 있습니다.
-
-## 웹 페이지와 앱에서 쓰기
-
-[`programs/embed`](programs/embed)는 같은 지도를 다른 언어에서 부를 수 있게 만든 라이브러리이고, 웹, iOS,
-안드로이드용 뷰가 함께 있습니다. 그리기는 별도 스레드에서 하고, 새 그림이 나올 때까지는 마지막 그림을 옮기고
-돌리고 기울여서 손가락을 따라갑니다. 웹에서는 GPU가 있으면 WebGL 2로 그리고,
-없으면 CPU로 워커 여러 개가 나눠 그립니다. 서버에 특별한 헤더를 설정할 필요는 없습니다.
+### 소스에서 빌드
 
 ```sh
-# 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.
-blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
-python3 -m http.server -d programs/embed/web      # http://localhost:8000 을 엽니다
-
-programs/embed/ios/build.sh                       # 아이폰 시뮬레이터용 앱. Xcode가 필요합니다
-programs/embed/android/build.sh                   # APK. 안드로이드 SDK와 NDK가 필요합니다
+mise install                                # mise.toml에 적힌 버전의 컴파일러와 Node
+blood run --release bloodmap.app.main       # 창
+blood run --release bloodmap.render.main    # 그림 한 장
 ```
 
-```js
-import { BloodMap } from './blood-map.mjs'
-const map = new BloodMap(element, { style: 'https://tiles.openfreemap.org/styles/liberty', center: [126.978, 37.5665], zoom: 14 })
-```
+mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#get-started)를 보고 컴파일러를 설치합니다.
 
-Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
-[`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
+## 속도
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
+  <img src="docs/speed-light.svg" alt="서울 지도 세 장을 한 장씩 그리는 데 걸린 밀리초. 시내: blood-map 20.7, MapLibre Native 65, MapLibre GL JS 179. 거리: 42, 106, 230. 기울인 3D 건물: 78.7, 203, 321." width="860">
+</picture>
+
+*GPU가 없는 서버, AMD EPYC 9V74의 CPU 4개, 2400x1600 픽셀. 한 장에 걸린 밀리초이고 짧을수록 빠릅니다. 셋 다 같은
+스타일, 데이터, 시점을 그렸습니다.*
+
+지도를 보여 주는 곳에 늘 GPU가 있지는 않습니다. 서버, 컨테이너, 가상 머신에는 없을 때가 많고, 브라우저에서 꺼져 있기도
+합니다. MapLibre의 렌더러는 GPU용이라 그런 곳에서는 CPU가 GPU를 흉내 내야 합니다. blood-map은 처음부터 CPU로 그리도록
+만들었고, 속도 개선도 CPU에 가장 많이 들였습니다.
+
+- **CPU 1개**로 위의 지도를 그리면 MapLibre Native보다 2.1~2.6배 빠릅니다.
+- **첫 그림**은 CPU 4개에서 스타일을 읽기 시작한 뒤 57~123ms 만에 나옵니다. MapLibre Native는 244~424ms 걸립니다.
+- **준비할 것이 없습니다.** 그래픽 드라이버도 가상 화면도 필요 없습니다.
+
+창이나 웹 페이지에서 움직이는 지도에 쓸 수 있고, 서버에서 지도 그림을 미리 만드는 용도로도 쓸 수 있습니다. GPU가 있으면
+이 지도 대부분에서 GL JS가 더 빠릅니다. 그 수치와 측정 방법, 한계는 [docs/benchmarks.md](docs/benchmarks.md)(영어)에
+있습니다.
+
+<details>
+<summary><b>다른 지도와 더 많은 데이터</b></summary>
+
+<br>
+
+같은 서버에서 한 장을 그리는 시간(ms)입니다.
+
+| 지도 | blood-map | MapLibre Native | MapLibre GL JS |
+| --- | --: | --: | --: |
+| 서울 시내 | 20.7 | 65.0 | 179 |
+| 서울 거리 | 42.0 | 106 | 230 |
+| 서울 3D 건물 | 78.7 | 203 | 321 |
+| 원 1만 개 | 10.4 | 58.2 | 132 |
+| 건물 1만 동 | 42.8 | 90.4 | 165 |
+| 건물 10만 동 | 90.3 | 172 | 267 |
+
+더 많은 데이터를 Apple M5 Pro의 CPU(15코어)로 같은 크기로 그린 시간입니다. 단위는 밀리초입니다.
+
+| 만든 데이터 | 100,000개 | 1,000,000개 |
+|---|---|---|
+| 원 | 5.0 | 23.7 |
+| 색, 크기, 투명도가 데이터에 따라 다른 원 | 8.6 | 86.0 |
+| 서로 자리를 비키는 아이콘 | 9.8 | 33.9 |
+| 모두 보이는 아이콘 | 6.6 | 50.1 |
+| 클러스터 | 0.3 | 0.3 |
+| 60도로 기울여 본 건물 | 10.4 | 12.8 |
+
+건물과 라벨이 모두 있는 서울을 75도로 기울이면 3024x1800 픽셀에 약 23ms가 걸립니다. 창에서는 움직이는 동안 한 장이
+13ms를 넘으면 해상도를 낮추고, 멈추면 원래 해상도로 다시 그립니다.
+
+</details>
 
 ## 어디까지 되나
 
@@ -122,17 +210,12 @@ Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/Bloo
 ### 공식 테스트와 비교
 
 MapLibre GL JS의 렌더 테스트를 그대로 그려 정답 그림과 비교합니다. 정답의 같은 자리와 바로 옆 픽셀 어디에도 없는
-색이면 틀린 픽셀로 칩니다.
+색이면 틀린 픽셀로 칩니다. 테스트 1,869개 중 틀린 픽셀이 아래와 같은 것의 수입니다.
 
-| 틀린 픽셀 | 테스트 1,869개 중 |
-|---|---|
-| 없음 | 1035 (55.4%) |
-| 0.2% 이하 | 1467 (78.5%) |
-| 1% 이하 | 1741 (93.2%) |
-| 5% 이하 | 1847 (98.8%) |
-
-위는 CPU의 결과입니다. 같은 테스트를 크롬에서 GPU로, 정답 그림처럼 가장자리를 다듬지 않고 그리면 차례로 1154, 1578,
-1769, 1850개입니다.
+| | 없음 | 0.2% 이하 | 1% 이하 | 5% 이하 |
+|---|--:|--:|--:|--:|
+| CPU | 1035 (55.4%) | 1467 (78.5%) | 1741 (93.2%) | 1847 (98.8%) |
+| GPU(크롬, 가장자리를 다듬지 않고) | 1154 | 1578 | 1769 | 1850 |
 
 네트워크가 필요하거나 정답 그림이 없는 4개는 건너뜁니다. 표현식 테스트는 645개 중 638개가 일치합니다. 나머지 7개는
 0이어야 할 거리가 기준 쪽에서 1~2mm로 나오는 경우입니다.
@@ -141,36 +224,29 @@ MapLibre GL JS의 렌더 테스트를 그대로 그려 정답 그림과 비교�
 MapLibre는 타일 경계에서 점선을 새로 시작하지만 여기서는 이어서 그리고, 반투명한 선은 자기와 겹치는 곳에서 진해지지
 않습니다.
 
-## 속도
+## 프로그램에서 더 쓰기
 
-GPU가 없는 서버(AMD EPYC 9V74, CPU 4개)에서 2400x1600 픽셀 한 장을 그리는 시간입니다. 단위는 밀리초이고, 셋 다 같은
-스타일, 데이터, 시점을 그렸습니다.
+실행 중에 소스, 레이어, 필터, 속성, 조명, 하늘, 지형을 바꾸고 화면의 피처를 조회할 수 있습니다. 네트워크 없이
+코드만으로 지도를 만드는 예제가 [`programs/demo`](programs/demo/src/main.blood)에 있습니다.
 
-| 지도 | blood-map | MapLibre Native | MapLibre GL JS |
-| --- | --: | --: | --: |
-| 서울 시내 | 20.7 | 65.0 | 179 |
-| 서울 거리 | 42.0 | 106 | 230 |
-| 서울 3D 건물 | 78.7 | 203 | 321 |
-| 원 1만 개 | 10.4 | 58.2 | 132 |
-| 건물 1만 동 | 42.8 | 90.4 | 165 |
-| 건물 10만 동 | 90.3 | 172 | 267 |
+## 웹 페이지와 앱에서 쓰기
 
-GPU가 있으면 이 지도 대부분에서 GL JS가 더 빠릅니다. 그 수치와 측정 방법, 한계는
-[docs/benchmarks.md](docs/benchmarks.md)(영어)에 있습니다.
+[`programs/embed`](programs/embed)는 같은 지도를 다른 언어에서 부를 수 있게 만든 라이브러리이고, 웹, iOS,
+안드로이드용 뷰가 함께 있습니다. 그리기는 별도 스레드에서 하고, 새 그림이 나올 때까지는 마지막 그림을 옮기고
+돌리고 기울여서 손가락을 따라갑니다. 웹에서는 GPU가 있으면 WebGL 2로 그리고,
+없으면 CPU로 워커 여러 개가 나눠 그립니다. 서버에 특별한 헤더를 설정할 필요는 없습니다.
 
-더 많은 데이터를 Apple M5 Pro(15코어)에서 같은 크기로 그린 시간입니다. 단위는 밀리초입니다.
+Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
+[`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
 
-| 만든 데이터 | 100,000개 | 1,000,000개 |
-|---|---|---|
-| 원 | 5.0 | 23.7 |
-| 색, 크기, 투명도가 데이터에 따라 다른 원 | 8.6 | 86.0 |
-| 서로 자리를 비키는 아이콘 | 9.8 | 33.9 |
-| 모두 보이는 아이콘 | 6.6 | 50.1 |
-| 클러스터 | 0.3 | 0.3 |
-| 60도로 기울여 본 건물 | 10.4 | 12.8 |
+```sh
+# 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.
+blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+python3 -m http.server -d programs/embed/web      # http://localhost:8000 을 엽니다
 
-건물과 라벨이 모두 있는 서울을 75도로 기울이면 3024x1800 픽셀에 약 23ms가 걸립니다. 창에서는 움직이는 동안 한 장이
-13ms를 넘으면 해상도를 낮추고, 멈추면 원래 해상도로 다시 그립니다.
+programs/embed/ios/build.sh                       # 아이폰 시뮬레이터용 앱. Xcode가 필요합니다
+programs/embed/android/build.sh                   # APK. 안드로이드 SDK와 NDK가 필요합니다
+```
 
 ## 데이터와 라이선스
 

@@ -26,7 +26,7 @@
       <div class="shade"></div>
       <header>
         <a href="./"><img src="logo-dark.svg" alt="blood-map" width="172" height="37"></a>
-        <nav aria-label="Main"><a href="map/">Map</a><a href="#race">Speed</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
+        <nav aria-label="Main"><a href="map/">Map</a><a href="#race">Speed</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="#use">Install</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
       </header>
       <div class="lead">
         <h1>Maps, with or without a&nbsp;GPU</h1>
@@ -43,9 +43,15 @@
     <main>
       <section id="race">
         <div class="say">
-          <h2>Three renderers on a server without a GPU</h2>
-          <p>Here the processor draws everything. Seoul turns by three degrees at a time, and each panel plays at the pace its renderer kept with four CPUs.</p>
+          <h2>Fast without a GPU, too</h2>
+          <p>Not every place that shows a map has a GPU: servers, containers and virtual machines often do without, and a browser may have it switched off. MapLibre’s renderers are written for one, so there the processor has to play the GPU. blood-map was written to draw on the processor, and most of the work on its speed went there.</p>
         </div>
+        <ul class="facts">
+          <li><b>2.1 to 2.6×</b> as fast as MapLibre Native on one CPU, for three maps of Seoul.</li>
+          <li><b>57 to 123 ms</b> to the first picture of those maps with four CPUs. MapLibre Native takes 244 to 424.</li>
+          <li><b>No driver</b> and no virtual display to set up. That suits making pictures of maps on a server, too.</li>
+        </ul>
+        <p class="scene">Here Seoul turns by three degrees at a time on a server with four CPUs. Each panel plays at the pace that its renderer kept.</p>
         <div class="lanes">
           <figure data-ms="78.7"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>79 ms a picture</span><output>0</output></figcaption></figure>
           <figure data-ms="203"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre Native</b><span>203 ms</span><output>0</output></figcaption></figure>
