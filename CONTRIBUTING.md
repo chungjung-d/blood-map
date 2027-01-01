@@ -23,7 +23,12 @@ blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/inte
 ```
 
 Compare that with the same from before the change. `--only NAME` draws some of the tests and `--out DIR` keeps the
-pictures. All of them take about ten seconds.
+pictures. All of them take about ten seconds. When they come out better, the README has the sums, and the website shows
+every test:
+
+```sh
+blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit -1 | node .github/scripts/tests.mjs
+```
 
 What a graphics card makes of them takes Chrome, and `npm i playwright-core` wherever this is run from:
 

@@ -324,7 +324,7 @@ priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, 
                 .Off(share) => {
                     done += 1
                     for i in 0..4u64 { if share <= [0.0f64, 0.002, 0.01, 0.05][i] { within[i] += 1 } }
-                    if share > limit { std.sys.Stdio.write_out("${percent((share * 10000.0).to_u64(), 10000)}%  $name\n")? }
+                    if share > limit { std.sys.Stdio.write_out("${std.text.fmt_f64_fixed(share * 100.0, 4)}%  $name\n")? }
                 }
                 .Skipped(why) => {
                     skipped += 1
