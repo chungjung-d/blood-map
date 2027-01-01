@@ -99,7 +99,8 @@ responsive, `Engine.wants` says what a view still lacks and `Engine.accept` take
 
 [`programs/embed`](programs/embed) is the same map as a library for other languages, with a view for each place it
 goes to. All of them draw on a thread of their own and move, turn and tilt the last picture until the next is there.
-Web pages use the graphics card through WebGL 2 where there is one, and go on without it where not.
+Web pages use the graphics card through WebGL 2 where there is one. Where there is none, several threads draw the map
+together; that takes no special headers from the server.
 
 ```sh
 # A web page. WebAssembly needs wasm-ld, from LLVM.

@@ -16,10 +16,10 @@ export class BloodMap extends EventTarget {
   /**
    * `options`: `style`, the address of a MapLibre style, and where to start, `center` as `[longitude, latitude]`,
    * `zoom`, `bearing`, `pitch`, by default where the style does. A graphics card draws the map if there is one, unless
-   * `gpu` is `false`.
+   * `gpu` is `false`. Without one several threads do, as many as there are cores for.
    * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
-   * taken so far: `busy` milliseconds of its thread, `memory` bytes, `files` with `bytes` of data, unpacked, whether a
-   * graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
+   * taken so far: `busy` milliseconds of its thread, `memory` bytes, `files` with `bytes` of data, unpacked, how many
+   * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
    */
   constructor(container, options) {
     super()

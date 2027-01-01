@@ -5,58 +5,58 @@
 /// device pixels, y down.
 namespace bloodmap.gfx
 
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct V2 { pub x: f32, pub y: f32 }
 
 /// A closed outline: `pts[from..to]`, spanning rows `y0..y1`.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Contour { pub from: u32, pub to: u32, pub y0: f32, pub y1: f32 }
 
 /// Device-pixel rectangle a sampled command may touch.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Bounds { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
 
 /// How the outline of a distance field is drawn: `scale` device pixels to a texel, `grow` device
 /// pixels fatter, the last `blur` of them fading.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64, pub hollow: bool = false }
 
 pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
 
 /// Texel rectangle inside a texture.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Texels { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
 /// How near a flat face is at each pixel: the reciprocal of its distance, `x px + y py + c`,
 /// held between `lo` and `hi`.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Plane { pub x: f32, pub y: f32, pub c: f32, pub lo: f32, pub hi: f32 }
 
 /// One face of a solid: contours `from..to`, spanning rows `y0..y1`. `ink` is a colour from
 /// `packed`; with alpha, what lies behind the solid shines through. `skin` is one more than an
 /// index into `skins`, or 0.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Face { pub from: u32, pub to: u32, pub y0: f32, pub y1: f32, pub ink: u32, pub near: Plane, pub skin: u32 = 0 }
 
 /// A repeating picture on faces. `inv` maps device pixels to texels, and `light` multiplies the
 /// colours. With an `ink` (a colour from `packed`) the picture is a distance field.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Skin { pub texture: u64, pub src: Texels, pub inv: Mat3, pub light: (f32, f32, f32), pub ink: u32 }
 
 /// A corner of the ground: its device position, how near it is (the reciprocal of its distance),
 /// and its place in the picture laid over the ground, `(u / q, v / q)`.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Knot { pub x: f32, pub y: f32, pub z: f32, pub u: f32, pub v: f32, pub q: f32 }
 
 /// A row of `cells` quadrilaterals between two rows of knots, starting at `upper` and `lower`,
 /// that spans rows `y0..y1` of the picture. A `loose` one shows from both sides.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Fold { pub upper: u32, pub lower: u32, pub cells: u32, pub y0: f32, pub y1: f32, pub loose: bool }
 
 /// The air around a ball of radius 1, lit from far away in the direction of `sun`. The ray through
 /// device pixel `(x, y)` leaves `eye` along `from + right x + down y`, everything relative to the
 /// middle of the ball. `strength` goes from 0 to 1.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Glow {
     pub eye: (f64, f64, f64)
     pub from: (f64, f64, f64)
@@ -71,10 +71,10 @@ pub struct Glow {
 /// where it leaves the air. It has the `horizon`'s colour at the edge of the ground, and `fade` less of that
 /// with every pixel away from there, of which there are `lean` to each that a ray is further up. Around a ball that is turning into a flat map, `flat` of 1 is the
 /// sky of that map, which begins where `level.0 x + level.1 y + level.2` is 0 and grows above.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Dome { pub sky: bloodmap.color.Rgba, pub horizon: bloodmap.color.Rgba, pub fade: f64, pub lean: f64, pub strength: f64, pub flat: f64, pub level: (f64, f64, f64) }
 
-@derive(Copy)
+@derive(Copy, Plain)
 pub enum Cmd {
     Clear { color: bloodmap.color.Rgba }
     /// Fills the union of contours `from..to`. Outlines wound the other way cut holes. A `crisp`
@@ -451,6 +451,7 @@ pub fn List.append(mut l: List, other: List) {
 }
 
 /// A picture to draw from. Pixels are premultiplied RGBA with red in the low byte.
+@derive(Plain)
 pub struct Texture {
     pub w: u64
     pub h: u64
@@ -516,12 +517,12 @@ priv fn level(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32
 
 /// A disc with a rim around it. `ink` and `edge` are colours from `packed`; `soft` is how many
 /// pixels the outer border takes to fade.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Dot { pub x: f32, pub y: f32, pub r: f32, pub rim: f32, pub soft: f32, pub ink: u32, pub edge: u32 }
 
 /// One picture out of a sheet. `inv` maps device pixels to texels relative to `src`:
 /// `u = a x + b y + c`, `v = d x + e y + f`.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Stamp {
     pub inv: (f32, f32, f32, f32, f32, f32)
     /// Device pixels it may touch.
@@ -534,7 +535,7 @@ pub struct Stamp {
 }
 
 /// Texels of a sheet, and how far in from every side they become fully opaque.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Spot { pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub inset: u32 }
 
 /// One signed-distance glyph: 8 texels per 255 steps, the outline at 191.25.

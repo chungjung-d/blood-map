@@ -2,7 +2,7 @@
 namespace bloodmap.gfx
 
 /// How a group's picture is mixed with what is under it, as CSS and the style spec define them.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, Plain)
 pub enum Blend {
     Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion
     Hue, Saturation, Color, Luminosity, PlusLighter
@@ -33,17 +33,17 @@ pub fn Blend.named(name: str) -> Blend {
 
 /// A linear change of colours: each of red, green and blue becomes a weighted sum of the three plus
 /// a constant.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Tone { pub r: (f32, f32, f32, f32), pub g: (f32, f32, f32, f32), pub b: (f32, f32, f32, f32) }
 
 /// One vertex of a line that is coloured in along its length: where it is in the line's own plane,
 /// how far along the line, which row of the picture it is on, and how many rows from there the line
 /// may reach.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Step { pub x: f64, pub y: f64, pub d: f64, pub row: f32, pub reach: f32 }
 
 /// What a line is coloured in with.
-@derive(Copy)
+@derive(Copy, Plain)
 pub enum Strip {
     Ink(bloodmap.color.Rgba)
     /// 256 colours from `inks[lut]` on, spread over `length`.
@@ -55,10 +55,12 @@ pub enum Strip {
 
 /// Numbers on a coarse grid laid over the picture: cell `x`, `y` is centred on device pixel
 /// `(x + 0.5) * step`.
+@derive(Plain)
 pub struct Field { pub w: u64, pub h: u64, pub step: f64, pub cells: Vec<f32> }
 
 /// The shape of the ground in one tile: for each sample how steeply it rises to the east and to the
 /// south, and how high it is.
+@derive(Plain)
 pub struct Relief { pub side: u64, pub east: Vec<f32>, pub south: Vec<f32>, pub height: Vec<f32>, pub edition: u64 = 0 }
 
 /// Slopes and heights are looked up in a table through a square root, which is finest near 0.
@@ -83,7 +85,7 @@ pub fn entry_value(i: u64, span: f64, n: u64) -> f64 {
 }
 
 /// What a relief is painted by.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Plain)
 pub enum ReliefBy {
     /// Entry `entry(south) * SLOPES + entry(east)` of the table.
     Slope

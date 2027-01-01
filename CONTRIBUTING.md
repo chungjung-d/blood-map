@@ -43,6 +43,9 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 - `card` is for graphics cards: `scene/order.blood` says what to keep there and how to draw it, `card/press.blood` turns
   drawing commands into the same orders, and `programs/embed/web/gl.mjs` carries them out. What the card cannot draw yet
   `soft` paints for it, so new things work there without being known to it.
+- Web pages seldom may share memory between threads, so `gfx.send` writes a display list down as words, and each drawer
+  (`programs/embed/web/crew.mjs`) reads them and draws every so many-th band. What a list or a texture consists of has to
+  be `Plain`; `@derive(Plain)` is enough.
 - Work that grows with the map runs in parallel, over tiles, features or rows, and gives the same picture whatever
   the number of cores.
 - Comments say why, or what something means, in a sentence. Names do the rest.

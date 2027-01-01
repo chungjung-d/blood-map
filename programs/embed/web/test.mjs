@@ -1,7 +1,7 @@
 // Draws a map with what was built, without a browser: node programs/embed/web/test.mjs
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { load } from './map.mjs'
+import { load, whole } from './map.mjs'
 
 const core = await load(await readFile(new URL('blood-map.wasm', import.meta.url)))
 const style = {
@@ -29,6 +29,14 @@ assert.deepEqual(at(50, 100), [0, 0, 255, 255])
 assert.deepEqual(at(350, 100), [0, 255, 0, 255])
 assert.equal(map.find(175, 50)[0].properties.name, '땅')
 assert.ok(map.memory >= width * height * 4)
+
+// Several who share nothing draw the same together, also when they are only told what is new.
+const crew = [0, 1, 2].map(i => core.drawer(i, 3))
+for (const anew of [true, false]) {
+  const words = map.post(0, 0, anew)
+  assert.deepEqual(whole(crew.map(d => d.draw(words, width, height)), width, height), data)
+}
+crew.forEach(d => d.free())
 
 // The same for a graphics card: what it has to keep comes once.
 const count = () => {

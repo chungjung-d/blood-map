@@ -1,0 +1,16 @@
+// One of the threads that draw a map together when there is no graphics card; see `crew.mjs`.
+import { load } from './map.mjs'
+
+let drawer
+
+onmessage = async ({ data }) => {
+  if (data.module) {
+    drawer = load(data.module).then(core => core.drawer(data.part, data.of))
+    await drawer
+    postMessage({})
+    return
+  }
+  const d = await drawer
+  const part = d.draw(data.words, data.width, data.height)
+  postMessage({ part, memory: d.memory }, [part.buffer])
+}
