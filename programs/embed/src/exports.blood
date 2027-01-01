@@ -163,12 +163,14 @@ pub fn view_zoom(mut cam: [f64], round: f64, by: f64, x: f64, y: f64) { put(bloo
 
 /// How the picture of what `seen` shows lies in the view of `cam`: nine numbers that take a pixel of the former, in
 /// homogeneous coordinates, to one of the latter. `margin` is how far `seen` goes beyond the view on every side.
+/// The picture keeps its tilt: on ground that is laid flatter, what stands on it would be drawn out with it.
 /// 0 when the ground is not flat.
 @export("view_over")
 pub fn view_over(cam: [f64], seen: [f64], margin: f64, round: f64, mut out: [f64]) -> u32 {
     if round > 0.0 { return 0 }
     let from = camera_of(seen).grown(margin.to_u64())
-    let m = camera_of(cam).matrix(0.0).after(from.matrix(0.0).inverse())
+    let to = bloodmap.scene.Camera { pitch: from.pitch, ..camera_of(cam) }
+    let m = to.matrix(0.0).after(from.matrix(0.0).inverse())
     for (i, x) in [(0u64, m.a), (1, m.b), (2, m.c), (3, m.d), (4, m.e), (5, m.f), (6, m.g), (7, m.h), (8, m.i)] { out[i] = x }
     1
 }
