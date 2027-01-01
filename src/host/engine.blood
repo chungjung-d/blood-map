@@ -464,7 +464,7 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
         .Picture => {
             if bytes.is_empty() { return .Picture(bloodmap.gfx.Texture { w: 0, h: 0, px: [] }) }
             match move texture(bytes) {
-                .Some(t) => .Picture(move t)
+                .Some(t) => .Picture(t.halved())
                 .None => .Absent
             }
         }

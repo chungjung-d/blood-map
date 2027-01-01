@@ -34,7 +34,8 @@ pub struct TileId { pub z: u64, pub x: i64, pub y: i64 }
 
 /// The usual field of view, for which the camera is 1.5 heights of the view from the map.
 pub const FOV: f64 = 36.869_897_645_844_02
-/// The steepest view of something on the ground. What has an `altitude` can also be looked up at.
+/// The steepest view of something on flat ground. What has an `altitude` can also be looked up at, and a
+/// small enough globe seen from beyond its edge.
 pub const MAX_PITCH: f64 = 85.0
 /// Below 0 the whole world is less than one tile wide.
 pub const MIN_ZOOM: f64 = -2.0
@@ -46,7 +47,8 @@ const BELOW: f64 = 0.15
 const END: f64 = 85.051_128_779_806_6
 const EARTH: f64 = 40_075_016.685_578_49
 
-/// Keeps every field in the range the renderer supports.
+/// Keeps every field in the range the renderer supports. How far the view can tilt also depends on the
+/// ground: see `tilted`.
 pub fn Camera.sane(c: Camera) -> Camera {
     let lng = if c.chart.repeats() { std.f64.rem_euclid(c.lng + 180.0, 360.0) - 180.0 } else { std.f64.clamp(c.lng, -90.0, 90.0) }
     Camera {
@@ -55,7 +57,7 @@ pub fn Camera.sane(c: Camera) -> Camera {
         lat: std.f64.clamp(c.lat, -90.0, 90.0),
         zoom: std.f64.clamp(c.zoom, MIN_ZOOM, 22.0),
         bearing: std.f64.rem_euclid(c.bearing, 360.0),
-        pitch: std.f64.clamp(c.pitch, 0.0, if c.altitude > 0.0 { 180.0 } else { MAX_PITCH }),
+        pitch: std.f64.clamp(c.pitch, 0.0, 180.0),
         roll: std.f64.rem_euclid(c.roll + 180.0, 360.0) - 180.0,
         altitude: c.altitude,
         width: std.num.clamp(c.width, 1, 8192),
@@ -66,6 +68,21 @@ pub fn Camera.sane(c: Camera) -> Camera {
         chart: c.chart,
     }
 }
+
+/// The camera tilted no further than it can be without going into the ground, which is a ball if `round` is 1.
+pub fn Camera.tilted(c: Camera, round: f64) -> Camera {
+    if c.altitude > 0.0 || c.pitch <= MAX_PITCH { return c }
+    // Where the camera is above the ball by this share of its distance.
+    let least = CLEARANCE - (1.0 - CLEARANCE * CLEARANCE) * c.distance() / (2.0 * c.radius())
+    let most = if round < 1.0 || least >= 1.0 { MAX_PITCH } else if least <= -1.0 { 180.0 } else { std.f64.max(MAX_PITCH, std.f64.acos(least) * 180.0 / std.f64.PI) }
+    Camera { pitch: std.f64.min(c.pitch, most), ..c }
+}
+
+/// CSS pixels from the middle of the ball to its surface.
+pub fn Camera.radius(c: Camera) -> f64 { c.world() / (std.f64.TAU * c.girth()) }
+
+/// How far above the ground the camera stays, as a share of its distance to what it looks at.
+pub const CLEARANCE: f64 = 0.04
 
 /// CSS pixels from the camera to what it looks at.
 pub fn Camera.distance(c: Camera) -> f64 { if c.fov == FOV { 1.5 * c.height.to_f64() } else { c.height.to_f64() / 2.0 / std.f64.tan(c.fov * std.f64.PI / 360.0) } }
@@ -411,4 +428,12 @@ test "distant ground gets coarser tiles that still cover the view once" {
         }
     }
     assert Camera { pitch: 0.0, ..c }.cover(512.0, 0, 14).all({ t => t.z == 14 })
+}
+
+test "how far the view can tilt depends on the ground" {
+    let c = Camera { lng: 2.0, lat: 52.0, zoom: 4.3, pitch: 95.0, width: 512, height: 512 }.sane()
+    assert c.tilted(0.0).pitch == MAX_PITCH && c.tilted(1.0).pitch == 95.0
+    // Close to the ball it is as good as flat.
+    assert Camera { zoom: 14.0, ..c }.tilted(1.0).pitch < 89.0
+    assert Camera { altitude: 100.0, ..c }.tilted(0.0).pitch == 95.0
 }

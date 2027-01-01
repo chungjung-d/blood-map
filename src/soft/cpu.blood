@@ -159,8 +159,11 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
         .Cloth(scene) => lay_cloth(b, mut px, scenes[scene])
         .Haze(from) => haze(b, mut px, list.tints.view_of()[from..from + 256])
         .Air(i) => {
-            trim(b, mut px, list.glows[i])
-            if list.glows[i].strength > 0.0 { glow(b, mut px, list.glows[i]) }
+            let g = list.glows[i]
+            let turning = if g.sky is .Some(d) { d.flat > 0.0 } else { false }
+            if !turning { trim(b, mut px, g) }
+            if g.sky is .Some(d) { dome(b, mut px, g, d) }
+            if g.strength > 0.0 { glow(b, mut px, g) }
         }
         .Fill { color, crisp, fence, .. } => {
             trace(mut b, list, runs)
@@ -251,17 +254,24 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             let rim = if tiled { 0.0 } else { 0.5 }
             let steps = (8.0 / 255.0 * edge.scale).to_f32()
             let shade = Rim.new(edge.grow, edge.blur, edge.hollow)
+            let smaller = !sharp && ink == 0 && !assets.textures[texture].halves.is_empty()
+            let grain = grain_of(1.0, 0.0, 0.0, 1.0)
             for y in y0..y1 {
                 for x in x0..x1 {
                     let fx = x.to_f64() + 0.5
                     let fy = y.to_f64() + 0.5 + top
-                    if inv.w(fx, fy) <= 0.0 { continue }
+                    let z = inv.w(fx, fy)
+                    if z <= 0.0 { continue }
                     let (u, v) = inv.apply(fx, fy)
+                    if smaller && (x - x0) % 8 == 0 {
+                        // What a pixel covers changes slowly.
+                        grain = grain_of(((inv.a - u * inv.g) / z).to_f32(), ((inv.d - v * inv.g) / z).to_f32(), ((inv.b - u * inv.h) / z).to_f32(), ((inv.e - v * inv.h) / z).to_f32())
+                    }
                     if u < -rim || v < -rim || u >= src.w + rim || v >= src.h + rim { continue }
                     let at = y * w + x
                     let q = if sharp { std.f64.floor(u) + 0.5 } else { u }
                     let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
-                    let texel = sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled)
+                    let texel = if smaller && !grain.is_fine() { read(assets.textures[texture], (src.x + u).to_f32(), (src.y + v).to_f32(), grain) } else { sample(assets.textures[texture], spot, q.to_f32(), r.to_f32(), tiled) }
                     if ink != 0 {
                         let c = shade.at(((texel >> 24).to_f32() - 191.25) * steps)
                         if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }

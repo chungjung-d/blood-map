@@ -275,11 +275,11 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
     }
     list.reserve(parts)
     for k in 0..shown.len() {
-        if k == rim { air.paint(cam, 1.0, false, mut list) }
+        if k == rim { w.heaven(shot, mut list) }
         list.append(parts[place[k]])
         if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) }
     }
-    if rim == shown.len() { air.paint(cam, 1.0, false, mut list) }
+    if rim == shown.len() { w.heaven(shot, mut list) }
     w.mark(shot, mut list)
     list
 }
@@ -312,17 +312,24 @@ priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
         list.tints.push(bloodmap.color.Rgba { a: shot.air.cover(depth), ..shot.air.tint(depth) })
     }
     list.cmds.push(.Haze(from))
-    let sky = w.skyward(shot.cam)
-    if shot.stage.ball is .Some(b) {
-        if b.round >= 1.0 {
-            let p = Props.of(w.style.sky, w.style.sky_fades, w.moment(shot.cam), w.nowhere)
-            let strength = if w.style.sky.is_empty() && !w.dressed { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * shot.cam.beyond_air() }
-            let light = Props.of(w.style.light, w.style.light_fades, w.moment(shot.cam), w.nowhere)
-            let at = light.nums("light-position", 0, w.nowhere)
-            while at.len() < 3 { at.push([1.15f64, 210.0, 30.0][at.len()]) }
-            list.glows.push(b.glow(strength, (at[1], at[2]), light.text("light-anchor", "viewport", 0, w.nowhere) == "map", shot.width, shot.height))
-            list.cmds.push(.Air(list.glows.len() - 1))
-        }
+    w.heaven(shot, mut list)
+}
+
+/// The sky, or the air around a ball.
+priv fn World.heaven(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
+    let .Some(b) = shot.stage.ball else {
+        shot.air.paint(shot.cam, !list.folds.is_empty(), mut list)
+        return
     }
-    if sky > 0.0 { shot.air.paint(shot.cam, sky, true, mut list) }
+    let m = w.moment(shot.cam)
+    let p = Props.of(w.style.sky, w.style.sky_fades, m, w.nowhere)
+    let strength = if b.round < 1.0 || (w.style.sky.is_empty() && !w.dressed) { 0.0 } else { std.f64.clamp(p.num("atmosphere-blend", 0.8, 0, w.nowhere), 0.0, 1.0) * shot.cam.beyond_air() }
+    let light = Props.of(w.style.light, w.style.light_fades, m, w.nowhere)
+    let at = light.nums("light-position", 0, w.nowhere)
+    while at.len() < 3 { at.push([1.15f64, 210.0, 30.0][at.len()]) }
+    let glow = b.glow(strength, (at[1], at[2]), light.text("light-anchor", "viewport", 0, w.nowhere) == "map", shot.width, shot.height)
+    glow.sky = shot.air.dome(shot.cam)
+    if b.round < 1.0 && glow.sky.is_none() { return }
+    list.glows.push(glow)
+    list.cmds.push(.Air(list.glows.len() - 1))
 }

@@ -21,10 +21,14 @@ pub struct Build {
     pub pattern: Option<bloodmap.style.Expr>
     /// How wide the tiles are, of 1 for the whole world, that data which comes in one piece counts as cut into.
     pub cut: Option<f64>
+    /// How far around a tile data counts as part of it, in widths of the tile.
+    pub margin: f64
     /// How dark walls get towards the ground, and how high up that reaches, in metres.
     pub gloom: f64
     pub gloom_reach: f64
     pub lamp: Lamp
+    /// What colours buildings get from afar: in the sky of a style haze is for the ground alone.
+    pub air: Air
     /// Whether what is a few pixels high may be drawn as if it were upright on screen.
     pub quick: bool
 }
@@ -123,9 +127,11 @@ priv fn build_of(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) ->
         patterned: props.has("fill-extrusion-pattern")
         pattern: if props.map.get_view("fill-extrusion-pattern") is .Some(e) { .Some(e.to_owned()) } else { .None }
         cut: if w.source(l.source) is .Some(s) { if s.kind is .GeoJson { .Some(std.f64.exp2(-std.f64.clamp(std.f64.floor(shot.cam.zoom), 0.0, s.finest.to_f64()))) } else { .None } } else { .None }
+        margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 }
         gloom: std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-wall-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
         gloom_reach: std.f64.max(props.num("fill-extrusion-ambient-occlusion-wall-radius", 3.0, 0, w.nowhere), 0.0)
         lamp: w.lamp(shot.cam)
+        air: if w.style.sky.is_empty() { shot.air } else { still(shot.air) }
         quick: shot.cam.roll == 0.0
     }
 }
@@ -292,7 +298,7 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
         // A tall building can show its top while its foot is off screen.
         let foot_far = fit.nearness(low, bounds, 0.0, shot.width, shot.height)
         let far = foot_far ?? fit.nearness(high, bounds, 0.0, shot.width, shot.height) ?? 0.0
-        if far <= 0.0 || shot.air.clear(far) < GONE { continue }
+        if far <= 0.0 || how.air.clear(far) < GONE { continue }
         let size = std.f64.max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0)
         let tall = (top_m - base_m) * metre * cam.scale / far
         if std.f64.max(size * fit.unit * cam.scale / far, tall) < TINY { continue }

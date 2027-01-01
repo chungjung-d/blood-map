@@ -101,13 +101,24 @@ priv fn World.behind(w: World, source: str, p: Place) -> Option<Place> {
     .Some(Place { part: bloodmap.tile.Box2 { x0: x, y0: y, x1: x + k, y1: y + k }, ..q })
 }
 
+/// Where every texel covers a whole number of pixels, moves them onto the pixels: half a pixel off they would all blur.
+priv fn on_grid(m: bloodmap.gfx.Mat3) -> bloodmap.gfx.Mat3 {
+    if m.g != 0.0 || m.h != 0.0 { return m }
+    let (p, q) = if std.f64.abs(m.a) > std.f64.abs(m.b) { (m.b, m.d) } else { (m.a, m.e) }
+    if std.f64.abs(p) + std.f64.abs(q) > 1.0e-9 { return m }
+    let wide = std.f64.abs(m.a) + std.f64.abs(m.b)
+    let high = std.f64.abs(m.d) + std.f64.abs(m.e)
+    if wide < 0.999 * m.i || std.f64.abs(wide / m.i - std.f64.round(wide / m.i)) > 1.0e-6 || std.f64.abs(wide - high) > 1.0e-6 * m.i { return m }
+    bloodmap.gfx.Mat3 { c: std.f64.ceil(m.c / m.i - 0.501) * m.i, f: std.f64.ceil(m.f / m.i - 0.501) * m.i, ..m }
+}
+
 priv fn lay_tile(w: World, p: Place, shot: Shot, opacity: f64, tone: u32, sharp: bool, mut list: bloodmap.gfx.List) {
     let .Some(texture): Option<u64> = w.rasters.get_cloned(p.key) else { return }
     let t = w.assets.textures[texture]
     if t.w == 0 || t.h == 0 { return }
     let side = t.w.to_f64()
     let tall = t.h.to_f64()
-    let mat = shot.ground.after(p.id.to_world(1.0)).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY })
+    let mat = on_grid(shot.ground.after(p.id.to_world(1.0)).after(bloodmap.gfx.Mat3 { a: 1.0 / side, e: 1.0 / tall, ..bloodmap.gfx.IDENTITY }))
     // Only the drawable part, so that a stand-in does not reach under its neighbours.
     let x = p.part.x0 * side
     let y = p.part.y0 * tall

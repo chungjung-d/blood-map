@@ -21,6 +21,45 @@ pub fn trimmed(box: bloodmap.tile.Box2, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt
     .Some((bloodmap.tile.Pt { x: a.x + dx * t0, y: a.y + dy * t0 }, bloodmap.tile.Pt { x: a.x + dx * t1, y: a.y + dy * t1 }))
 }
 
+priv fn along(p: bloodmap.tile.Pt, upright: bool) -> f64 { if upright { p.y } else { p.x } }
+
+/// Where the line through `a` and `b` comes to `k`.
+priv fn crossing(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, k: f64, upright: bool) -> bloodmap.tile.Pt {
+    let t = (k - along(a, upright)) / (along(b, upright) - along(a, upright))
+    if upright { bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: k } } else { bloodmap.tile.Pt { x: k, y: a.y + (b.y - a.y) * t } }
+}
+
+/// The part of `ring` between `from` and `to` along one axis: cut where it leaves, and closed along the border, starting
+/// at the first point that is inside.
+priv fn banded(ring: [bloodmap.tile.Pt], from: f64, to: f64, upright: bool) -> Vec<bloodmap.tile.Pt> {
+    let out: Vec<bloodmap.tile.Pt> = []
+    for i in 1..ring.len() {
+        let (a, b) = (ring[i - 1], ring[i])
+        let (p, q) = (along(a, upright), along(b, upright))
+        if p < from { if q > from { out.push(crossing(a, b, from, upright)) } } else if p > to { if q < to { out.push(crossing(a, b, to, upright)) } } else { out.push(a) }
+        if p >= from && q < from { out.push(crossing(a, b, from, upright)) }
+        if p <= to && q > to { out.push(crossing(a, b, to, upright)) }
+    }
+    if ring.is_empty() { return out }
+    let last = ring[ring.len() - 1]
+    if along(last, upright) >= from && along(last, upright) <= to { out.push(last) }
+    if out.len() > 0 && (out[0].x != out[out.len() - 1].x || out[0].y != out[out.len() - 1].y) { out.push(out[0]) }
+    out
+}
+
+/// Whether `p` is on one of the sides of `ring`.
+priv fn on_side(ring: [bloodmap.tile.Pt], p: bloodmap.tile.Pt) -> bool {
+    for i in 1..ring.len() {
+        let (a, b) = (ring[i - 1], ring[i])
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let len = std.f64.hypot(dx, dy)
+        if len == 0.0 { continue }
+        let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len
+        if t >= 0.0 && t <= len && std.f64.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len < 1.0e-6 * len { return true }
+    }
+    false
+}
+
 /// How bright the spec's vertical gradient leaves a wall at its foot and at its top. `top` and
 /// `base` are in metres.
 priv fn gradient(intensity: f64, top: f64, base: f64) -> (f64, f64) {
@@ -80,6 +119,8 @@ priv struct Shell {
     /// Tile units to texels of the picture as it lies over the whole world, and how wide tiles are there.
     texels: bloodmap.gfx.Mat3
     tile: f64
+    /// How far data goes on around a tile, in tile units.
+    margin: f64
     /// Colour of a pattern that is a distance field.
     ink: bloodmap.color.Rgba
     lamp: Lamp
@@ -155,8 +196,8 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
         // Wall below, roof above.
         let (sb, cb) = std.f64.sin_cos(cam.bearing * std.f64.PI / 180.0)
         let (v0, v1) = if how.upright { gradient(lamp.intensity, s.top_m, s.base_m) } else { (1.0f64, 1.0f64) }
-        slab(s, s.y0, s.eaves, shot.air.through(lamp.lit(topping, 0.0, 0.0, 1.0, 1.0), far), mut list)
-        slab(s, s.eaves, s.y1, shot.air.through(lamp.lit(s.color, -sb, cb, 0.0, (v0 + v1) / 2.0), far), mut list)
+        slab(s, s.y0, s.eaves, how.air.through(lamp.lit(topping, 0.0, 0.0, 1.0, 1.0), far), mut list)
+        slab(s, s.eaves, s.y1, how.air.through(lamp.lit(s.color, -sb, cb, 0.0, (v0 + v1) / 2.0), far), mut list)
         return
     }
 
@@ -195,11 +236,12 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
         dense: dense * fit.to_world.a
         texels
         tile: (how.cut ?? src.extent * fit.to_world.a) * dense
+        margin: how.margin * (how.cut ?? 0.0) / fit.to_world.a
         // Up a wall, a metre counts as much as the reference makes it.
         dense_up: if icon is .Some(i) { std.f64.exp2(std.f64.floor(cam.zoom)) / 65536.0 * i.ratio } else { 0.0 }
         ink: s.color
         lamp
-        air: shot.air
+        air: how.air
         far
         px: fit.device() / far
     }
@@ -222,13 +264,30 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
             if list.mark() == from { continue }
             let flat = mat.inverse()
             let skin = shell.skin(texels.after(flat), nx / len, ny / len, 1.0 / len, 1.0, mut list)
-            list.skinned(from, shot.air.through(lamp.lit(topping, nx / len, ny / len, 1.0 / len, 1.0), far), nearness_of(flat), skin)
+            list.skinned(from, how.air.through(lamp.lit(topping, nx / len, ny / len, 1.0 / len, 1.0), far), nearness_of(flat), skin)
         }
     } else if rig.eye > eaves { shell.lid(src, s, bent, eaves, topping, 1.0, texels, clip, fit.device(), mut list) }
     // From below, a floor in the air shows too.
     if rig.eye < s.base_m { shell.lid(src, s, bent, s.base_m, s.color, -1.0, texels, clip, fit.device(), mut list) }
     if shell.belts.is_empty() { return }
-    for part in s.from..s.to { if bent.is_empty() { shell.walls(src.part(part), mut list) } else { shell.walls(bent[part - s.from].view_of(), mut list) } }
+    for part in s.from..s.to {
+        let ring = if bent.is_empty() { src.part(part) } else { bent[part - s.from].view_of() }
+        if how.patterned && how.cut is .Some(side) { shell.cut_walls(ring, s.bounds.within(fit.clip), fit.to_world, side, mut list) } else { shell.walls(ring, fit.clip, mut list) }
+    }
+}
+
+/// Adds the walls along `ring`, in tiles that are `side` of the world wide. Pictures start anew in each of them.
+priv fn Shell.cut_walls(h: Shell, ring: [bloodmap.tile.Pt], box: bloodmap.tile.Box2, to_world: bloodmap.gfx.Mat3, side: f64, mut list: bloodmap.gfx.List) {
+    let wide = side / to_world.a
+    let (x0, y0) = (to_world.c / to_world.a, to_world.f / to_world.e)
+    for row in std.f64.floor((box.y0 + y0) / wide).to_i64()..std.f64.floor((box.y1 + y0) / wide).to_i64() + 1 {
+        for col in std.f64.floor((box.x0 + x0) / wide).to_i64()..std.f64.floor((box.x1 + x0) / wide).to_i64() + 1 {
+            let tile = bloodmap.tile.Box2 { x0: col.to_f64() * wide - x0, y0: row.to_f64() * wide - y0, x1: (col + 1).to_f64() * wide - x0, y1: (row + 1).to_f64() * wide - y0 }
+            let wider = tile.grow(h.margin)
+            let piece = banded(banded(ring, wider.x0, wider.x1, false).view_of(), wider.y0, wider.y1, true)
+            if piece.len() > 3 { h.walls_in(piece.view_of(), ring, tile.within(h.clip), wider, mut list) }
+        }
+    }
 }
 
 /// How near a face is whose device pixels `flat` maps back.
@@ -262,14 +321,23 @@ priv fn Shell.ground(h: Shell, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
 const CLOSE: f64 = 0.1
 
 /// Adds the walls along one ring.
-priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], mut list: bloodmap.gfx.List) {
+priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, mut list: bloodmap.gfx.List) { h.walls_in(ring, ring, clip, clip, mut list) }
+
+/// Adds the walls in `clip` along `ring`, which is what `box` leaves of `whole`.
+priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, box: bloodmap.tile.Box2, mut list: bloodmap.gfx.List) {
     let foot = h.rig.foot
     let bottom = h.belts[0].from
     let gone = 0.0
     for i in 1..ring.len() {
+        let (before, here) = (ring[i - 1], ring[i])
+        let side = std.f64.hypot(here.x - before.x, here.y - before.y)
+        // Where the ring was cut there is no wall.
+        let on_border = (before.x == here.x && (here.x == box.x0 || here.x == box.x1)) || (before.y == here.y && (here.y == box.y0 || here.y == box.y1))
+        if on_border && h.margin > 0.0 { continue }
         let start = gone
-        gone += std.f64.hypot(ring[i].x - ring[i - 1].x, ring[i].y - ring[i - 1].y)
-        let .Some((a, b)) = trimmed(h.clip, ring[i - 1], ring[i]) else { continue }
+        gone += side
+        let .Some((a, b)) = trimmed(clip, before, here) else { continue }
+        if on_border && !on_side(whole, bloodmap.tile.Pt { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }) { continue }
         let len = std.f64.hypot(b.x - a.x, b.y - a.y)
         if len * h.px < 0.1 { continue }
         // Rings run with the inside on the right of a y-down plane, so this points out.
@@ -306,11 +374,12 @@ priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], mut list: bloodmap.gfx.L
             let dy = (b.y - a.y) / len
             let m = h.rig.mat
             let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
-            let at = start + std.f64.hypot(a.x - ring[i - 1].x, a.y - ring[i - 1].y)
-            // The picture starts with the ring and the ground, at what it shows in the corner of the tile.
+            // The picture starts with the ring and the ground, at what it shows in the corner of the tile. It runs along
+            // each wall from left to right, seen from outside, and that is against the ring.
+            let at = start + side - std.f64.hypot(a.x - before.x, a.y - before.y)
             let (u, v) = h.texels.apply((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
             let (u0, v0) = (std.f64.floor(u / h.tile) * h.tile, std.f64.floor(v / h.tile) * h.tile)
-            inv = bloodmap.gfx.Mat3 { a: h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
+            inv = bloodmap.gfx.Mat3 { a: -h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
         }
         let left = q
         let right = p

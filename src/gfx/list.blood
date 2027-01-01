@@ -64,7 +64,15 @@ pub struct Glow {
     pub down: (f64, f64, f64)
     pub sun: (f64, f64, f64)
     pub strength: f64
+    pub sky: Option<Dome> = .None
 }
+
+/// The sky that someone in the air around a ball sees: whole where a ray only just misses the ground, and gone
+/// where it leaves the air. It has the `horizon`'s colour at the edge of the ground, and `fade` less of that
+/// with every pixel away from there, of which there are `lean` to each that a ray is further up. Around a ball that is turning into a flat map, `flat` of 1 is the
+/// sky of that map, which begins where `level.0 x + level.1 y + level.2` is 0 and grows above.
+@derive(Copy)
+pub struct Dome { pub sky: bloodmap.color.Rgba, pub horizon: bloodmap.color.Rgba, pub fade: f64, pub lean: f64, pub strength: f64, pub flat: f64, pub level: (f64, f64, f64) }
 
 @derive(Copy)
 pub enum Cmd {
@@ -398,7 +406,41 @@ pub fn List.append(mut l: List, other: List) {
 }
 
 /// A picture to draw from. Pixels are premultiplied RGBA with red in the low byte.
-pub struct Texture { pub w: u64, pub h: u64, pub px: Vec<u32> }
+pub struct Texture {
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u32>
+    /// Ever smaller copies, each half as large as the one before, for showing it from afar. None if it is never small.
+    pub halves: Vec<Texture> = []
+}
+
+/// The average of four premultiplied pixels.
+@overflow(wrap)
+pub fn blended(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let rb = (a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x20002
+    let ga = ((a >> 8) & 0xff00ff) + ((b >> 8) & 0xff00ff) + ((c >> 8) & 0xff00ff) + ((d >> 8) & 0xff00ff) + 0x20002
+    ((rb >> 2) & 0xff00ff) | (((ga >> 2) & 0xff00ff) << 8)
+}
+
+/// How many smaller copies a texture gets.
+const HALVES: u64 = 5
+
+/// The same with smaller copies.
+pub fn Texture.halved(move t: Texture) -> Texture {
+    for k in 0..HALVES {
+        let up = if k == 0 { t } else { t.halves[k - 1] }
+        let w = up.w / 2
+        let h = up.h / 2
+        if w < 4 || h < 4 { break }
+        let px: Vec<u32> = Vec.with_capacity(w * h)
+        for y in 0..h {
+            let at = y * 2 * up.w
+            for x in 0..w { px.push(blended(up.px[at + x * 2], up.px[at + x * 2 + 1], up.px[at + up.w + x * 2], up.px[at + up.w + x * 2 + 1])) }
+        }
+        t.halves.push(Texture { w, h, px })
+    }
+    t
+}
 
 /// Takes a picture with straight alpha, 4 bytes per pixel.
 pub fn Texture.from_rgba(w: u64, h: u64, rgba: [u8]) -> Texture {
