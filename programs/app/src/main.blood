@@ -44,6 +44,8 @@ priv struct State {
     asks: Option<(f64, f64)> = .None
     /// Whether the world is to become a globe or flat, when somebody just asked for that.
     globe: Option<bool> = .None
+    /// What keeps the map from opening. Empty once it is open.
+    trouble: str = "opening"
     /// Where a button went down.
     pressed_x: f64 = 0.0
     pressed_y: f64 = 0.0
@@ -113,6 +115,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(x, decimals) }
 
 priv fn readout(s: State) -> str {
+    if !s.trouble.is_empty() { return s.trouble.clone() }
     let c = s.cam
     let at = "${fixed(c.lat, 5)}, ${fixed(c.lng, 5)}  z ${fixed(c.zoom, 2)}  ${fixed(s.ms, 0)} ms"
     if s.waiting > 0 { "$at  loading ${s.waiting}" } else { at }
@@ -175,10 +178,11 @@ priv fn window_loop(
     mut sh: ui.Window,
     move first: State,
     events: std.sync.Channel<Event>,
+    begins: std.sync.Channel<Begin>,
     shots: std.sync.Channel<Shot>,
     snapshot: str,
     fly: f64,
-) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
     let s = move first
     let flight = Flight.new(s.cam, fly)
     let scene = ui.Scene.new<Msg>(s.cam.width.to_f32(), s.cam.height.to_f32())
@@ -188,20 +192,36 @@ priv fn window_loop(
     // The picture changes though nobody touches anything.
     let busy = false
     loop {
+        if move begins.try_recv() is .Ok(b) {
+            match move b {
+                .At(cam) => {
+                    s.cam = cam
+                    s.trouble = ""
+                    flight = Flight.new(s.cam, fly)
+                }
+                .Trouble(what) => {
+                    // Without anybody there to see it, it is better to give up.
+                    if fly > 0.0 || !snapshot.is_empty() { return complain(what) }
+                    std.sys.Stdio.eprintln("bloodmap: $what")
+                    s.trouble = what
+                }
+            }
+            scene.invalidate()
+        }
         let px = sh.pixel_size()
         let vp = scene.slab.v.vp()
         if vp.w >= 1.0 && vp.h >= 1.0 && px.w > 0 {
             s.cam = bloodmap.scene.Camera { width: vp.w.to_u64(), height: vp.h.to_u64(), scale: px.w.to_f64() / vp.w.to_f64(), ..s.cam }
         }
-        if fly > 0.0 {
+        if fly > 0.0 && s.trouble.is_empty() {
             s.cam = flight.camera(s.cam)
             if flight.is_over() {
                 std.sys.Stdio.eprintln(flight.report())
-                return
+                return 0
             }
         }
         let fresh = if asked is .Some(c) { same(c, s.cam) } else { false }
-        if !fresh {
+        if !fresh && s.trouble.is_empty() {
             asked = .Some(s.cam)
             let _ = events.send(.Look(s.cam))
         }
@@ -221,6 +241,7 @@ priv fn window_loop(
             s.waiting = shot.waiting
             s.round = shot.round
             s.about = shot.about
+            s.credit = shot.credit
             busy = shot.moving
             shown = .Some(shot.cam)
             scene.invalidate()
@@ -231,11 +252,11 @@ priv fn window_loop(
         let settled = !busy && s.waiting == 0 && (if shown is .Some(c) { same(c, s.cam) } else { false })
         if settled && s.ready && !snapshot.is_empty() {
             let _ = sh.screenshot(snapshot)
-            return
+            return 0
         }
         s.ready = settled
         let wait: u64 = if settled && fly <= 0.0 { 250 } else { 4 }
-        if !sh.poll_inputs_with(wait, mut ev, mut scene, mut s, ui.OutlineText {}, draw, on) || scene.quit { return }
+        if !sh.poll_inputs_with(wait, mut ev, mut scene, mut s, ui.OutlineText {}, draw, on) || scene.quit { return 0 }
     }
 }
 
@@ -294,41 +315,49 @@ pub fn main() -> u8 {
                     try {
                         let o = cli.parse<Open>(std.os.args())?
                         let fly = bloodmap.host.number(o.fly, "--fly")?
-                        let engine = bloodmap.host.Engine.open(o.style)?
-                        engine.world.dressed = true
-                        if o.globe { engine.set_globe(true) }
-                        for n in engine.notes { std.sys.Stdio.eprintln("note: $n") }
                         let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
-                        let cam = look.camera(engine.world.style, 1200, 800, 2.0)?
-                        let markers = bloodmap.host.number(o.markers, "--markers")?.to_u64()
-                        if markers > 0 { scatter(mut engine, markers) }
-                        let s = State { cam, credit: credits(engine.world.style) }
+                        let start = Start { url: o.style.clone(), look, globe: o.globe, markers: bloodmap.host.number(o.markers, "--markers")?.to_u64() }
+                        let s = State { cam: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 1200, height: 800, scale: 2.0 }, credit: "" }
                         let sh = ui.Window.open(1200.0, 800.0, "Blood Map", .Light, .Standard { min_w_pt: 320.0, min_h_pt: 240.0 })
                         if !sh.is_open() { return 2 }
                         let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
-                        let wishes: std.sync.Channel<Wish> = std.sync.Channel.unbounded()
+                        let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+                        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+                        let letters: std.sync.Channel<Job> = std.sync.Channel.unbounded()
                         let shots: std.sync.Channel<Shot> = std.sync.Channel.new(1)
+                        let begins: std.sync.Channel<Begin> = std.sync.Channel.unbounded()
                         let engines: std.sync.Channel<bloodmap.host.Engine> = std.sync.Channel.new(1)
-                        let _ = engines.send(move engine)
+                        let code: u8 = 0
                         scope {
-                            let drawing = fork { draw_loop(engines, events, wishes, shots) }
-                            let loading = fork { load_loop(wishes, events) }
-                            window_loop(mut sh, move s, events, shots, o.snapshot, fly)
+                            let opening = fork { open_loop(start, engines, begins, events) }
+                            let drawing = fork { draw_loop(engines, events, errands, shots) }
+                            let sharing = fork { hand_out(errands, jobs, letters, events) }
+                            let writing = fork { load_loop(letters, errands) }
+                            let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }
+                            code = window_loop(mut sh, move s, events, begins, shots, o.snapshot, fly)
+                            std.sync.Channel.close(engines)
                             std.sync.Channel.close(events)
-                            std.sync.Channel.close(wishes)
+                            std.sync.Channel.close(errands)
+                            std.sync.Channel.close(jobs)
+                            std.sync.Channel.close(letters)
                             std.sync.Channel.close(shots)
+                            opening.cancel()
                             drawing.cancel()
+                            sharing.cancel()
+                            writing.cancel()
                             loading.cancel()
                         }
                         std.sync.Channel.release(move engines)
+                        std.sync.Channel.release(move begins)
                         std.sync.Channel.release(move events)
-                        std.sync.Channel.release(move wishes)
+                        std.sync.Channel.release(move errands)
+                        std.sync.Channel.release(move jobs)
+                        std.sync.Channel.release(move letters)
                         std.sync.Channel.release(move shots)
                         sh.close()
-                        0
+                        code
                     } catch {
                         bloodmap.host.BadArgument { what } => complain(what),
-                        bloodmap.host.LoadError { url, why } => complain("$url: $why"),
                         u => cli.report(u),
                     }
                 }

@@ -50,12 +50,19 @@ pub layer Cached(move dir: str): bloodmap.host.Files needs { http.Client, std.sy
                     // 204 means there is nothing in it, which is an answer too.
                     if r.status == 200 || r.status == 204 {
                         found[i] = .Some(r.body.clone())
-                        if !dir.is_empty() && how != .Never { save(slots[i], r.body) }
+                        if !dir.is_empty() && how != .Never && how != .Newer { save(slots[i], r.body) }
                     } else {
                         errors[i] = "HTTP ${r.status}"
                     }
                 }
                 .Err(e) => { errors[i] = e.describe() }
+            }
+            if how == .Newer {
+                // Without a copy, or with one that says the same, there is no news.
+                let copy: Option<Vec<u8>> = try std.sys.Fs.read(slots[i])
+                let old = copy ?? []
+                let same = old.is_empty() || (if found[i] is .Some(b) { b == old } else { true })
+                if same { found[i] = .None } else if found[i] is .Some(b) { save(slots[i], b) }
             }
             if found[i].is_none() && how == .Current && !dir.is_empty() { found[i] = try std.sys.Fs.read(slots[i]) }
         }

@@ -227,7 +227,7 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
                     let text = if s.starts_with("local://") { bloodmap.host.Files.load([s], .Fixed) } else { [] }
                     let made: Option<bloodmap.style.Style> = if text.is_empty() { try bloodmap.style.read(std.bytes.of_str("$a")) } else if text[0] is .Ok(t) { try bloodmap.style.read(t) } else { .None }
                     if made is .Some(style) {
-                        let next: Option<bloodmap.host.Engine> = try bloodmap.host.Engine.with_style("$dir/style.json", style, cam.scale)
+                        let next: Option<bloodmap.host.Engine> = .Some(bloodmap.host.Engine.around("$dir/style.json", style, cam.scale))
                         match move next {
                             .Some(n) => { e = move n }
                             .None => ()

@@ -2,14 +2,13 @@
 /// in a style document.
 namespace bloodmap.host
 
-pub enum ControlError { NoLayer { id: str }, NoSource { name: str }, Bad { what: str }, Load(LoadError) }
+pub enum ControlError { NoLayer { id: str }, NoSource { name: str }, Bad { what: str } }
 
 pub fn ControlError.message(e: ControlError) -> str {
     match e {
         .NoLayer(id) => "there is no layer `$id`"
         .NoSource(name) => "there is no source `$name`"
         .Bad(what) => "$what is not supported"
-        .Load(l) => "${l.url}: ${l.why}"
     }
 }
 
@@ -32,23 +31,20 @@ priv fn Engine.resift(mut e: Engine, source: str, serial: u64) {
     e.world.tiles.for_each_mut { k, t => if k.starts_with("$source/") { bloodmap.scene.sort_out(mut t, source, sifts.view_of()) } }
 }
 
-/// Adds a source, loading what it needs before its first tile.
-pub fn Engine.add_source(mut e: Engine, name: str, j: std.json.Value) needs { Files } fails { ControlError } {
+/// Adds a source. What it needs is loaded with the next picture.
+pub fn Engine.add_source(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
     let s = bloodmap.style.Source.from_json(name, j) catch { u => fail .Bad(u.what) }
     e.remove_source(name)
     e.world.style.sources.push(move s)
-    e.open_source(e.world.style.sources.len() - 1) catch { l => fail .Load(l) }
+    e.expect(e.world.style.sources.len() - 1)
 }
 
 /// Removes a source with its tiles. Layers that use it stay and show nothing.
 pub fn Engine.remove_source(mut e: Engine, name: str) {
     let .Some(i) = e.world.style.sources.find_index({ s => s.name == name }) else { return }
     let _ = try e.world.style.sources.remove(i)
-    e.world.tiles.retain({ k, _ => !k.starts_with("$name/") })
-    let old: Vec<str> = [k.clone() for k in e.world.reliefs.keys() if k.starts_with("$name/")]
-    for k in old { e.world.drop_dem(k) }
-    let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if k.starts_with("$name/")]
-    for k in gone { if e.world.rasters.remove(k) is .Some(at) { e.drop_texture(at) } }
+    e.forget_tiles(name)
+    e.stop_opening(name)
     if e.world.pictures.remove(name) is .Some(at) { e.drop_texture(at) }
     e.films.retain({ p => p.source != name })
 }
@@ -57,6 +53,7 @@ pub fn Engine.remove_source(mut e: Engine, name: str) {
 pub fn Engine.set_data(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
     let .Some(i) = e.world.style.sources.find_index({ s => s.name == name && s.kind is .GeoJson }) else { fail .NoSource(name.clone()) }
     let s = e.world.style.sources[i].clone()
+    e.stop_opening(name)
     e.take_geojson(s, j)
 }
 
@@ -240,9 +237,6 @@ test "layers, filters and state change while the map is up" {
         "layers":[{"id":"dots","type":"circle","source":"p","filter":["==",["get","a"],1]}]}"##)
     let style = bloodmap.style.read(bytes) catch { _ => fail std.Malformed { at: 0 } }
     let e = Engine.around("", move style)
-    provide { Files.Fixture(Map.new()) } {
-        e.open_source(0) catch { _ => fail std.Malformed { at: 0 } }
-    }
     let key = "p/0/0/0"
     let serial = e.world.style.layers[0].serial
     assert e.world.tiles.get(key)?.picks.get_cloned(serial) == .Some([0])
