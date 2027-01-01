@@ -35,6 +35,7 @@ priv fn Engine.resift(mut e: Engine, source: str, serial: u64) {
 pub fn Engine.add_source(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
     let s = bloodmap.style.Source.from_json(name, j) catch { u => fail .Bad(u.what) }
     e.remove_source(name)
+    s.chart = e.world.style.chart()
     e.world.style.sources.push(move s)
     e.expect(e.world.style.sources.len() - 1)
 }
@@ -215,6 +216,16 @@ pub fn Engine.set_terrain(mut e: Engine, j: std.json.Value) fails { ControlError
 pub fn Engine.set_projection(mut e: Engine, j: std.json.Value) {
     let notes: Vec<str> = []
     e.world.style.projection = bloodmap.style.read_projection(.Some(j), mut notes)
+    let chart = e.world.style.chart()
+    for i in 0..e.world.style.sources.len() {
+        if e.world.style.sources[i].chart == chart { continue }
+        // Every place is somewhere else on the new chart.
+        let name = e.world.style.sources[i].name.clone()
+        e.world.style.sources[i].chart = chart
+        e.forget_tiles(name)
+        e.stop_opening(name)
+        e.expect(i)
+    }
     e.notes.append_move(notes)
 }
 

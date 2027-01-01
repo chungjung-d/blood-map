@@ -35,6 +35,7 @@ pub fn Look.camera(l: Look, style: bloodmap.style.Style, width: u64, height: u64
         // The height belongs to the style's own centre.
         altitude: if l.center.is_empty() { style.altitude } else { 0.0 }
         width, height, scale
+        chart: style.chart()
     }.sane()
 }
 

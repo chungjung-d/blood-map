@@ -16,9 +16,10 @@ pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool 
 /// The tiles of `s` that cover what `on` shows, nearest first, without those outside its bounds.
 pub fn covered(s: bloodmap.style.Source, on: Stage) -> Vec<TileId> {
     let all = on.cover(s.tile_size, s.min_zoom, s.max_zoom, s.kind is .Raster || s.kind is .Dem)
+    if !s.chart.repeats() { all.retain({ t => t.x >= 0 && t.x.to_f64() < std.f64.exp2(t.z.to_f64()) }) }
     let .Some((west, south, east, north)) = s.bounds else { return all }
-    let a = bloodmap.tile.mercator(west, north)
-    let b = bloodmap.tile.mercator(east, south)
+    let a = bloodmap.tile.place(s.chart, west, north)
+    let b = bloodmap.tile.place(s.chart, east, south)
     let out: Vec<TileId> = []
     for t in all {
         let n = std.f64.exp2(t.z.to_f64())
@@ -91,6 +92,7 @@ pub struct Fit {
     pub unit: f64
     /// Device pixels per CSS pixel.
     pub scale: f64
+    pub chart: bloodmap.style.Chart = .Mercator
 }
 
 /// Device pixels per tile unit at the centre of the view.
@@ -105,7 +107,7 @@ pub fn Fit.new(p: Place, extent: f64, cam: Camera, ground: bloodmap.gfx.Mat3, se
         x1: std.f64.min((seen.x1 - to_world.c) / to_world.a, clip.x1),
         y1: std.f64.min((seen.y1 - to_world.f) / to_world.e, clip.y1),
     }
-    Fit { mat: ground.after(to_world), to_world, clip, view, unit: cam.world() * to_world.a, scale: cam.scale }
+    Fit { mat: ground.after(to_world), to_world, clip, view, unit: cam.world() * to_world.a, scale: cam.scale, chart: cam.chart }
 }
 
 /// How far away box `b` (tile units) is at its nearest, 1 being the centre of the view. `.None`

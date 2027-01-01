@@ -1,0 +1,27 @@
+/// How degrees become places on the square that the world is drawn on.
+namespace bloodmap.style
+
+@derive(Copy, Eq, Show)
+pub enum Chart {
+    /// Web Mercator, which most maps use. The world goes on to the left and the right.
+    Mercator
+    /// Degrees as they are (the projection `identity`): the square spans 90 of them to every side, each a metre long, and
+    /// there is nothing beyond.
+    Plain
+}
+
+/// The length of the equator, in metres.
+pub fn Chart.around(c: Chart) -> f64 { if c == .Plain { 180.0 } else { 40_075_016.685_578_49 } }
+
+/// How long the parallel at `lat` is, as a share of the equator.
+pub fn Chart.girth(c: Chart, lat: f64) -> f64 { if c == .Plain { 1.0 } else { std.f64.cos(std.f64.min(std.f64.abs(lat), 85.051_128_779_806_6) * std.f64.PI / 180.0) } }
+
+/// Whether the world comes again beyond its left and right edge.
+pub fn Chart.repeats(c: Chart) -> bool { c == .Mercator }
+
+/// The chart that a style asks for.
+pub fn Style.chart(s: Style) -> Chart {
+    // No other expression leads there: projections between which a map can change are all seen on a globe or on Mercator's map.
+    if s.projection is .Some(.Lit(v)) { if v.text() == "identity" { return .Plain } }
+    .Mercator
+}

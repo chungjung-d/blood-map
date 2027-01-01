@@ -21,7 +21,7 @@ pub fn Hold.grip(h: Hold, x: f64, y: f64) -> Option<bloodmap.tile.Pt> {
     if h.round < 1.0 { return c.unproject(x, if c.roll == 0.0 { std.f64.max(y, c.far_row()) } else { y }) }
     let .Some(p) = bloodmap.scene.Ball.new(c, 1.0).under(x * c.scale, y * c.scale) else { return .None }
     // The copy of the world that the camera is over.
-    let at = bloodmap.tile.mercator(c.lng, c.lat)
+    let at = bloodmap.tile.place(c.chart, c.lng, c.lat)
     .Some(bloodmap.tile.Pt { x: p.x + std.f64.round(at.x - p.x), y: p.y })
 }
 
@@ -35,7 +35,7 @@ pub fn Hold.dragged(h: Hold, held: bloodmap.tile.Pt, x: f64, y: f64) -> bloodmap
     let tries: u64 = if h.round < 1.0 { 1 } else { 6 }
     for _ in 0..tries {
         let .Some(q) = now.grip(x, y) else { return now.cam }
-        let at = bloodmap.tile.mercator(now.cam.lng, now.cam.lat)
+        let at = bloodmap.tile.place(now.cam.chart, now.cam.lng, now.cam.lat)
         let dx = held.x - q.x
         if h.round >= 1.0 { dx -= std.f64.round(dx) }
         now.cam = h.kept(now.cam.at(bloodmap.tile.Pt { x: at.x + dx, y: std.f64.clamp(at.y + held.y - q.y, 0.02, 0.98) }))

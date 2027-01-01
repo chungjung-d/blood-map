@@ -72,7 +72,7 @@ pub struct Ball {
 
 pub fn Ball.new(cam: Camera, round: f64) -> Ball {
     let ws = cam.world()
-    let at = bloodmap.tile.mercator(cam.lng, cam.lat)
+    let at = bloodmap.tile.place(cam.chart, cam.lng, cam.lat)
     let g = cam.matrix(0.0)
     let up = cam.matrix(1.0)
     // The poles themselves have no east and south.
@@ -250,7 +250,7 @@ pub fn World.roundness(w: World, cam: Camera) -> f64 {
 /// How many pixels a pixel of the map becomes on the ball where it is largest on screen.
 pub fn Stage.widest(s: Stage) -> f64 {
     let .Some(b) = s.ball else { return 1.0 }
-    let at = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let at = bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
     let most = 1.0
     for i in 0..33u64 {
         let y = s.seen.y0 + (s.seen.y1 - s.seen.y0) * i.to_f64() / 32.0
@@ -298,7 +298,8 @@ priv fn ball_like(name: str, zoom: f64) -> f64 {
 }
 
 /// The ground as `cam` sees it, with whatever elevation has arrived.
-pub fn World.stage(w: World, cam0: Camera) -> Stage {
+pub fn World.stage(w: World, cam1: Camera) -> Stage {
+    let cam0 = Camera { chart: w.style.chart(), ..cam1 }
     let round = w.roundness(cam0.sane())
     let cam = if round > 0.0 { cam0.sane() } else { cam0.sane().inside() }
     let terrain = if w.style.terrain is .Some((source, lift)) { lift > 0.0 && w.source(source).is_some() } else { false }
@@ -316,7 +317,7 @@ pub fn World.stage(w: World, cam0: Camera) -> Stage {
         if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
     }
     land.levels.sort_by { a, b => b.cmp(a) }
-    out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.mercator(cam.lng, cam.lat)) ?? 0.0 }
+    out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)) ?? 0.0 }
     // From inside a mountain there is nothing to see.
     let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.base)
     if up is .Some(higher) {
@@ -401,7 +402,7 @@ pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
     let (sb, cb) = std.f64.sin_cos(s.cam.bearing * std.f64.PI / 180.0)
     let (sp, cp) = std.f64.sin_cos(s.cam.pitch * std.f64.PI / 180.0)
     let far = s.cam.distance()
-    let at = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let at = bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
     let ws = s.cam.world()
     let dx = at.x - sb * far * sp / ws - p.x
     let dy = at.y + cb * far * sp / ws - p.y
@@ -434,7 +435,7 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
     let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size)
     let level = if even { ideal + 0.5 } else { ideal }
     let (reach, top) = b.cap()
-    let middle = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
+    let middle = bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
     let own = s.cam.girth()
     let width = s.cam.width.to_f64() * s.cam.scale
     let height = s.cam.height.to_f64() * s.cam.scale
@@ -542,7 +543,7 @@ priv fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) < by }
 test "a ball touches the map at the centre, and falls away from it" {
     let cam = Camera { lng: 126.978, lat: 37.5665, zoom: 3.0, bearing: 20.0, pitch: 40.0, width: 800, height: 600, scale: 2.0 }
     let b = Ball.new(cam, 1.0)
-    let p = bloodmap.tile.mercator(cam.lng, cam.lat)
+    let p = bloodmap.tile.place(cam.chart, cam.lng, cam.lat)
     let flat = cam.matrix(0.0)
     let mat = b.near(p, 0.0)
     let (x, y) = mat.apply(p.x, p.y)
@@ -553,7 +554,7 @@ test "a ball touches the map at the centre, and falls away from it" {
     let (r, s) = flat.apply(q.x, q.y)
     assert close(u, r, 1.0e-4) && close(v, s, 1.0e-4)
     // The other side of the world is out of sight.
-    assert b.faces(p) && !b.faces(bloodmap.tile.mercator(cam.lng + 180.0, -cam.lat))
+    assert b.faces(p) && !b.faces(bloodmap.tile.place(cam.chart, cam.lng + 180.0, -cam.lat))
 }
 
 test "the ball under a pixel is where that pixel shows it" {

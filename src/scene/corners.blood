@@ -4,8 +4,8 @@ namespace bloodmap.scene
 /// Tile units per metre in the middle of `b`.
 pub fn Fit.per_metre(fit: Fit, b: bloodmap.tile.Box2) -> f64 {
     let y = (b.y0 + b.y1) / 2.0 * fit.to_world.e + fit.to_world.f
-    let (_, lat) = bloodmap.tile.unmercator(bloodmap.tile.Pt { x: 0.0, y })
-    1.0 / (40_075_016.7 * std.f64.max(std.f64.cos(lat * std.f64.PI / 180.0), 0.01) * fit.to_world.a)
+    let (_, lat) = bloodmap.tile.degrees_at(fit.chart, bloodmap.tile.Pt { x: 0.0, y })
+    1.0 / (fit.chart.around() * std.f64.max(fit.chart.girth(lat), 0.01) * fit.to_world.a)
 }
 
 priv fn mid(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, t: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }

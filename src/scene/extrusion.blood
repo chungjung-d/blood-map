@@ -490,11 +490,11 @@ test "a rig knows where the camera is" {
     let s = Stage.flat(cam)
     let style = bloodmap.style.read(std.bytes.of_str("{\"version\":8,\"sources\":{},\"layers\":[]}").view_of())?
     let w = World.new(move style)
-    let (mat, rise) = s.rig(w, bloodmap.tile.mercator(cam.lng, cam.lat))
+    let (mat, rise) = s.rig(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat))
     let r = Rig.new(mat, rise)
     let up = cam.distance() * std.f64.cos(50.0 * std.f64.PI / 180.0) / cam.per_metre()
     assert std.f64.abs(r.eye - up) < 0.01
     // It is south-west of what it looks at when looking north-east.
-    let at = bloodmap.tile.mercator(cam.lng, cam.lat)
+    let at = bloodmap.tile.place(cam.chart, cam.lng, cam.lat)
     assert r.foot.x < at.x && r.foot.y > at.y
 }
