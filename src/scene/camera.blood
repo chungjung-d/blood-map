@@ -2,7 +2,7 @@
 namespace bloodmap.scene
 
 /// A viewport in CSS pixels. `scale` is device pixels per CSS pixel.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Camera {
     pub lng: f64
     pub lat: f64
@@ -67,6 +67,47 @@ pub fn Camera.sane(c: Camera) -> Camera {
 
 /// CSS pixels from the camera to what it looks at.
 pub fn Camera.distance(c: Camera) -> f64 { if c.fov == FOV { 1.5 * c.height.to_f64() } else { c.height.to_f64() / 2.0 / std.f64.tan(c.fov * std.f64.PI / 360.0) } }
+
+/// The same view with `by` more CSS pixels on every side.
+pub fn Camera.grown(c: Camera, by: u64) -> Camera {
+    if by == 0 { return c }
+    let more = (c.height + by * 2).to_f64() / c.height.to_f64()
+    Camera { width: c.width + by * 2, height: c.height + by * 2, fov: 360.0 / std.f64.PI * std.f64.atan(std.f64.tan(c.fov * std.f64.PI / 360.0) * more), ..c }
+}
+
+/// Where a picture of the map lies in a view: its top left corner, and how much larger it has become.
+@derive(Copy, Eq)
+pub struct Lie { pub x: f64, pub y: f64, pub scale: f64 }
+
+/// How a picture of what `from` sees lies in the view of `c`. `.None` unless both look straight down the same way,
+/// for then it is not a matter of moving and scaling it.
+pub fn Camera.over(c: Camera, from: Camera) -> Option<Lie> {
+    if c.pitch != 0.0 || from.pitch != 0.0 || c.bearing != from.bearing || c.roll != from.roll || c.altitude != from.altitude { return .None }
+    let scale = std.f64.exp2(c.zoom - from.zoom)
+    let here = bloodmap.tile.mercator(c.lng, c.lat)
+    let there = bloodmap.tile.mercator(from.lng, from.lat)
+    let dx = there.x - here.x
+    let dy = (there.y - here.y) * c.world()
+    dx = (dx - std.f64.round(dx)) * c.world()
+    let (sin, cos) = std.f64.sin_cos(-(c.bearing + c.roll) * std.f64.PI / 180.0)
+    let (mx, my) = c.middle()
+    let (fx, fy) = from.middle()
+    .Some(Lie { x: mx + dx * cos - dy * sin - fx * scale, y: my + dx * sin + dy * cos - fy * scale, scale })
+}
+
+test "where an older picture lies" {
+    let a = Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, bearing: 30.0, width: 900, height: 600, scale: 2.0 }
+    let b = Camera { lng: 126.981, lat: 37.5651, zoom: 14.3, ..a }
+    let .Some(l) = b.over(a.grown(50)) else { fail std.Malformed { at: 0 } }
+    // The same place on the ground is at the same place on screen.
+    let .Some(p) = a.grown(50).unproject(300.0, 420.0) else { fail std.Malformed { at: 1 } }
+    let .Some(q) = b.unproject(l.x + 300.0 * l.scale, l.y + 420.0 * l.scale) else { fail std.Malformed { at: 2 } }
+    assert std.f64.abs(p.x - q.x) < 1.0e-10 && std.f64.abs(p.y - q.y) < 1.0e-10
+    // More to see does not change what was there.
+    let .Some(r) = a.unproject(250.0, 370.0) else { fail std.Malformed { at: 3 } }
+    assert std.f64.abs(p.x - r.x) < 1.0e-10 && std.f64.abs(a.distance() - a.grown(50).distance()) < 1.0e-6
+    assert Camera { pitch: 10.0, ..a }.over(a).is_none()
+}
 
 /// The CSS pixel that the centre of the map is on.
 pub fn Camera.middle(c: Camera) -> (f64, f64) { ((c.width.to_f64() + c.padding.left - c.padding.right) / 2.0, (c.height.to_f64() + c.padding.top - c.padding.bottom) / 2.0) }
