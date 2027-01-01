@@ -31,6 +31,26 @@ enum Core {
         return cam
     }
 
+    /// The view after `part`, from 0 to 1, of the way from one to another, and how long all of it is.
+    static func fly(_ from: [Double], _ to: [Double], _ part: Double) -> (cam: [Double], length: Double) {
+        var cam = from
+        let length = view_fly(from, from.count, to, to.count, part, &cam, cam.count)
+        return (cam, length)
+    }
+
+    static func fit(_ cam: [Double], _ round: Double, _ a: BloodMapView.Area, _ room: Double) -> [Double] {
+        var cam = cam
+        view_fit(&cam, cam.count, round, a.west, a.south, a.east, a.north, room)
+        return cam
+    }
+
+    /// `limits` are the lowest and the highest zoom level and pitch, and maybe the west, south, east and north of an area.
+    static func limit(_ cam: [Double], _ round: Double, _ limits: [Double]) -> [Double] {
+        var cam = cam
+        view_limit(&cam, cam.count, round, limits, limits.count)
+        return cam
+    }
+
     static func place(_ cam: [Double], _ round: Double, _ p: CGPoint) -> (longitude: Double, latitude: Double)? {
         var out = [0.0, 0.0]
         return view_place(cam, cam.count, round, p.x, p.y, &out, 2) == 1 ? (out[0], out[1]) : nil
@@ -541,7 +561,19 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Part of the world, in degrees. Across the 180th meridian if `east` is less than `west`.
+    public struct Area {
+        public var west, south, east, north: Double
+        public init(west: Double, south: Double, east: Double, north: Double) { (self.west, self.south, self.east, self.north) = (west, south, east, north) }
+    }
+
     public var start = Start()
+    /// How close and how far one can go.
+    public var zoomRange = -2.0...22.0 { didSet { limit() } }
+    /// How far one can tilt the map, in degrees.
+    public var maxPitch = 85.0 { didSet { limit() } }
+    /// Nothing outside of this can be looked at, unless the map is a globe: then its middle stays in there.
+    public var maxArea: Area? { didSet { limit() } }
     /// Whether the phone's fonts draw what China, Japan and Korea write, which is a lot to load. Before the view is on
     /// screen. Scripts whose letters a font has to put together are always drawn with them.
     public var drawsIdeographs = true
@@ -574,8 +606,8 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     private var pins: [Int: Pin] = [:]
     private var lastPin = 0
     private var opened = false
-    /// Where to go once the map is open.
-    private var early: Start?
+    /// What was asked for before the map was open.
+    private var early: (() -> Void)?
     private var rest: DispatchWorkItem?
     private var glide: CADisplayLink?
     private var step: ((Double) -> Bool)?
@@ -599,7 +631,8 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
             guard let self else { return }
             // Another style changes nothing about where the map is.
             if self.cam == nil { self.cam = $0 }
-            if let to = self.early { self.jump(to: to) }
+            self.limit()
+            self.early?()
             self.early = nil
             self.onOpen?()
         }
@@ -726,8 +759,9 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     /// What is at a point of the view. Hills are not taken into account here either.
     public func unproject(_ point: CGPoint) -> (longitude: Double, latitude: Double)? { cam.flatMap { Core.place($0, round, point) } }
 
-    /// Shows `new`. The map counts as moving until nothing has come for a moment.
-    private func aim(_ new: [Double]) {
+    /// Shows `wish`, or what comes closest to it that the limits allow. The map counts as moving until nothing has come for a moment.
+    private func aim(_ wish: [Double]) {
+        let new = Core.limit(wish, round, limits)
         cam = new
         behind = behind ?? CACurrentMediaTime()
         CATransaction.begin()
@@ -740,6 +774,21 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         rest = stop
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: stop)
         onMove?()
+    }
+
+    private var limits: [Double] { [zoomRange.lowerBound, zoomRange.upperBound, maxPitch] + (maxArea.map { [$0.west, $0.south, $0.east, $0.north] } ?? []) }
+
+    /// Goes back to where one may be.
+    private func limit() {
+        guard let cam, Core.limit(cam, round, limits) != cam else { return }
+        aim(cam)
+    }
+
+    /// `cam` closer by so many levels, as far as the limits allow, with what is at `p` staying there.
+    private func closer(_ cam: [Double], _ by: Double, _ p: CGPoint) -> [Double] {
+        var next = cam
+        next[2] = min(max(cam[2] + by, -2), 22)
+        return Core.zoom(cam, round, Core.limit(next, round, limits)[2] - cam[2], p)
     }
 
     /// Calls `step` with the seconds since now for every picture on screen, until it says no.
@@ -792,7 +841,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
         guard let cam else { return }
         if g.state == .began { halt() }
-        aim(Core.zoom(cam, round, log2(g.scale), g.location(in: self)))
+        aim(closer(cam, log2(g.scale), g.location(in: self)))
         g.scale = 1
     }
 
@@ -830,7 +879,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
             guard let self, let cam = self.cam else { return false }
             let k = min(t / 0.2, 1)
             let s = by * k * (2 - k)
-            self.aim(Core.zoom(cam, self.round, s - done, p))
+            self.aim(self.closer(cam, s - done, p))
             done = s
             return k < 1
         }
@@ -841,17 +890,22 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
 
     /// Goes there at once. A map that is not open yet will open there.
     public func jump(to: Start) {
-        guard let cam else {
-            early = Start(center: to.center ?? early?.center, zoom: to.zoom ?? early?.zoom, bearing: to.bearing ?? early?.bearing, pitch: to.pitch ?? early?.pitch)
-            return
-        }
+        guard let cam else { return later { $0.jump(to: to) } }
         halt()
         aim(Self.far(to, cam) + cam[5...])
     }
 
-    /// Glides there in so many seconds.
+    /// Has `does` wait for the map to be open.
+    private func later(_ does: @escaping (BloodMapView) -> Void) {
+        early = { [weak self, early] in
+            early?()
+            if let self { does(self) }
+        }
+    }
+
+    /// Glides there in so many seconds, or goes at once if the map is not open yet or the phone should move less.
     public func ease(to: Start, seconds: Double = 0.4) {
-        guard let from = cam else { return jump(to: to) }
+        guard let from = cam, !UIAccessibility.isReduceMotionEnabled else { return jump(to: to) }
         var there = Self.far(to, from)
         there[3] = from[3] + (there[3] - from[3] + 540).truncatingRemainder(dividingBy: 360) - 180
         run { [weak self] t in
@@ -863,6 +917,29 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
             self.aim(cam)
             return k < 1
         }
+    }
+
+    /// The same for places that are far: it goes up first and then down again. Without `seconds` it takes as long as is
+    /// pleasant.
+    public func fly(to: Start, seconds: Double? = nil) {
+        guard let from = cam, seconds != 0, !UIAccessibility.isReduceMotionEnabled else { return jump(to: to) }
+        let there = Core.limit(Self.far(to, from) + from[5...], round, limits)
+        let all = seconds ?? Core.fly(from, there, 0).length / 1.2
+        run { [weak self] t in
+            guard let self, let cam = self.cam else { return false }
+            let k = min(t / max(all, 0.001), 1)
+            // The view may have another size by now.
+            self.aim(Array(Core.fly(from, there, k * k * (3 - 2 * k)).cam[0..<6]) + cam[6...])
+            return k < 1
+        }
+    }
+
+    /// Flies to where all of `area` is in view, turned and tilted as it is, with `padding` points left at every edge, and no
+    /// closer than `maxZoom`.
+    public func fit(_ area: Area, padding: Double = 20, maxZoom: Double = 22, seconds: Double? = nil) {
+        guard let cam else { return later { $0.fit(area, padding: padding, maxZoom: maxZoom, seconds: 0) } }
+        let c = Core.fit(cam, round, area, padding)
+        fly(to: Start(center: (c[0], c[1]), zoom: min(c[2], maxZoom)), seconds: seconds)
     }
 
     /// Longitude, latitude, zoom, bearing and pitch of `to`, and of `cam` where it says nothing.

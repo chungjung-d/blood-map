@@ -68,6 +68,25 @@ class Core {
     return this.lend([new Float64Array(cam)], (c, n) => (this.x.view_zoom(c, n / 8, round, by, x, y), this.numbers(c, 8)))
   }
 
+  /** The view after `part`, from 0 to 1, of the way from one to another, and how long all of it is. */
+  fly(from, to, part) {
+    return this.lend([new Float64Array(from), new Float64Array(to), new Float64Array(from)], (a, n, b, m, out, size) => {
+      const length = this.x.view_fly(a, n / 8, b, m / 8, part, out, size / 8)
+      return { cam: this.numbers(out, 8), length }
+    })
+  }
+
+  /** The closest view of all between `[[west, south], [east, north]]`, with `room` pixels left at every edge. */
+  fit(cam, round, [[west, south], [east, north]], room) {
+    return this.lend([new Float64Array(cam)], (c, n) => (this.x.view_fit(c, n / 8, round, west, south, east, north, room), this.numbers(c, 8)))
+  }
+
+  /** The view within `limits`: the lowest and the highest zoom level and pitch, and maybe the west, south, east and north of
+   * an area. */
+  limit(cam, round, limits) {
+    return this.lend([new Float64Array(cam), new Float64Array(limits)], (c, n, l, m) => (this.x.view_limit(c, n / 8, round, l, m / 8), this.numbers(c, 8)))
+  }
+
   /** A 3 by 3 matrix, row by row, that lays the picture of `seen` (drawn `margin` pixels larger all around) into `cam`. */
   over(cam, seen, margin, round) {
     return this.lend([new Float64Array(cam), new Float64Array(seen), 72], (c, n, s, m, out, size) =>

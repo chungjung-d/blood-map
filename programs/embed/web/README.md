@@ -26,6 +26,19 @@ The element needs a height. There is no CSS to load and nothing else to install.
 It is young: version numbers below 1.0 may change what is here. What of the style specification it covers is in the
 [README of the repository](https://github.com/chungjung-d/blood-map#what-it-covers).
 
+## Moving the map
+
+```js
+map.jumpTo({ center: [126.978, 37.5665], bearing: 30 }) // what is left out stays
+map.easeTo({ pitch: 60 }, 800)
+map.flyTo({ center: [-122.42, 37.77], zoom: 12 }) // up, across and down again
+map.fitBounds([[126.76, 37.42], [127.19, 37.71]], { padding: 40 })
+```
+
+`minZoom`, `maxZoom`, `maxPitch` and `maxBounds` among the options, or given to `setLimits` later, say how far one can go,
+and with `interactive: false` only the page moves the map. On screens whose owner has asked for less to move it goes
+everywhere at once.
+
 ## Changing the map
 
 `map.change` takes what is in the [types](blood-map.d.ts), with values as in the style specification:

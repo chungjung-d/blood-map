@@ -232,6 +232,32 @@ CORE(void, zoom)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdouble
     (*env)->SetDoubleArrayRegion(env, cam, 0, 8, v);
 }
 
+CORE(jdouble, fly)(JNIEnv *env, jclass c, jdoubleArray from, jdoubleArray to, jdouble part, jdoubleArray cam) {
+    jdouble a[8], b[8], v[8];
+    (*env)->GetDoubleArrayRegion(env, from, 0, 8, a);
+    (*env)->GetDoubleArrayRegion(env, to, 0, 8, b);
+    jdouble length = view_fly(a, 8, b, 8, part, v, 8);
+    (*env)->SetDoubleArrayRegion(env, cam, 0, 8, v);
+    return length;
+}
+
+CORE(void, fit)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdouble west, jdouble south, jdouble east, jdouble north, jdouble room) {
+    jdouble v[8];
+    (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);
+    view_fit(v, 8, round, west, south, east, north, room);
+    (*env)->SetDoubleArrayRegion(env, cam, 0, 8, v);
+}
+
+CORE(void, limit)(JNIEnv *env, jclass c, jdoubleArray cam, jdouble round, jdoubleArray limits) {
+    jdouble v[8], l[7];
+    jsize n = (*env)->GetArrayLength(env, limits);
+    if (n > 7) n = 7;
+    (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);
+    (*env)->GetDoubleArrayRegion(env, limits, 0, n, l);
+    view_limit(v, 8, round, l, (size_t)n);
+    (*env)->SetDoubleArrayRegion(env, cam, 0, 8, v);
+}
+
 CORE(jboolean, over)(JNIEnv *env, jclass c, jdoubleArray cam, jdoubleArray seen, jdouble margin, jdouble round, jdoubleArray out) {
     jdouble v[8], s[8], m[9];
     (*env)->GetDoubleArrayRegion(env, cam, 0, 8, v);

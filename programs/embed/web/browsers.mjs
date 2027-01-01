@@ -189,6 +189,63 @@ async function keys(page) {
   assert.equal(await page.evaluate(() => map.featuresAt(300, 150).then(all => all.length)), 1)
 }
 
+/** A map within limits, which goes to places by itself. */
+async function travels(page) {
+  await page.goto(home)
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    window.map = new BloodMap(document.querySelector('#map'), { style: 'style.json', minZoom: 2, maxZoom: 5, maxBounds: [[-60, -50], [120, 70]] })
+    map.fitBounds([[10, 10], [30, 20]], { padding: 50 })
+    await map.ready
+    /** Resolves when the map stays where it is. */
+    window.still = async () => {
+      for (let last; last !== JSON.stringify(map.view); await new Promise(done => setTimeout(done, 300))) last = JSON.stringify(map.view)
+      return map.view
+    }
+  })
+  const first = await page.evaluate(() => [map.project([10, 20]), map.project([30, 10])])
+  assert.ok(Math.abs(first[0][0] + first[1][0] - 400) < 1 && first[0][0] > 49 && first[1][0] < 351, `${first}`)
+  const view = target => page.evaluate(target => (map.jumpTo(target), map.view), target)
+  assert.equal((await view({ center: [30, 10], zoom: 0 })).zoom, 2)
+  assert.equal((await view({ zoom: 9 })).zoom, 5)
+  assert.ok((await view({ center: [170, 0] })).center[0] < 120)
+  // The place under the wheel stays there, also at the end of the scale.
+  await view({ center: [30, 10], zoom: 4.9 })
+  const place = await page.evaluate(() => map.unproject([100, 80]))
+  await page.mouse.move(100, 80)
+  await page.mouse.wheel(0, -240)
+  assert.equal((await page.evaluate(() => still())).zoom, 5)
+  close(await page.evaluate(place => map.project(place), place), [100, 80])
+  // A flight goes up on its way.
+  await view({ center: [-40, 0], zoom: 5 })
+  const least = await page.evaluate(async () => {
+    let least = 9
+    const see = () => (least = Math.min(least, map.view.zoom))
+    map.addEventListener('move', see)
+    map.flyTo({ center: [100, 30], zoom: 4 }, 600)
+    await still()
+    return least
+  })
+  assert.ok(least < 3.5, `zoom ${least}`)
+  const { center, zoom } = await page.evaluate(() => map.view)
+  close([...center, zoom], [100, 30, 4], 1e-9)
+  await page.evaluate(() => map.remove())
+  // One that nobody can move.
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    window.map = new BloodMap(document.querySelector('#map'), { style: 'style.json', interactive: false })
+    map.addEventListener('click', e => (window.clicked = e.detail))
+    await map.ready
+  })
+  await page.mouse.move(300, 200)
+  await page.mouse.wheel(0, -240)
+  await page.mouse.down()
+  await page.mouse.move(200, 200, { steps: 5 })
+  await page.mouse.up()
+  const kept = await page.evaluate(() => still())
+  assert.deepEqual([kept.center, kept.zoom], [[0, 0], 1])
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -226,6 +283,7 @@ for (const name of process.argv.slice(2)) {
     await page.close()
   }
   await keys(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }

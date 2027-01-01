@@ -1,0 +1,191 @@
+/// Ways from one view to another, views that show all of an area, and limits for where views may go.
+namespace bloodmap.host
+
+/// A way from one view to another. If that is far it goes up first and then down again, for the ground not to race by:
+/// the shortest way there is when zooming counts as a way like moving, as J. van Wijk and W. Nuij worked out in "Smooth
+/// and efficient zooming and panning" (2003).
+@derive(Copy)
+pub struct Travel {
+    from: bloodmap.scene.Camera
+    to: bloodmap.scene.Camera
+    a: bloodmap.tile.Pt
+    b: bloodmap.tile.Pt
+    /// How far the places are apart, in widths of the view at the start; 0 if they are as good as the same.
+    far: f64
+    /// Where on the curve it starts.
+    start: f64
+    /// How long it is. A second for each 1.2 of this is a pleasant pace.
+    pub length: f64
+}
+
+/// How much zooming counts against moving. This is what people liked best.
+const CLIMB: f64 = 1.42
+
+priv fn lean(b: f64) -> f64 { std.f64.ln(std.f64.sqrt(b * b + 1.0) - b) }
+
+/// From `from` to where `to` is, in a view as large as `from`.
+pub fn Travel.new(from: bloodmap.scene.Camera, to: bloodmap.scene.Camera) -> Travel {
+    let a = bloodmap.tile.place(from.chart, from.lng, from.lat)
+    let b = bloodmap.tile.place(from.chart, to.lng, to.lat)
+    // The shorter way around the world.
+    if from.chart.repeats() { b.x -= std.f64.round(b.x - a.x) }
+    let wide = std.num.max(from.width, from.height).to_f64()
+    let far = std.f64.hypot(b.x - a.x, b.y - a.y) * from.world() / wide
+    let t = Travel { from, to, a, b, far, start: 0.0, length: std.f64.abs(to.zoom - from.zoom) * std.f64.ln(2.0) / CLIMB }
+    // Less than a pixel is no way.
+    if far * wide < 1.0 {
+        t.far = 0.0
+        return t
+    }
+    // How much of the world the view shows at the end, where it is 1 at the start.
+    let end = std.f64.exp2(from.zoom - to.zoom)
+    let c = CLIMB * CLIMB
+    let k = c * c * far * far
+    t.start = lean((end * end - 1.0 + k) / (2.0 * c * far))
+    t.length = (lean((end * end - 1.0 - k) / (2.0 * end * c * far)) - t.start) / CLIMB
+    t
+}
+
+/// The view after `part` of the way, from 0 to 1.
+pub fn Travel.at(t: Travel, part: f64) -> bloodmap.scene.Camera {
+    if part >= 1.0 { return bloodmap.scene.Camera { lng: t.to.lng, lat: t.to.lat, zoom: t.to.zoom, bearing: t.to.bearing, pitch: t.to.pitch, roll: t.to.roll, ..t.from }.sane() }
+    let p = std.f64.max(part, 0.0)
+    let turn = std.f64.rem_euclid(t.to.bearing - t.from.bearing + 180.0, 360.0) - 180.0
+    let c = bloodmap.scene.Camera { bearing: t.from.bearing + turn * p, pitch: t.from.pitch + (t.to.pitch - t.from.pitch) * p, ..t.from }
+    if t.far == 0.0 { return bloodmap.scene.Camera { zoom: t.from.zoom + (t.to.zoom - t.from.zoom) * p, ..c }.sane() }
+    let s = t.start + CLIMB * t.length * p
+    let shows = std.f64.cosh(t.start) / std.f64.cosh(s)
+    let moved = (std.f64.cosh(t.start) * std.f64.tanh(s) - std.f64.sinh(t.start)) / (CLIMB * CLIMB) / t.far
+    bloodmap.scene.Camera { zoom: t.from.zoom - std.f64.log2(shows), ..c }.at(bloodmap.tile.Pt { x: t.a.x + (t.b.x - t.a.x) * moved, y: t.a.y + (t.b.y - t.a.y) * moved }).sane()
+}
+
+/// Part of the world, in degrees. `east` may be less than `west`, and the area then goes across the 180th meridian.
+@derive(Copy)
+pub struct Area { pub west: f64, pub south: f64, pub east: f64, pub north: f64 }
+
+/// Its corners on the map of `c`, the upper left one first, then clockwise.
+priv fn Area.corners(a: Area, c: bloodmap.scene.Camera) -> [bloodmap.tile.Pt; 4] {
+    let east = if a.east < a.west { a.east + 360.0 } else { a.east }
+    let (p, q) = (bloodmap.tile.place(c.chart, a.west, a.north), bloodmap.tile.place(c.chart, east, a.south))
+    [p, bloodmap.tile.Pt { x: q.x, y: p.y }, q, bloodmap.tile.Pt { x: p.x, y: q.y }]
+}
+
+/// How wide and high `w` by `h` is when it is turned by the bearing of `c`.
+priv fn turned_size(c: bloodmap.scene.Camera, w: f64, h: f64) -> (f64, f64) {
+    let (s, k) = (std.f64.abs(std.f64.sin(c.bearing * std.f64.PI / 180.0)), std.f64.abs(std.f64.cos(c.bearing * std.f64.PI / 180.0)))
+    (w * k + h * s, w * s + h * k)
+}
+
+/// The closest view of all of `a`, turned and tilted as it is now, that leaves `room` CSS pixels at every edge.
+pub fn Hold.fitted(h: Hold, a: Area, room: f64) -> bloodmap.scene.Camera {
+    let corners = a.corners(h.cam)
+    let width = std.f64.max(h.cam.width.to_f64() - room * 2.0, 1.0)
+    let height = std.f64.max(h.cam.height.to_f64() - room * 2.0, 1.0)
+    let (w, t) = turned_size(h.cam, corners[2].x - corners[0].x, corners[2].y - corners[0].y)
+    let zoom = std.f64.log2(std.f64.min(width / std.f64.max(w, 1.0e-12), height / std.f64.max(t, 1.0e-12)) / 512.0)
+    let now = Hold { cam: bloodmap.scene.Camera { zoom, ..h.cam }.at(bloodmap.tile.Pt { x: (corners[0].x + corners[2].x) / 2.0, y: (corners[0].y + corners[2].y) / 2.0 }).sane(), ..h }
+    if h.cam.pitch == 0.0 && h.round <= 0.0 { return now.cam }
+    // At an angle or on a ball it takes a few tries.
+    for _ in 0..12 {
+        let (x0, y0, x1, y1): (f64, f64, f64, f64) = (1.0e300, 1.0e300, -1.0e300, -1.0e300)
+        let hidden = false
+        for p in corners {
+            let (lng, lat) = bloodmap.tile.degrees_at(h.cam.chart, p)
+            let .Some((x, y)) = now.spot(lng, lat) else {
+                hidden = true
+                continue
+            }
+            x0 = std.f64.min(x0, x)
+            y0 = std.f64.min(y0, y)
+            x1 = std.f64.max(x1, x)
+            y1 = std.f64.max(y1, y)
+        }
+        if hidden {
+            now.cam = bloodmap.scene.Camera { zoom: now.cam.zoom - 0.5, ..now.cam }.sane()
+            continue
+        }
+        if now.grip((x0 + x1) / 2.0, (y0 + y1) / 2.0) is .Some(p) { now.cam = now.cam.at(p) }
+        let by = std.f64.log2(std.f64.min(width / std.f64.max(x1 - x0, 1.0e-6), height / std.f64.max(y1 - y0, 1.0e-6)))
+        now.cam = bloodmap.scene.Camera { zoom: now.cam.zoom + std.f64.clamp(by, -3.0, 3.0), ..now.cam }.sane()
+    }
+    now.cam
+}
+
+/// How far views may go: between two zoom levels, tilted no further than so many degrees, and not out of an area, if there
+/// is one.
+@derive(Copy)
+pub struct Limits { pub min_zoom: f64 = -2.0, pub max_zoom: f64 = 22.0, pub max_pitch: f64 = 180.0, pub area: Option<Area> = .None }
+
+/// The view, or what comes closest to it within `l`. Of a tilted view it counts what it would show from above.
+pub fn Hold.limited(h: Hold, l: Limits) -> bloodmap.scene.Camera {
+    let c = bloodmap.scene.Camera { zoom: std.f64.clamp(h.cam.zoom, l.min_zoom, std.f64.max(l.max_zoom, l.min_zoom)), pitch: std.f64.min(h.cam.pitch, std.f64.max(l.max_pitch, 0.0)), ..h.cam }
+    let .Some(a) = l.area else { return c }
+    let corners = a.corners(c)
+    let (wide, high) = (corners[2].x - corners[0].x, corners[2].y - corners[0].y)
+    let (w, t) = turned_size(c, c.width.to_f64(), c.height.to_f64())
+    let at = bloodmap.tile.place(c.chart, c.lng, c.lat)
+    // The copy of the world that the area is in.
+    if c.chart.repeats() { at.x -= std.f64.round(at.x - (corners[0].x + corners[2].x) / 2.0) }
+    if h.round > 0.0 { return c.at(bloodmap.tile.Pt { x: std.f64.clamp(at.x, corners[0].x, corners[2].x), y: std.f64.clamp(at.y, corners[0].y, corners[2].y) }) }
+    let least = std.f64.log2(std.f64.max(w / std.f64.max(wide, 1.0e-12), t / std.f64.max(high, 1.0e-12)) / 512.0)
+    c.zoom = std.f64.min(std.f64.max(c.zoom, least), 22.0)
+    let (x, y) = (w / c.world() / 2.0, t / c.world() / 2.0)
+    c.at(bloodmap.tile.Pt { x: within(at.x, corners[0].x + x, corners[2].x - x), y: within(at.y, corners[0].y + y, corners[2].y - y) })
+}
+
+/// `v`, but not out of what is from `lo` to `hi`, or the middle if that is nothing.
+priv fn within(v: f64, lo: f64, hi: f64) -> f64 { if lo > hi { (lo + hi) / 2.0 } else { std.f64.clamp(v, lo, hi) } }
+
+priv fn view(lng: f64, lat: f64, zoom: f64) -> bloodmap.scene.Camera { bloodmap.scene.Camera { lng, lat, zoom, width: 800, height: 600 } }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "a long way goes up and down again" {
+    let t = Travel.new(view(126.978, 37.5665, 14.0), bloodmap.scene.Camera { bearing: 350.0, pitch: 60.0, ..view(-122.42, 37.77, 12.0) })
+    let (a, m, b) = (t.at(0.0), t.at(0.5), t.at(1.0))
+    assert near(a.lng, 126.978, 1.0e-9) && near(a.lat, 37.5665, 1.0e-9) && near(a.zoom, 14.0, 1.0e-9)
+    assert b.lng == -122.42 && b.zoom == 12.0 && b.bearing == 350.0
+    let almost = t.at(1.0 - 1.0e-9)
+    assert near(almost.lng, b.lng, 1.0e-4) && near(almost.lat, b.lat, 1.0e-4) && near(almost.zoom, 12.0, 1.0e-4)
+    // Across the Pacific, and so high that both ends are nearly in view.
+    assert m.zoom < 3.0 && (m.lng > 127.0 || m.lng < -122.0) && near(m.bearing, 355.0, 1.0e-9) && m.pitch == 30.0
+    assert t.length > 10.0 && t.length < 25.0
+    // Without moving there is nothing but zooming.
+    let up = Travel.new(view(10.0, 20.0, 4.0), view(10.0, 20.0, 8.0))
+    assert near(up.at(0.25).zoom, 5.0, 1.0e-9) && near(up.at(0.25).lat, 20.0, 1.0e-9)
+    // A short way stays down.
+    assert near(Travel.new(view(10.0, 20.0, 14.0), view(10.001, 20.0, 14.0)).at(0.5).zoom, 14.0, 0.01)
+}
+
+test "a view shows all of an area" {
+    let a = Area { west: 126.76, south: 37.42, east: 127.19, north: 37.71 }
+    let ways: [(f64, f64, f64); 4] = [(0.0, 0.0, 0.0), (30.0, 0.0, 0.0), (200.0, 55.0, 0.0), (0.0, 30.0, 1.0)]
+    for (bearing, pitch, round) in ways {
+        let h = Hold { cam: bloodmap.scene.Camera { bearing, pitch, ..view(0.0, 0.0, 5.0) }, round }
+        let now = Hold { cam: h.fitted(a, 20.0), ..h }
+        let (x0, y0, x1, y1): (f64, f64, f64, f64) = (1.0e9, 1.0e9, -1.0e9, -1.0e9)
+        for (lng, lat) in [(a.west, a.north), (a.east, a.north), (a.east, a.south), (a.west, a.south)] {
+            let .Some((x, y)) = now.spot(lng, lat) else { fail std.Malformed { at: 0 } }
+            x0 = std.f64.min(x0, x)
+            y0 = std.f64.min(y0, y)
+            x1 = std.f64.max(x1, x)
+            y1 = std.f64.max(y1, y)
+        }
+        // It touches the edges one way, and is in the middle both ways.
+        assert near(std.f64.max((x1 - x0) / 760.0, (y1 - y0) / 560.0), 1.0, 0.01) && near(x0 + x1, 800.0, 3.0) && near(y0 + y1, 600.0, 3.0)
+    }
+    // Across the 180th meridian.
+    assert near(std.f64.abs(Hold { cam: view(0.0, 0.0, 3.0), round: 0.0 }.fitted(Area { west: 170.0, south: -10.0, east: -170.0, north: 10.0 }, 0.0).lng), 180.0, 1.0e-6)
+}
+
+test "views stay within limits" {
+    let l = Limits { min_zoom: 3.0, max_zoom: 16.0, area: .Some(Area { west: 120.0, south: 30.0, east: 135.0, north: 45.0 }) }
+    let far = Hold { cam: view(0.0, 0.0, 18.0), round: 0.0 }.limited(l)
+    assert far.zoom == 16.0 && near(far.lng, 120.0, 0.02) && near(far.lat, 30.0, 0.02)
+    // It may not show more than there is.
+    let high = Hold { cam: view(127.5, 38.0, 1.0), round: 0.0 }.limited(l)
+    assert high.zoom > 5.0 && near(high.lng, 127.5, 1.0e-6)
+    let now = Hold { cam: view(126.978, 37.5665, 14.0), round: 0.0 }
+    assert near(now.limited(l).lng, 126.978, 1.0e-9) && near(now.limited(Limits {}).lat, 37.5665, 1.0e-12)
+    assert near(Hold { round: 1.0, ..now }.limited(Limits { max_zoom: 5.0 }).zoom, 5.0, 0.0)
+}

@@ -320,7 +320,9 @@ All three go by the same names, as far as the languages let them:
 
 | | |
 |---|---|
-| `jumpTo`, `easeTo`, `view` or `camera` | where the map is, and where it goes |
+| `jumpTo`, `easeTo`, `flyTo`, `view` or `camera` | where the map is, and where it goes: at once, gliding, or up and down again if it is far |
+| `fitBounds`, or `fit` in Swift | goes to where all of an area is in view |
+| `minZoom`, `maxZoom`, `maxPitch`, `maxBounds` | how far one can go; `zoomRange`, `maxPitch` and `maxArea` in Swift, `setZoomRange` and so on in Java |
 | `change`, `setStyle`, `addImage` | changes the style as above, shows another one, and adds icons |
 | `request`, or `prepare` in apps | has a last look at what is fetched, for instance to add a key |
 | `project`, `unproject` | from places to points of the view and back |

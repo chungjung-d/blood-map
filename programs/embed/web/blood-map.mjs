@@ -45,6 +45,10 @@ const NOTCH = 0.1
 const FOLLOW = 40
 /** Two fingers are side by side if one is no more CSS pixels further down than this. */
 const BESIDE = 60
+/** How much of a flight goes by in a second. */
+const PACE = 1.2
+/** Whether somebody has asked for less to move on the screen. */
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export class BloodMap extends EventTarget {
   /**
@@ -54,6 +58,8 @@ export class BloodMap extends EventTarget {
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
    * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded. `request` is called with
    * every address before it is fetched, and gives back what to fetch: another address, or `{ url, headers, credentials }`.
+   * `minZoom`, `maxZoom`, `maxPitch` and `maxBounds`, `[[west, south], [east, north]]`, say how far one can go. Nobody can
+   * move the map by hand if `interactive` is `false`, only the page can.
    * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `lngLat`), `trouble`, and `used`, what the map has
    * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
@@ -63,9 +69,10 @@ export class BloodMap extends EventTarget {
   constructor(container, options) {
     super()
     this.box = document.createElement('div')
-    this.box.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;touch-action:none;cursor:grab;outline:none;background:#ebebe6'
-    this.box.tabIndex = 0
-    this.box.setAttribute('role', 'application')
+    const { interactive = true } = options
+    this.box.style.cssText = `position:relative;width:100%;height:100%;overflow:hidden;background:#ebebe6;${interactive ? 'touch-action:none;cursor:grab;outline:none' : ''}`
+    if (interactive) this.box.tabIndex = 0
+    this.box.setAttribute('role', interactive ? 'application' : 'img')
     this.box.setAttribute('aria-label', 'Map')
     this.canvas = sheet()
     this.ink = this.canvas.getContext('bitmaprenderer')
@@ -78,6 +85,7 @@ export class BloodMap extends EventTarget {
     this.box.append(this.canvas, this.stand, this.credit)
     container.append(this.box)
     this.round = 0
+    this.setLimits(options)
     this.calls = new Map()
     this.options = options
     this.breaks = 0
@@ -100,7 +108,8 @@ export class BloodMap extends EventTarget {
     this.watch = new ResizeObserver(() => this.#fit())
     this.watch.observe(this.box)
     this.#sharpen()
-    this.#listen()
+    if (this.options.interactive ?? true) this.#listen()
+    else this.box.addEventListener('click', e => this.cam && (e.target === this.canvas || e.target === this.box) && this.#clicked(this.#at(e)))
     return open
   }
 
@@ -205,8 +214,10 @@ export class BloodMap extends EventTarget {
     if (data.kind === 'opened') {
       this.cam ??= data.cam
       this.there = true
-      if (this.early) this.jumpTo(this.early)
+      const { fit, ...early } = this.early ?? {}
       this.early = undefined
+      this.jumpTo(early)
+      if (fit) this.fitBounds(fit[0], { ...fit[1], ms: 0 })
       if (this.pins.size) this.#tellPins()
       this.dispatchEvent(new Event('open'))
     } else if (data.kind === 'picture') {
@@ -331,13 +342,26 @@ export class BloodMap extends EventTarget {
 
   /** Shows `cam`. The map counts as moving until nothing has come for a moment. */
   #aim(cam) {
-    this.cam = cam
+    this.cam = this.#within(cam)
     this.behind ??= performance.now()
     if (this.seen) this.#place()
     clearTimeout(this.rest)
     this.rest = setTimeout(() => this.worker.postMessage({ kind: 'look', cam: this.cam, moves: false, when: performance.now() }), 90)
     this.#tell()
     this.dispatchEvent(new Event('move'))
+  }
+
+  /** The view, or what comes closest to it that the limits allow. */
+  #within(cam) {
+    return this.core.limit(cam, this.round, this.limits)
+  }
+
+  /** `cam` closer by so many levels, as far as the limits allow. */
+  #closer(cam, by) {
+    const next = [...cam]
+    next[2] = Math.min(Math.max(cam[2] + by, -2), 22)
+    next[2] = this.#within(next)[2]
+    return next
   }
 
   /** Says where the view is, at once, but no more than once for every picture on screen. */
@@ -366,16 +390,17 @@ export class BloodMap extends EventTarget {
     const c = this.cam
     if (!c) {
       const told = Object.entries({ center, zoom, bearing, pitch }).filter(([, value]) => value !== undefined)
-      this.early = { ...this.early, ...Object.fromEntries(told) }
+      this.early = { ...this.early, ...(center && { fit: undefined }), ...Object.fromEntries(told) }
       return
     }
     this.#aim([center?.[0] ?? c[0], center?.[1] ?? c[1], zoom ?? c[2], bearing ?? c[3], pitch ?? c[4], c[5], c[6], c[7]])
   }
 
-  /** Goes there in `ms` milliseconds, or at once if the map is not open yet. */
+  /** Goes there in `ms` milliseconds, or at once if the map is not open yet or whoever looks at it does not like things to
+   * move. */
   easeTo(target, ms = 400) {
     const from = this.cam
-    if (!from) return this.jumpTo(target)
+    if (!from || still()) return this.jumpTo(target)
     const to = [target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4]]
     to[3] = from[3] + ((((to[3] - from[3]) % 360) + 540) % 360) - 180
     this.#run(t => {
@@ -384,6 +409,38 @@ export class BloodMap extends EventTarget {
       this.#aim([...to.map((v, i) => from[i] + (v - from[i]) * s), from[5], from[6], from[7]])
       return k < 1
     })
+  }
+
+  /** Flies there: if it is far, up first and then down again. That takes `ms` milliseconds, by default as long as is
+   * pleasant for how far it is. */
+  flyTo(target, ms) {
+    const from = this.cam
+    if (!from || ms === 0 || still()) return this.jumpTo(target)
+    const to = this.#within([target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4], ...from.slice(5)])
+    ms ??= (this.core.fly(from, to, 0).length / PACE) * 1000
+    this.#run(t => {
+      const k = Math.min(t / Math.max(ms, 1), 1)
+      // The view may have another size by now.
+      this.#aim([...this.core.fly(from, to, k * k * (3 - 2 * k)).cam.slice(0, 6), this.cam[6], this.cam[7]])
+      return k < 1
+    })
+  }
+
+  /** Flies to where all of `[[west, south], [east, north]]` is in view, as close as it can with `padding` pixels left at
+   * every edge, but no closer than `maxZoom`. */
+  fitBounds(bounds, { padding = 20, maxZoom = 22, ms } = {}) {
+    if (!this.cam) {
+      this.early = { ...this.early, fit: [bounds, { padding, maxZoom }] }
+      return
+    }
+    const [lng, lat, zoom] = this.core.fit(this.cam, this.round, bounds, padding)
+    this.flyTo({ center: [lng, lat], zoom: Math.min(zoom, maxZoom) }, ms)
+  }
+
+  /** Says anew how far one can go. What is left out has no limit but the map's own. */
+  setLimits({ minZoom = -2, maxZoom = 22, maxPitch = 85, maxBounds } = {}) {
+    this.limits = [minZoom, maxZoom, maxPitch, ...(maxBounds?.flat() ?? [])].map(Number)
+    if (this.cam) this.#aim(this.cam)
   }
 
   /** Calls `step` with the time since now for every picture on screen, until it says no or something else starts. */
@@ -397,7 +454,7 @@ export class BloodMap extends EventTarget {
   }
 
   #zoomAt(by, x, y) {
-    this.#aim(this.core.zoom(this.cam, this.round, by, x, y))
+    this.#aim(this.core.zoom(this.cam, this.round, this.#closer(this.cam, by)[2] - this.cam[2], x, y))
   }
 
   /** Zooms by what a wheel says. The steps of one with notches are so large that the map would jump. */
@@ -434,6 +491,16 @@ export class BloodMap extends EventTarget {
     })
   }
 
+  /** Where in the view something happened. */
+  #at(e) {
+    const r = this.box.getBoundingClientRect()
+    return [e.clientX - r.left, e.clientY - r.top]
+  }
+
+  #clicked([x, y]) {
+    this.dispatchEvent(new CustomEvent('click', { detail: { x, y, lngLat: this.unproject([x, y]), place: this.core.grip(this.cam, this.round, x, y) } }))
+  }
+
   #listen() {
     const held = new Map() // pointers that are down
     let grab
@@ -441,10 +508,7 @@ export class BloodMap extends EventTarget {
     let pinch
     let trail = []
     let pressed
-    const at = e => {
-      const r = this.box.getBoundingClientRect()
-      return [e.clientX - r.left, e.clientY - r.top]
-    }
+    const at = e => this.#at(e)
     const pair = () => {
       const [a, b] = [...held.values()]
       return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.hypot(b[0] - a[0], b[1] - a[1]), angle: (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI }
@@ -485,7 +549,7 @@ export class BloodMap extends EventTarget {
         this.#aim(c)
       } else if (pinch && held.size >= 2) {
         const q = pair()
-        const c = [...pinch.cam]
+        let c = [...pinch.cam]
         const turned = ((q.angle - pinch.angle + 540) % 360) - 180
         if (pinch.tilts) {
           // Until they part or turn.
@@ -494,7 +558,7 @@ export class BloodMap extends EventTarget {
           if (pinch.tilting) this.#aim([...c.slice(0, 4), Math.min(Math.max(c[4] - (q.y - pinch.y) * 0.4, 0), 85), ...c.slice(5)])
           return
         }
-        c[2] = Math.min(Math.max(c[2] + Math.log2(q.far / pinch.far), -2), 22)
+        c = this.#closer(c, Math.log2(q.far / pinch.far))
         c[3] = (c[3] - turned + 360) % 360
         this.#aim(pinch.place ? this.core.drag(c, this.round, pinch.place, q.x, q.y) : c)
       } else if (grab) {
@@ -525,7 +589,7 @@ export class BloodMap extends EventTarget {
         }
       }
       turn = pinch = grab = undefined
-      if (click) this.dispatchEvent(new CustomEvent('click', { detail: { x: p[0], y: p[1], lngLat: this.unproject(p), place: this.core.grip(this.cam, this.round, ...p) } }))
+      if (click) this.#clicked(p)
     }
     on('pointerup', up)
     on('pointercancel', up)
