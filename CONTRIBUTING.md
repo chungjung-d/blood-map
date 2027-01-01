@@ -34,6 +34,9 @@ SMOOTH=0 node programs/conform/replay.mjs orders
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --drawn orders --limit 0
 ```
 
+On a Mac `blood run --release bloodmap.replay.main -- --dir orders --samples 0` does the same as `replay.mjs` without
+either. Both should draw the same, but for a few pixels on hills.
+
 Changes to how things are drawn should not make it slower: `blood run --release bloodmap.bench.main`, and
 `bloodmap.render.main -- --repeat 30 --explain` for a real map, which also says what each layer costs.
 
@@ -44,8 +47,11 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 - `scene` decides what to draw and knows nothing about pixels. `soft` draws and knows nothing about maps. `gfx` is
   all they share. A new layer type belongs in `scene`, a new drawing command in `gfx` and `soft`.
 - `card` is for graphics cards: `scene/order.blood` says what to keep there and how to draw it, `card/press.blood` turns
-  drawing commands into the same orders, and `programs/embed/web/gl.mjs` carries them out. What the card cannot draw yet
-  `soft` paints for it, so new things work there without being known to it.
+  drawing commands into the same orders. `programs/embed/web/gl.mjs` carries them out in web pages and the package in `gl`
+  elsewhere, so a new order belongs in both. What the card cannot draw yet `soft` paints for it, so new things work there
+  without being known to it.
+- In shaders nothing is asked about neighbouring pixels (`dFdx`, `texture` with smaller copies) after a `discard`. What
+  comes of that differs from card to card.
 - On a globe and on hills the card draws what is flat aside, as one picture from above, and `card/ground.blood` shows that
   on a mesh its shader bends. Nothing about the mesh depends on the view, so moving loads nothing new.
 - Web pages seldom may share memory between threads, so `gfx.send` writes a display list down as words, and each drawer

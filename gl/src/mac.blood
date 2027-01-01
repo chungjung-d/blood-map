@@ -1,0 +1,146 @@
+/// A context of OpenGL without a window on a Mac, and pictures that other programs and windows can show as they are.
+namespace bloodmap.gl
+
+pub shareable extern service Mac {
+    fn choose(@ptr wishes: [u32], mut format: u64, mut count: i32) -> i32 = "CGLChoosePixelFormat"
+    fn forget_format(format: u64) -> i32 = "CGLDestroyPixelFormat"
+    fn create(format: u64, shared: u64, mut context: u64) -> i32 = "CGLCreateContext"
+    fn forget(context: u64) -> i32 = "CGLDestroyContext"
+    fn enter(context: u64) -> i32 = "CGLSetCurrentContext"
+    fn texture_of(context: u64, kind: u32, inside: u32, width: i32, height: i32, format: u32, numbers: u32, surface: u64, plane: u32) -> i32 = "CGLTexImageIOSurface2D"
+
+    fn surface(facts: u64) -> u64 = "IOSurfaceCreate"
+    fn data(by: u64, @ptr bytes: [u8], size: i64) -> u64 = "CFDataCreate"
+    fn facts(by: u64, data: u64, how: u64, format: u64, wrong: u64) -> u64 = "CFPropertyListCreateWithData"
+    fn release(what: u64) = "CFRelease"
+    fn hold(surface: u64) = "IOSurfaceIncrementUseCount"
+    fn let_go(surface: u64) = "IOSurfaceDecrementUseCount"
+    fn is_held(surface: u64) -> u8 = "IOSurfaceIsInUse"
+}
+
+/// The newest OpenGL there is, on a card that can be taken away, and the first that will do, drawn by whoever can.
+const REAL: [u32; 5] = [99, 0x4100, 73, 96, 0]
+const ANY: [u32; 4] = [99, 0x3200, 96, 0]
+
+const RECTANGLE: u32 = 0x84f5
+const BGRA: u32 = 0x80e1
+const REVERSED: u32 = 0x8367
+/// `BGRA` as the system writes it.
+const BGRA_PIXELS: u32 = 0x42475241
+
+/// A picture that windows can show as it is, and a frame to copy to it with.
+@derive(Copy)
+struct Pane { surface: u64, width: i32, height: i32, on: Sheet }
+
+/// Somewhere to draw that no window belongs to.
+pub struct Stage {
+    context: u64
+    card: Card
+    panes: Vec<Pane>
+}
+
+/// A place to draw with `samples` to a pixel. It can be used from any thread, by one at a time. A `real` one does not do
+/// without a graphics card.
+pub fn Stage.new(samples: i32, real: bool) -> Stage needs { Gl, Mac } fails { Trouble } {
+    if !(std.os.target() is .MacOs) { fail Trouble { what: "this is only there on a Mac so far" } }
+    let format: u64 = 0
+    let count: i32 = 0
+    let _ = Mac.choose(REAL, mut format, mut count)
+    if format == 0 && !real { let _ = Mac.choose(ANY, mut format, mut count) }
+    if format == 0 { fail Trouble { what: "there is no graphics card with OpenGL 3.3" } }
+    defer { let _ = Mac.forget_format(format) }
+    let context: u64 = 0
+    let status = Mac.create(format, 0, mut context)
+    if status != 0 { fail Trouble { what: "no context of OpenGL: $status" } }
+    let _ = Mac.enter(context)
+    Stage { context, card: Card.new(false, samples), panes: [] }
+}
+
+/// Draws a picture, and keeps it until the next one.
+pub fn Stage.draw(mut s: Stage, o: bloodmap.card.Orders, width: u64, height: u64) needs { Gl, Mac } fails { Trouble } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    let _ = s.card.draw(o, width, height)?
+}
+
+/// The picture as pixels like those of `bloodmap.gfx.Frame`, which takes a while: the card has to be done with it.
+pub fn Stage.pixels(s: Stage) -> Vec<u32> needs { Gl, Mac } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let _ = Mac.enter(s.context)
+    s.card.pixels()
+}
+
+/// The last picture as an `IOSurface`, once the card is done with it. Nothing else is drawn on that before whoever shows
+/// it called `seen`, and has stopped using it.
+pub fn Stage.surface(mut s: Stage) -> u64 needs { Gl, Mac } fails { Trouble } {
+    if !(std.os.target() is .MacOs) { fail Trouble { what: "" } }
+    let _ = Mac.enter(s.context)
+    let .Some(from) = s.card.surfaces.get_cloned(0) else { fail Trouble { what: "nothing was drawn yet" } }
+    let free: Option<Pane> = .None
+    let rest: Vec<Pane> = []
+    for p in s.panes {
+        if Mac.is_held(p.surface) != 0 { rest.push(p) } else if free.is_none() && p.width == from.width && p.height == from.height { free = .Some(p) } else { p.drop() }
+    }
+    s.panes = rest
+    let p = if free is .Some(have) { have } else { Pane.new(s.context, from.width, from.height)? }
+    s.panes.push(p)
+    Gl.bind_frame(READ_FRAME, from.drawn.frame)
+    Gl.bind_frame(DRAW_FRAME, p.on.frame)
+    // Here the first row is at the top.
+    Gl.blit(0, 0, p.width, p.height, 0, p.height, p.width, 0, COLOR_BIT, NEAREST)
+    Gl.finish()
+    Mac.hold(p.surface)
+    p.surface
+}
+
+/// Tells that a surface is in use by whoever shows it, or not needed.
+pub fn seen(surface: u64) needs { Mac } { if std.os.target() is .MacOs { Mac.let_go(surface) } }
+
+fn Pane.new(context: u64, width: i32, height: i32) -> Pane needs { Gl, Mac } fails { Trouble } {
+    let facts = "<plist version=\"1.0\"><dict><key>IOSurfaceWidth</key><integer>$width</integer><key>IOSurfaceHeight</key><integer>$height</integer><key>IOSurfaceBytesPerElement</key><integer>4</integer><key>IOSurfacePixelFormat</key><integer>$BGRA_PIXELS</integer></dict></plist>"
+    let data = Mac.data(0, std.bytes.of_str(facts), facts.len().to_i64())
+    let read = Mac.facts(0, data, 0, 0, 0)
+    Mac.release(data)
+    if read == 0 { fail Trouble { what: "no room to show a picture" } }
+    let surface = Mac.surface(read)
+    Mac.release(read)
+    if surface == 0 { fail Trouble { what: "no room to show a picture of $width by $height pixels" } }
+    let on = Sheet { texture: 0, frame: 0 }
+    Gl.gen_textures(1, mut on.texture)
+    Gl.active_slot(TEXTURE0)
+    Gl.bind_texture(RECTANGLE, on.texture)
+    let status = Mac.texture_of(context, RECTANGLE, RGBA8, width, height, BGRA, REVERSED, surface, 0)
+    Gl.bind_texture(RECTANGLE, 0)
+    Gl.gen_frames(1, mut on.frame)
+    Gl.bind_frame(FRAME, on.frame)
+    Gl.frame_texture(FRAME, COLOR_POINT, RECTANGLE, on.texture, 0)
+    let p = Pane { surface, width, height, on }
+    if status != 0 || Gl.frame_status(FRAME) != FRAME_COMPLETE {
+        p.drop()
+        fail Trouble { what: "the card cannot draw for other programs: $status" }
+    }
+    p
+}
+
+fn Pane.drop(p: Pane) needs { Gl, Mac } {
+    Gl.delete_frames(1, [p.on.frame])
+    Gl.delete_textures(1, [p.on.texture])
+    Mac.release(p.surface)
+}
+
+/// Forgets every shape, table and picture, for orders that know nothing of the last ones.
+pub fn Stage.forget(mut s: Stage) needs { Gl, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    s.card.clear()
+}
+
+/// Gives everything back.
+pub fn Stage.free(mut s: Stage) needs { Gl, Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    let _ = Mac.enter(s.context)
+    for p in s.panes { p.drop() }
+    s.card.free()
+    let _ = Mac.enter(0)
+    let _ = Mac.forget(s.context)
+}

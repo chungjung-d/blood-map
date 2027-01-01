@@ -27,7 +27,8 @@
 <a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="여섯 가지 스타일로 나눠 그린 맨해튼" width="100%"></a>
 
 - **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
-- **GPU로도 CPU로도 그립니다.** 웹 페이지에서는 GPU가 있으면 GPU로 그리고, 없으면 스레드 여러 개가 나눠 그립니다.
+- **GPU로도 CPU로도 그립니다.** 웹 페이지와 맥의 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가 나눠
+  그립니다.
 - **여러 곳에서 돕니다.** 웹 페이지, macOS, Linux, Windows의 창과 그림 파일, 아이폰과 안드로이드 앱에서 쓸 수 있습니다.
 - **모두 직접 만들었습니다.** MapLibre를 쓰거나 감싸거나 옮긴 것이 아닙니다. 타일 해석, 표현식, 라벨 배치, 지형, 지구본,
   래스터라이저가 모두 이 저장소에 있습니다.
@@ -100,6 +101,7 @@ blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
 blood-map-window --center 2.35,48.86 -z 14 --pitch 60
 blood-map-window --globe -z 2
 blood-map-window --markers 1000000 -z 11
+blood-map-window --cpu                       # GPU 없이
 ```
 
 같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다.
@@ -204,8 +206,8 @@ mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#ge
 - WebM의 VP8이 아닌 비디오와 비디오의 소리
 - 잘못된 스타일 거부. 표현식의 타입 오류까지 무엇이 틀렸는지 `Engine.notes`에 알려 주되, 그릴 수 있는 만큼은
   그립니다.
-- 모든 것을 GPU로 그리기. 웹에서는 평면 지도와 지구본, 지형을 GPU로 그리고, 드문 속성 몇 가지만 CPU로 그려서
-  얹습니다. 창과 앱, PNG는 CPU로만 그립니다.
+- 어디서나 GPU로 그리기. 웹과 맥의 창에서는 평면 지도와 지구본, 지형을 GPU로 그리고, 드문 속성 몇 가지만 CPU로 그려서
+  얹습니다. 폰 앱과 Linux, Windows의 창, PNG는 아직 CPU로만 그립니다.
 
 ### 공식 테스트와 비교
 

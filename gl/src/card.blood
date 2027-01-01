@@ -1,0 +1,336 @@
+/// Carries out the orders of a map (`bloodmap.card`) with OpenGL. It knows shapes, tables, pictures and programs, and
+/// nothing of maps. Web pages have the same in `programs/embed/web/gl.mjs`.
+///
+/// All of it needs a context of OpenGL to be current on the thread that calls.
+namespace bloodmap.gl
+
+/// What is wrong with the card.
+pub struct Trouble { pub what: str }
+
+/// One thing in every piece of a layout: how many numbers, what they are, and how far from where the piece begins.
+@derive(Copy)
+struct Part { n: i32, kind: u32, at: u64 }
+
+/// What the words or numbers of a layout are, and how many bytes there are to a piece. With `each`, every piece is a strip
+/// of four corners.
+struct Layout { stride: u64, each: bool, parts: Vec<Part> }
+
+fn shorts(n: i32, at: u64) -> Part { Part { n, kind: SHORT, at } }
+fn ints(n: i32, at: u64) -> Part { Part { n, kind: INT, at } }
+fn words(n: i32, at: u64) -> Part { Part { n, kind: UINT, at } }
+fn floats(n: i32, at: u64) -> Part { Part { n, kind: FLOAT, at } }
+
+fn layout_of(layout: u32) -> Option<Layout> {
+    .Some(match layout {
+        bloodmap.card.LAYOUT_FILL => Layout { stride: 8, each: false, parts: [shorts(2, 0), words(1, 4)] }
+        bloodmap.card.LAYOUT_LINE => Layout { stride: 28, each: true, parts: [shorts(4, 0), shorts(4, 8), words(3, 16)] }
+        bloodmap.card.LAYOUT_WALL => Layout { stride: 12, each: true, parts: [shorts(4, 0), words(1, 8)] }
+        bloodmap.card.LAYOUT_POINTS => Layout { stride: 8, each: false, parts: [floats(2, 0)] }
+        bloodmap.card.LAYOUT_MARKS => Layout { stride: 80, each: true, parts: [floats(4, i * 16) for i in 0..5u64] }
+        bloodmap.card.LAYOUT_DOTS => Layout { stride: 36, each: true, parts: [floats(4, 0), floats(4, 16), floats(1, 32)] }
+        bloodmap.card.LAYOUT_FACES => Layout { stride: 20, each: false, parts: [floats(3, 0), floats(2, 12)] }
+        bloodmap.card.LAYOUT_WIDE_FILL => Layout { stride: 12, each: false, parts: [ints(2, 0), words(1, 8)] }
+        bloodmap.card.LAYOUT_WIDE_LINE => Layout { stride: 44, each: true, parts: [ints(4, 0), ints(4, 16), words(3, 32)] }
+        bloodmap.card.LAYOUT_WIDE_WALL => Layout { stride: 20, each: true, parts: [ints(4, 0), words(1, 16)] }
+        _ => return .None
+    })
+}
+
+/// A shape, or a table or picture when it has a `texture`.
+@derive(Copy)
+struct Thing {
+    texture: u32 = 0
+    array: u32 = 0
+    points: u32 = 0
+    index: u32 = 0
+    layout: u32 = 0
+    /// The piece that it is set up to start at.
+    first: u64 = 0
+    count: i32 = 0
+}
+
+/// A picture that is drawn on, and a frame to draw on it with.
+@derive(Copy)
+struct Sheet { texture: u32, frame: u32 }
+
+/// Something to draw on with several samples to a pixel, and the picture that what was drawn is put together in. `under`
+/// is for what was there before.
+@derive(Copy)
+struct Surface { width: i32, height: i32, frame: u32, color: u32, depth: u32, drawn: Sheet, under: Option<Sheet>, last: u64 }
+
+/// A program, and where its numbers go.
+@derive(Copy)
+struct Made { program: u32, set: i32, own: i32 }
+
+/// How far a picture drawn aside gets smaller: each copy is half as large as the one before.
+const COPIES: i32 = 5
+/// What was not drawn on for this many pictures is given back.
+const IDLE: u64 = 60
+/// A picture drawn aside that has more pixels than this is for a fine screen, where two samples a pixel do.
+const FINE: i64 = 4_000_000
+
+/// Which picture a surface is for: the one that is shown, the open groups on it from 1 on and those on a picture that is
+/// drawn aside from `WITHIN` on, and with `ASIDE` added those pictures.
+const WITHIN: u64 = 16
+const ASIDE: u64 = 1 << 32
+
+pub struct Card {
+    /// Shaders in the version that the context understands.
+    sources: Vec<bloodmap.card.Program>
+    programs: Vec<Option<Made>>
+    things: Map<u32, Thing>
+    surfaces: Map<u64, Surface>
+    /// A shape with no points, for programs that know theirs, and a picture of one pixel, for slots that nothing is in.
+    empty: u32
+    blank: u32
+    samples: i32
+    /// How many times sharper pictures seen at an angle may get, 0 if the card cannot.
+    sharp: i32
+    /// How many pictures there were.
+    turns: u64
+}
+
+/// A card for the context that is current. With `es` that is one of OpenGL ES. `samples` is how many there should be to a
+/// pixel, 0 for hard edges.
+pub fn Card.new(es: bool, samples: i32) -> Card needs { Gl } {
+    let sources: Vec<bloodmap.card.Program> = []
+    for p in bloodmap.card.programs() {
+        // What is left is the same language.
+        sources.push(if es { p.clone() } else { bloodmap.card.Program { vertex: p.vertex.replace("#version 300 es", "#version 330 core"), fragment: p.fragment.replace("#version 300 es", "#version 330 core") } })
+    }
+    let most: [i32; 1] = [0]
+    Gl.get_integers(MAX_SAMPLES, mut most)
+    let empty: u32 = 0
+    Gl.gen_arrays(1, mut empty)
+    Gl.disable(DITHER)
+    Gl.cull_face(BACK)
+    Gl.pixel_store(UNPACK_ALIGNMENT, 4)
+    let blank: u32 = 0
+    Gl.gen_textures(1, mut blank)
+    filtered(blank, NEAREST, NEAREST)
+    Gl.texture_image(TEXTURE_2D, 0, RGBA8.to_i32(), 1, 1, 0, RGBA, BYTE, .Some([0]))
+    let programs: Vec<Option<Made>> = [.None for _ in 0..sources.len()]
+    let _ = Gl.get_error()
+    let sharp: [i32; 1] = [0]
+    Gl.get_integers(MOST_ANISOTROPY, mut sharp)
+    if Gl.get_error() != 0 { sharp[0] = 0 }
+    Card { sources, programs, things: Map.new(), surfaces: Map.new(), empty, blank, samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
+}
+
+fn log_of(text: [u8], size: i32) -> str { std.text.from_utf8_lossy(text[0..std.num.clamp(size, 0, text.len().to_i32()).to_u64()]) }
+
+/// Makes program `i` unless it is there, and uses it.
+fn Card.use(mut c: Card, i: u64) needs { Gl } fails { Trouble } {
+    if c.programs[i] is .Some(m) {
+        Gl.use_program(m.program)
+        return
+    }
+    let program = Gl.create_program()
+    let said: str = ""
+    let source = c.sources[i].clone()
+    for (kind, text) in [(VERTEX_SHADER, source.vertex), (FRAGMENT_SHADER, source.fragment)] {
+        let shader = Gl.create_shader(kind)
+        provide { std.mem.Arena } {
+            let line = std.ffi.CStr.from_str(text) catch { _ => fail Trouble { what: "program $i has a zero in it" } }
+            Gl.shader_source(shader, 1, [line.as_ptr()], [text.len().to_i32()])
+        }
+        Gl.compile_shader(shader)
+        Gl.attach_shader(program, shader)
+        let log = [0u8; 1024]
+        let size: i32 = 0
+        Gl.shader_log(shader, 1024, mut size, mut log)
+        said = "$said${log_of(log, size)}"
+        // It goes once the program does.
+        Gl.delete_shader(shader)
+    }
+    Gl.link_program(program)
+    let fine: i32 = 0
+    Gl.get_program(program, LINK_STATUS, mut fine)
+    if fine == 0 {
+        let log = [0u8; 1024]
+        let size: i32 = 0
+        Gl.program_log(program, 1024, mut size, mut log)
+        Gl.delete_program(program)
+        fail Trouble { what: "program $i: ${log_of(log, size)} $said" }
+    }
+    Gl.use_program(program)
+    for (slot, name) in [(0i32, c"table"), (1, c"picture"), (2, c"letters"), (3, c"under")] {
+        let at = Gl.uniform_at(program, name)
+        if at >= 0 { Gl.uniform_slot(at, slot) }
+    }
+    c.programs[i] = .Some(Made { program, set: Gl.uniform_at(program, c"S"), own: Gl.uniform_at(program, c"O") })
+}
+
+/// Keeps a shape, a table or a picture under its number.
+fn Card.keep(mut c: Card, l: bloodmap.card.Load) needs { Gl } {
+    let .Some(y) = layout_of(l.layout) else {
+        c.keep_texture(l)
+        return
+    }
+    let how = if l.brief { STREAM_DRAW } else { STATIC_DRAW }
+    let t = c.things.get(l.id) ?? Thing { layout: l.layout }
+    if t.array == 0 {
+        Gl.gen_arrays(1, mut t.array)
+        Gl.gen_buffers(1, mut t.points)
+        Gl.bind_array(t.array)
+        Gl.bind_buffer(ARRAY_BUFFER, t.points)
+        point(y, 0)
+        for i in 0..y.parts.len() {
+            Gl.enable_part(i.to_u32())
+            if y.each { Gl.part_each(i.to_u32(), 1) }
+        }
+        if !y.each {
+            Gl.gen_buffers(1, mut t.index)
+            Gl.bind_buffer(ELEMENT_ARRAY_BUFFER, t.index)
+        }
+    }
+    Gl.bind_array(t.array)
+    Gl.bind_buffer(ARRAY_BUFFER, t.points)
+    let size = std.num.max(l.floats.len(), l.words.len()) * 4
+    if l.floats.is_empty() { Gl.buffer_words(ARRAY_BUFFER, size.to_i64(), l.words, how) } else { Gl.buffer_floats(ARRAY_BUFFER, size.to_i64(), l.floats, how) }
+    if !y.each { Gl.buffer_words(ELEMENT_ARRAY_BUFFER, l.index.len().to_i64() * 4, l.index, how) }
+    t.count = if y.each { size / y.stride } else { l.index.len() }.to_i32()
+    c.things.insert(l.id, t)
+}
+
+/// Has the shape that is bound start at its piece number `first`.
+fn point(y: Layout, first: u64) needs { Gl } {
+    for i in 0..y.parts.len() {
+        let p = y.parts[i]
+        let at = p.at + first * y.stride
+        if p.kind == FLOAT { Gl.part_floats(i.to_u32(), p.n, p.kind, 0, y.stride.to_i32(), at) } else { Gl.part_integers(i.to_u32(), p.n, p.kind, y.stride.to_i32(), at) }
+    }
+}
+
+/// Binds texture `name` in the first slot, and says how it is read between its pixels.
+fn filtered(name: u32, small: u32, large: u32) needs { Gl } {
+    Gl.active_slot(TEXTURE0)
+    Gl.bind_texture(TEXTURE_2D, name)
+    for (key, value) in [(MIN_FILTER, small), (MAG_FILTER, large), (WRAP_S, CLAMP_TO_EDGE), (WRAP_T, CLAMP_TO_EDGE)] { Gl.texture_set(TEXTURE_2D, key, value.to_i32()) }
+}
+
+fn Card.keep_texture(mut c: Card, l: bloodmap.card.Load) needs { Gl } {
+    let t = c.things.get(l.id) ?? Thing { layout: l.layout }
+    let fresh = t.texture == 0
+    if fresh { Gl.gen_textures(1, mut t.texture) }
+    let (w, h) = (l.w.to_i32(), l.h.to_i32())
+    let smaller = l.layout == bloodmap.card.LAYOUT_PICTURE && l.x > 0
+    if fresh {
+        if smaller { filtered(t.texture, LINEAR_MIPMAP_LINEAR, LINEAR) } else if l.layout == bloodmap.card.LAYOUT_LETTERS { filtered(t.texture, LINEAR, LINEAR) } else { filtered(t.texture, NEAREST, NEAREST) }
+        c.things.insert(l.id, t)
+    } else {
+        Gl.active_slot(TEXTURE0)
+        Gl.bind_texture(TEXTURE_2D, t.texture)
+    }
+    match l.layout {
+        bloodmap.card.LAYOUT_TABLE => {
+            let n = l.floats.len() / 4
+            let rows = (n + bloodmap.card.TABLE_WIDTH - 1) / bloodmap.card.TABLE_WIDTH
+            let width = std.num.min(n, bloodmap.card.TABLE_WIDTH)
+            if rows * width == n {
+                Gl.texture_floats(TEXTURE_2D, 0, RGBA32F.to_i32(), width.to_i32(), rows.to_i32(), 0, RGBA, FLOAT, l.floats)
+            } else {
+                let all = l.floats.clone()
+                while all.len() < rows * width * 4 { all.push(0.0) }
+                Gl.texture_floats(TEXTURE_2D, 0, RGBA32F.to_i32(), width.to_i32(), rows.to_i32(), 0, RGBA, FLOAT, all)
+            }
+        }
+        bloodmap.card.LAYOUT_PICTURE => {
+            Gl.texture_image(TEXTURE_2D, 0, RGBA8.to_i32(), w, h, 0, RGBA, BYTE, .Some(l.words))
+            if smaller {
+                Gl.make_mips(TEXTURE_2D)
+                if fresh { c.sharpen(4) }
+            }
+        }
+        _ => {
+            let size = bloodmap.card.SHEET.to_i32()
+            if l.words.is_empty() { Gl.texture_image(TEXTURE_2D, 0, R8.to_i32(), size, size, 0, RED, BYTE, .None) } else { Gl.texture_part(TEXTURE_2D, 0, l.x.to_i32(), l.y.to_i32(), w, h, RED, BYTE, l.words) }
+        }
+    }
+}
+
+/// Has the picture that is bound look up to `times` sharper where it is seen at an angle.
+fn Card.sharpen(c: Card, times: i32) needs { Gl } { if c.sharp > 0 { Gl.texture_set(TEXTURE_2D, ANISOTROPY, std.num.min(times, c.sharp)) } }
+
+fn Card.drop(mut c: Card, id: u32) needs { Gl } {
+    let gone: Option<Thing> = c.things.remove(id)
+    let .Some(t) = gone else { return }
+    if t.texture > 0 {
+        Gl.delete_textures(1, [t.texture])
+        return
+    }
+    Gl.delete_arrays(1, [t.array])
+    Gl.delete_buffers(2, [t.points, t.index])
+}
+
+/// Something to draw picture `key` on, which is made if it is not there. Only the pictures that are not drawn aside have
+/// a depth.
+fn Card.surface(mut c: Card, key: u64, width: i32, height: i32) -> Surface needs { Gl } fails { Trouble } {
+    if c.surfaces.get_cloned(key) is .Some(s) {
+        if s.width == width && s.height == height {
+            c.surfaces.insert(key, Surface { last: c.turns, ..s })
+            return s
+        }
+        c.forget(key)
+    }
+    let aside = key >= ASIDE
+    let samples = if aside && width.to_i64() * height.to_i64() > FINE { std.num.min(c.samples, 2) } else { c.samples }
+    let s = Surface { width, height, frame: 0, color: 0, depth: 0, drawn: Sheet { texture: 0, frame: 0 }, under: .None, last: c.turns }
+    Gl.gen_stores(1, mut s.color)
+    Gl.bind_store(STORE, s.color)
+    Gl.store_samples(STORE, samples, RGBA8, width, height)
+    Gl.gen_stores(1, mut s.depth)
+    Gl.bind_store(STORE, s.depth)
+    Gl.store_samples(STORE, samples, if aside { STENCIL_INDEX8 } else { DEPTH24_STENCIL8 }, width, height)
+    Gl.gen_frames(1, mut s.frame)
+    Gl.bind_frame(FRAME, s.frame)
+    Gl.frame_store(FRAME, COLOR_POINT, STORE, s.color)
+    Gl.frame_store(FRAME, if aside { STENCIL_POINT } else { DEPTH_STENCIL_POINT }, STORE, s.depth)
+    let status = Gl.frame_status(FRAME)
+    if status != FRAME_COMPLETE { fail Trouble { what: "no room to draw $width by $height pixels (${status})" } }
+    s.drawn = c.sheet(width, height, if aside { COPIES } else { 1 })
+    if key > 0 && !aside { s.under = .Some(c.sheet(width, height, 1)) }
+    c.surfaces.insert(key, s)
+    s
+}
+
+fn Card.sheet(c: Card, width: i32, height: i32, levels: i32) -> Sheet needs { Gl } {
+    let s = Sheet { texture: 0, frame: 0 }
+    Gl.gen_textures(1, mut s.texture)
+    if levels > 1 { filtered(s.texture, LINEAR_MIPMAP_LINEAR, LINEAR) } else { filtered(s.texture, NEAREST, NEAREST) }
+    Gl.texture_set(TEXTURE_2D, MAX_LEVEL, levels - 1)
+    for i in 0..levels { Gl.texture_image(TEXTURE_2D, i, RGBA8.to_i32(), std.num.max(width >> i, 1), std.num.max(height >> i, 1), 0, RGBA, BYTE, .None) }
+    if levels > 1 { c.sharpen(8) }
+    Gl.gen_frames(1, mut s.frame)
+    Gl.bind_frame(FRAME, s.frame)
+    Gl.frame_texture(FRAME, COLOR_POINT, TEXTURE_2D, s.texture, 0)
+    s
+}
+
+fn Card.forget(mut c: Card, key: u64) needs { Gl } {
+    let gone: Option<Surface> = c.surfaces.remove(key)
+    let .Some(s) = gone else { return }
+    Gl.delete_stores(2, [s.color, s.depth])
+    let under = s.under ?? Sheet { texture: 0, frame: 0 }
+    Gl.delete_frames(3, [s.frame, s.drawn.frame, under.frame])
+    Gl.delete_textures(2, [s.drawn.texture, under.texture])
+}
+
+/// Forgets every shape, table and picture.
+pub fn Card.clear(mut c: Card) needs { Gl } { for id in c.things.keys() { c.drop(id) } }
+
+/// Gives everything back. The card cannot be used any more.
+pub fn Card.free(mut c: Card) needs { Gl } {
+    c.clear()
+    for key in c.surfaces.keys() { c.forget(key) }
+    for p in c.programs { if p is .Some(m) { Gl.delete_program(m.program) } }
+    Gl.delete_arrays(1, [c.empty])
+    Gl.delete_textures(1, [c.blank])
+}
+
+/// Copies what was drawn in frame `from` to frame `to`.
+fn copy(from: u32, to: u32, width: i32, height: i32) needs { Gl } {
+    Gl.bind_frame(READ_FRAME, from)
+    Gl.bind_frame(DRAW_FRAME, to)
+    Gl.blit(0, 0, width, height, 0, 0, width, height, COLOR_BIT, NEAREST)
+}

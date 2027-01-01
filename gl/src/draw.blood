@@ -1,0 +1,252 @@
+/// One picture from its orders.
+namespace bloodmap.gl
+
+/// Everything that stays as it is until an order changes it.
+struct Now {
+    state: u32
+    /// The last number that the pixels of a shape were marked with.
+    mark: i32
+    /// The texture in each slot, 0 if nobody knows.
+    bound: [u32; 4]
+    program: u64
+    /// What is drawn on, and how large it is.
+    on: Surface
+    /// The pictures that wait for the one that is drawn, with their marks.
+    open: Vec<(Surface, i32)>
+    /// The same while a picture is drawn aside, which those do not count that were open before.
+    aside: Option<(Surface, i32)>
+}
+
+fn Now.bind(mut n: Now, slot: u64, texture: u32) needs { Gl } {
+    if n.bound[slot] == texture { return }
+    Gl.active_slot(TEXTURE0 + slot.to_u32())
+    Gl.bind_texture(TEXTURE_2D, texture)
+    n.bound[slot] = texture
+}
+
+/// Turns `what` on or off if the bits that need it have come or gone.
+fn turn(was: u32, next: u32, bits: u32, what: u32) needs { Gl } {
+    let on = next & bits != 0
+    if on == (was & bits != 0) { return }
+    if on { Gl.enable(what) } else { Gl.disable(what) }
+}
+
+fn Now.settle(mut n: Now, next: u32) needs { Gl } {
+    let was = n.state
+    let changed = next ^ was
+    if changed == 0 { return }
+    let come = next & changed
+    turn(was, next, bloodmap.card.STATE_BLEND | bloodmap.card.STATE_LIGHT, BLEND)
+    turn(was, next, bloodmap.card.STATE_NEAREST | bloodmap.card.STATE_BEHIND, DEPTH_TEST)
+    turn(was, next, bloodmap.card.STATE_FRONT, CULL_FACE)
+    turn(was, next, bloodmap.card.STATE_ONCE | bloodmap.card.STATE_COUNT | bloodmap.card.STATE_COUNTED, STENCIL_TEST)
+    if changed & bloodmap.card.STATE_LIGHT != 0 { Gl.blend(ONE, if come & bloodmap.card.STATE_LIGHT != 0 { ONE_MINUS_SRC_COLOR } else { ONE_MINUS_SRC_ALPHA }) }
+    if changed & bloodmap.card.STATE_BEHIND != 0 { Gl.depth_when(if come & bloodmap.card.STATE_BEHIND != 0 { GREATER } else { LEQUAL }) }
+    if changed & bloodmap.card.STATE_DEEP != 0 { Gl.depth_mask(if come & bloodmap.card.STATE_DEEP != 0 { 1 } else { 0 }) }
+    if changed & bloodmap.card.STATE_UNSEEN != 0 {
+        let on: u8 = if come & bloodmap.card.STATE_UNSEEN != 0 { 0 } else { 1 }
+        Gl.color_mask(on, on, on, on)
+    }
+    if come & bloodmap.card.STATE_ONCE != 0 {
+        n.mark += 1
+        if n.mark > 255 {
+            Gl.clear(STENCIL_BIT)
+            n.mark = 1
+        }
+        Gl.stencil_when(NOTEQUAL, n.mark, 255)
+        Gl.stencil_does(KEEP, KEEP, REPLACE)
+    } else if come & bloodmap.card.STATE_COUNT != 0 {
+        if n.mark > 0 {
+            Gl.clear(STENCIL_BIT)
+            n.mark = 0
+        }
+        Gl.stencil_when(ALWAYS, 0, 255)
+        Gl.stencil_does_to(FRONT, KEEP, KEEP, INCR_WRAP)
+        Gl.stencil_does_to(BACK, KEEP, KEEP, DECR_WRAP)
+    } else if come & bloodmap.card.STATE_COUNTED != 0 {
+        Gl.stencil_when(NOTEQUAL, 0, 255)
+        Gl.stencil_does(KEEP, ZERO, ZERO)
+    }
+    n.state = next
+}
+
+/// Draws on `s` from here on, which is empty now.
+fn Now.turn_to(mut n: Now, s: Surface) needs { Gl } {
+    n.on = s
+    n.mark = 0
+    // Making a surface may have bound others.
+    n.bound[0] = 0
+    Gl.bind_frame(FRAME, s.frame)
+    Gl.view_port(0, 0, s.width, s.height)
+    n.settle(bloodmap.card.STATE_DEEP)
+    Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    Gl.clear(COLOR_BIT | DEPTH_BIT | STENCIL_BIT)
+}
+
+/// The numbers a shape has of its own begin at `at`.
+fn Card.own(c: Card, n: Now, o: bloodmap.card.Orders, at: u32) needs { Gl } {
+    if at == bloodmap.card.NOTHING { return }
+    if c.programs[n.program] is .Some(m) { Gl.uniform_fours(m.own, bloodmap.card.OWN.to_i32(), o.floats.view_of()[at.to_u64()..]) }
+}
+
+fn Card.use_in(mut c: Card, mut n: Now, program: u32) needs { Gl } fails { Trouble } {
+    c.use(program.to_u64())?
+    n.program = program.to_u64()
+}
+
+/// Word `i` of the orders. What is not there is not looked at.
+fn word(o: bloodmap.card.Orders, i: u64) -> u32 { if i < o.words.len() { o.words[i] } else { 0 } }
+
+/// Draws a picture of `width` by `height` pixels, and gives the texture and the frame that it is in until the next one.
+/// As always with OpenGL, its first row is the lowest.
+pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64) -> (u32, u32) needs { Gl } fails { Trouble } {
+    for l in o.loads { c.keep(l) }
+    c.turns += 1
+    for what in [BLEND, DEPTH_TEST, CULL_FACE, STENCIL_TEST] { Gl.disable(what) }
+    Gl.blend(ONE, ONE_MINUS_SRC_ALPHA)
+    Gl.depth_when(LEQUAL)
+    Gl.depth_mask(0)
+    Gl.color_mask(1, 1, 1, 1)
+    let main = c.surface(0, width.to_i32(), height.to_i32())?
+    let n = Now { state: 0, mark: 0, bound: [0; 4], program: 0, on: main, open: [], aside: .None }
+    for slot in 0..4u64 { n.bind(slot, c.blank) }
+    n.turn_to(main)
+    let i: u64 = 0
+    while i < o.words.len() {
+        let (a, b, d, e) = (word(o, i + 1), word(o, i + 2), word(o, i + 3), word(o, i + 4))
+        match o.words[i] {
+            bloodmap.card.ORDER_CLEAR => {
+                let f = a.to_u64()
+                n.settle(0)
+                Gl.clear_color(o.floats[f], o.floats[f + 1], o.floats[f + 2], o.floats[f + 3])
+                Gl.clear(COLOR_BIT)
+                i += 2
+            }
+            bloodmap.card.ORDER_USE => {
+                c.use_in(mut n, a)?
+                i += 2
+            }
+            bloodmap.card.ORDER_STATE => {
+                n.settle(a)
+                i += 2
+            }
+            bloodmap.card.ORDER_SET => {
+                if c.programs[n.program] is .Some(m) { Gl.uniform_fours(m.set, b.to_i32(), o.floats.view_of()[a.to_u64()..]) }
+                i += 3
+            }
+            bloodmap.card.ORDER_DRAW => {
+                let .Some(t) = c.things.get_cloned(a) else { fail Trouble { what: "nobody has shape $a" } }
+                if b > 0 { n.bind(0, c.texture(b)?) }
+                c.own(n, o, d)
+                Gl.bind_array(t.array)
+                if t.index == 0 { Gl.draw_each(STRIP, 0, 4, t.count) } else { Gl.draw_elements(TRIANGLES, t.count, UINT, 0) }
+                i += 4
+            }
+            bloodmap.card.ORDER_PART => {
+                let .Some(t) = c.things.get_cloned(a) else { fail Trouble { what: "nobody has shape $a" } }
+                let (from, count) = (b.to_u64(), d.to_i32())
+                c.own(n, o, e)
+                Gl.bind_array(t.array)
+                if t.index > 0 { Gl.draw_elements(TRIANGLES, count, UINT, from * 4) } else {
+                    if t.first != from {
+                        if layout_of(t.layout) is .Some(y) {
+                            Gl.bind_buffer(ARRAY_BUFFER, t.points)
+                            point(y, from)
+                        }
+                        c.things.insert(a, Thing { first: from, ..t })
+                    }
+                    Gl.draw_each(STRIP, 0, 4, count)
+                }
+                i += 5
+            }
+            bloodmap.card.ORDER_BOX => {
+                c.boxed(n, o, a)
+                i += 2
+            }
+            bloodmap.card.ORDER_BIND => {
+                n.bind(a.to_u64(), c.texture(b)?)
+                i += 3
+            }
+            bloodmap.card.ORDER_BEGIN => {
+                let within = if n.aside.is_some() { WITHIN } else { 1 }
+                let s = c.surface(within + n.open.len(), n.on.width, n.on.height)?
+                n.open.push((n.on, n.mark))
+                n.turn_to(s)
+                i += 1
+            }
+            bloodmap.card.ORDER_END => {
+                let (program, numbers, sees) = (a, b, d > 0)
+                let top = n.on
+                let .Some((before, mark)) = n.open.try_pop() else { fail Trouble { what: "a picture ends that never began" } }
+                // Copying is held to what is seen as well.
+                copy(top.frame, top.drawn.frame, top.width, top.height)
+                if sees { if top.under is .Some(u) { copy(before.frame, u.frame, top.width, top.height) } }
+                n.on = before
+                n.mark = mark
+                Gl.bind_frame(FRAME, before.frame)
+                c.use_in(mut n, program)?
+                n.bind(1, top.drawn.texture)
+                if sees { if top.under is .Some(u) { n.bind(3, u.texture) } }
+                c.boxed(n, o, numbers)
+                i += 4
+            }
+            bloodmap.card.ORDER_ASIDE => {
+                let s = c.surface(ASIDE | a.to_u64(), b.to_i32(), d.to_i32())?
+                n.aside = .Some((n.on, n.mark))
+                n.turn_to(s)
+                i += 4
+            }
+            bloodmap.card.ORDER_BACK => {
+                let s = n.on
+                n.settle(0)
+                copy(s.frame, s.drawn.frame, s.width, s.height)
+                n.bound[0] = 0
+                n.bind(0, s.drawn.texture)
+                Gl.make_mips(TEXTURE_2D)
+                let .Some((before, mark)) = n.aside else { fail Trouble { what: "nothing was drawn aside" } }
+                n.aside = .None
+                n.on = before
+                n.mark = mark
+                Gl.bind_frame(FRAME, before.frame)
+                Gl.view_port(0, 0, before.width, before.height)
+                i += 1
+            }
+            bloodmap.card.ORDER_DROP => {
+                c.drop(a)
+                i += 2
+            }
+            _ => fail Trouble { what: "order ${o.words[i]}" }
+        }
+    }
+    n.settle(0)
+    copy(main.frame, main.drawn.frame, main.width, main.height)
+    let idle: Vec<u64> = [k for (k, s) in c.surfaces.entries() if c.turns - s.last > IDLE]
+    for k in idle { c.forget(k) }
+    Gl.flush()
+    (main.drawn.texture, main.drawn.frame)
+}
+
+/// The texture of picture or table `id`, one that is drawn aside first.
+fn Card.texture(c: Card, id: u32) -> u32 fails { Trouble } {
+    if c.surfaces.get_cloned(ASIDE | id.to_u64()) is .Some(s) { return s.drawn.texture }
+    if c.things.get_cloned(id) is .Some(t) { return t.texture }
+    fail Trouble { what: "nobody has picture $id" }
+}
+
+/// Draws the four corners of a box.
+fn Card.boxed(c: Card, n: Now, o: bloodmap.card.Orders, numbers: u32) needs { Gl } {
+    c.own(n, o, numbers)
+    Gl.bind_array(c.empty)
+    Gl.draw_corners(STRIP, 0, 4)
+}
+
+/// The last picture, its first row at the top.
+pub fn Card.pixels(c: Card) -> Vec<u32> needs { Gl } {
+    let .Some(s) = c.surfaces.get_cloned(0) else { return [] }
+    Gl.bind_frame(FRAME, s.drawn.frame)
+    let (width, height) = (s.width.to_u64(), s.height.to_u64())
+    let out: Vec<u32> = Vec.filled(width * height, 0)
+    Gl.read_pixels(0, 0, s.width, s.height, RGBA, BYTE, mut out)
+    for y in 0..height / 2 { for x in 0..width { out.swap(y * width + x, (height - 1 - y) * width + x) } }
+    out
+}
