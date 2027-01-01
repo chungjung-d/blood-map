@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
 
     private void change() {
         map.setStyle("file:///android_asset/style.json");
-        map.easeTo(126.984, 37.573, 12.2, 0, 0, 1);
+        map.fitBounds(126.958, 37.5512, 127.0098, 37.5957, 30, 22, 1);
     }
 
     /** Puts an icon of the app's own at the south gate. */

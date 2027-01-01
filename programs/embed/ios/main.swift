@@ -25,7 +25,7 @@ final class Screen: UIViewController {
         if ProcessInfo.processInfo.arguments.contains("--own") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [map] in
                 map.setStyle(Bundle.main.url(forResource: "style", withExtension: "json")!)
-                map.ease(to: .init(center: (126.984, 37.573), zoom: 12.2), seconds: 1)
+                map.fit(.init(west: 126.958, south: 37.5512, east: 127.0098, north: 37.5957), padding: 30, seconds: 1)
             }
         }
         let keys = UIStackView(arrangedSubviews: [key("plus") { $0.zoom(by: 1) }, key("minus") { $0.zoom(by: -1) }, key("location.north") { $0.turn(bearing: 0, pitch: 0) }, key("cube") { $0.turn(bearing: 0, pitch: $0.pitch > 1 ? 0 : 60) }])

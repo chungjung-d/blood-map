@@ -42,5 +42,10 @@ final class Core {
     static native boolean grip(double[] cam, double round, double x, double y, double[] place);
     static native void drag(double[] cam, double round, double[] place, double x, double y);
     static native void zoom(double[] cam, double round, double by, double x, double y);
+    /** The view after `part`, from 0 to 1, of the way from one to another. Says how long all of it is. */
+    static native double fly(double[] from, double[] to, double part, double[] cam);
+    static native void fit(double[] cam, double round, double west, double south, double east, double north, double room);
+    /** `limits` are the lowest and the highest zoom level and pitch, and maybe the west, south, east and north of an area. */
+    static native void limit(double[] cam, double round, double[] limits);
     static native boolean over(double[] cam, double[] seen, double margin, double round, double[] matrix);
 }

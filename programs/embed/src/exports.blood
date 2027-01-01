@@ -330,6 +330,29 @@ pub fn view_drag(mut cam: [f64], round: f64, u: f64, v: f64, x: f64, y: f64) { p
 @export("view_zoom")
 pub fn view_zoom(mut cam: [f64], round: f64, by: f64, x: f64, y: f64) { put(bloodmap.host.Hold { cam: camera_of(cam), round }.zoomed(by, x, y), mut cam) }
 
+/// The view after `part`, from 0 to 1, of the way from one to another, which goes up and down again if it is far. Gives
+/// back how long the way is: a second for each 1.2 of it is a pleasant pace.
+@export("view_fly")
+pub fn view_fly(from: [f64], to: [f64], part: f64, mut out: [f64]) -> f64 {
+    let t = bloodmap.host.Travel.new(camera_of(from), camera_of(to))
+    put(t.at(part), mut out)
+    t.length
+}
+
+/// The closest view, turned and tilted as it is now, of all between `west`, `south`, `east` and `north`, with `room` CSS
+/// pixels left at every edge.
+@export("view_fit")
+pub fn view_fit(mut cam: [f64], round: f64, west: f64, south: f64, east: f64, north: f64, room: f64) { put(bloodmap.host.Hold { cam: camera_of(cam), round }.fitted(bloodmap.host.Area { west, south, east, north }, room), mut cam) }
+
+/// The view within `limits`: the least and the highest zoom level and pitch, and then, if there are more numbers, the
+/// west, south, east and north of an area that it does not leave.
+@export("view_limit")
+pub fn view_limit(mut cam: [f64], round: f64, limits: [f64]) {
+    if limits.len() < 3 { return }
+    let area: Option<bloodmap.host.Area> = if limits.len() < 7 { .None } else { .Some(bloodmap.host.Area { west: limits[3], south: limits[4], east: limits[5], north: limits[6] }) }
+    put(bloodmap.host.Hold { cam: camera_of(cam), round }.limited(bloodmap.host.Limits { min_zoom: limits[0], max_zoom: limits[1], max_pitch: limits[2], area }), mut cam)
+}
+
 /// How the picture of what `seen` shows lies in the view of `cam`: nine numbers that take a pixel of the former, in
 /// homogeneous coordinates, to one of the latter. `margin` is how far `seen` goes beyond the view on every side.
 /// The picture keeps its tilt: on ground that is laid flatter, what stands on it would be drawn out with it.

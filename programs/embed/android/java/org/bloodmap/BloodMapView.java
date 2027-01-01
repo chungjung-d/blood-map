@@ -1,5 +1,6 @@
 package org.bloodmap;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -90,8 +91,10 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     private Runnable onMove;
     private Consumer<String> onTrouble;
     private Consumer<HttpURLConnection> prepare;
-    /** Where to go once the map is open, null if nobody said so. */
-    private double[] early;
+    /** What was asked for before the map was open, null if nothing was. */
+    private Runnable early;
+    /** The lowest and the highest zoom level and pitch, and maybe the west, south, east and north of an area. */
+    private double[] limits = {-2, 22, 85};
     private DoublePredicate step;
     private long began;
     private final TreeMap<Integer, Pin> pins = new TreeMap<>();
@@ -141,6 +144,49 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         } catch (JSONException e) {
             throw new IllegalArgumentException(e);
         }
+    }
+
+    /** How close and how far one can go, -2 to 22 if this does not say otherwise. */
+    public void setZoomRange(double least, double most) {
+        limits[0] = least;
+        limits[1] = most;
+        limit();
+    }
+
+    /** How far one can tilt the map, in degrees, 85 if this does not say otherwise. */
+    public void setMaxPitch(double most) {
+        limits[2] = most;
+        limit();
+    }
+
+    /**
+     * Nothing outside of this can be looked at, unless the map is a globe: then its middle stays in there. It goes across
+     * the 180th meridian if `east` is less than `west`.
+     */
+    public void setMaxBounds(double west, double south, double east, double north) {
+        limits = new double[] {limits[0], limits[1], limits[2], west, south, east, north};
+        limit();
+    }
+
+    /** One can go anywhere again. */
+    public void clearMaxBounds() {
+        limits = Arrays.copyOf(limits, 3);
+    }
+
+    /** Goes back to where one may be. */
+    private void limit() {
+        if (cam == null) return;
+        double[] c = cam.clone();
+        Core.limit(c, round(), limits);
+        if (!Arrays.equals(c, cam)) aim(c);
+    }
+
+    /** Takes `c` closer by so many levels, as far as the limits allow, with what is at a point staying there. */
+    private void closer(double[] c, double by, double x, double y) {
+        double[] next = c.clone();
+        next[2] = Math.min(Math.max(c[2] + by, -2), 22);
+        Core.limit(next, round(), limits);
+        Core.zoom(c, round(), next[2] - c[2], x, y);
     }
 
     /**
@@ -315,9 +361,10 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     public void opened(double[] first) {
         // Another style changes nothing about where the map is.
         if (cam == null) cam = first;
-        double[] to = early;
+        limit();
+        Runnable asked = early;
         early = null;
-        if (to != null) jumpTo(to[0], to[1], to[2], to[3], to[4]);
+        if (asked != null) asked.run();
         if (onOpen != null) onOpen.run();
     }
 
@@ -372,8 +419,9 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         canvas.drawText(credit, getWidth() - wide - pad, getHeight() - pad - words.descent() / 2, words);
     }
 
-    /** Shows `next`. The map counts as moving until nothing has come for a moment. */
+    /** Shows `next`, or what comes closest to it that the limits allow. The map counts as moving until nothing has come for a moment. */
     private void aim(double[] next) {
+        Core.limit(next, round(), limits);
         cam = next;
         if (behind == 0) behind = SystemClock.uptimeMillis();
         painter.look(next, true);
@@ -408,7 +456,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
             double k = Math.min(t / 0.2, 1);
             double s = by * k * (2 - k);
             double[] c = cam.clone();
-            Core.zoom(c, round(), s - done[0], x, y);
+            closer(c, s - done[0], x, y);
             aim(c);
             done[0] = s;
             return k < 1;
@@ -432,7 +480,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     public void jumpTo(double longitude, double latitude, double zoom, double bearing, double pitch) {
         double[] to = {longitude, latitude, zoom, bearing, pitch};
         if (cam == null) {
-            early = to;
+            early = () -> jumpTo(longitude, latitude, zoom, bearing, pitch);
             return;
         }
         step = null;
@@ -441,9 +489,9 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         aim(c);
     }
 
-    /** Glides there in so many seconds, or goes at once if the map is not open yet. */
+    /** Glides there in so many seconds, or goes at once if the map is not open yet or the phone should move less. */
     public void easeTo(double longitude, double latitude, double zoom, double bearing, double pitch, double seconds) {
-        if (cam == null) {
+        if (cam == null || !ValueAnimator.areAnimatorsEnabled()) {
             jumpTo(longitude, latitude, zoom, bearing, pitch);
             return;
         }
@@ -458,6 +506,52 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
             aim(c);
             return k < 1;
         });
+    }
+
+    /** The same for places that are far: it goes up first and then down again, and takes as long as is pleasant. */
+    public void flyTo(double longitude, double latitude, double zoom, double bearing, double pitch) {
+        flyTo(longitude, latitude, zoom, bearing, pitch, -1);
+    }
+
+    /** The same in so many seconds. */
+    public void flyTo(double longitude, double latitude, double zoom, double bearing, double pitch, double seconds) {
+        if (cam == null || seconds == 0 || !ValueAnimator.areAnimatorsEnabled()) {
+            jumpTo(longitude, latitude, zoom, bearing, pitch);
+            return;
+        }
+        double[] from = cam.clone();
+        double[] to = {longitude, latitude, zoom, bearing, pitch, from[5], from[6], from[7]};
+        Core.limit(to, round(), limits);
+        double all = seconds > 0 ? seconds : Core.fly(from, to, 0, new double[8]) / 1.2;
+        run(t -> {
+            double k = Math.min(t / Math.max(all, 0.001), 1);
+            double[] c = new double[8];
+            Core.fly(from, to, k * k * (3 - 2 * k), c);
+            // The view may have another size by now.
+            System.arraycopy(cam, 6, c, 6, 2);
+            aim(c);
+            return k < 1;
+        });
+    }
+
+    /** Flies to where all of an area is in view, turned and tilted as it is, with `padding` density-independent pixels left at every edge. */
+    public void fitBounds(double west, double south, double east, double north, double padding) {
+        fitBounds(west, south, east, north, padding, 22, -1);
+    }
+
+    /** The same in so many seconds, or as long as is pleasant if that is less than 0, and no closer than `maxZoom`. */
+    public void fitBounds(double west, double south, double east, double north, double padding, double maxZoom, double seconds) {
+        if (cam == null) {
+            Runnable before = early;
+            early = () -> {
+                if (before != null) before.run();
+                fitBounds(west, south, east, north, padding, maxZoom, 0);
+            };
+            return;
+        }
+        double[] c = cam.clone();
+        Core.fit(c, round(), west, south, east, north, padding);
+        flyTo(c[0], c[1], Math.min(c[2], maxZoom), c[3], c[4], seconds);
     }
 
     /** Turns and tilts the view. */
@@ -533,6 +627,10 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
                     if (tilts && !spreads) break;
                     tilts = false;
                     c[2] = Math.min(Math.max(c[2] + Math.log(apart / far) / Math.log(2), -2), 22);
+                    // Only as close as one may go, for what is held to stay under the fingers.
+                    double[] near = c.clone();
+                    Core.limit(near, round(), limits);
+                    c[2] = near[2];
                     c[3] = (c[3] - ((at - angle + 540) % 360 - 180) + 360) % 360;
                     far = apart;
                     angle = at;

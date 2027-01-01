@@ -9,11 +9,28 @@ export interface View {
   pitch: number
 }
 
-export interface BloodMapOptions extends Partial<View> {
+/** How far one can go. */
+export interface Limits {
+  /** -2 by default. */
+  minZoom?: number
+  /** 22 by default. */
+  maxZoom?: number
+  /** 85 by default. */
+  maxPitch?: number
+  /** Nothing outside of this can be looked at, unless the map is a globe: then its middle stays in there. */
+  maxBounds?: Bounds
+}
+
+/** `[[west, south], [east, north]]`. Across the 180th meridian if east is less than west. */
+export type Bounds = [[number, number], [number, number]]
+
+export interface BloodMapOptions extends Partial<View>, Limits {
   /** A MapLibre style, or its address. Where the map starts is up to it unless the other options say. */
   style: string | object
   /** Whether a graphics card may draw the map. Without one, or with `false`, several threads draw it. `true` by default. */
   gpu?: boolean
+  /** With `false` nobody can move the map by hand, only the page can. It still says where it is clicked. `true` by default. */
+  interactive?: boolean
   /** CSS font families for Chinese, Japanese and Korean after those of the style, or `false` to load the letters from
    * the server instead. `'sans-serif'` by default. */
   localIdeographFontFamily?: string | false
@@ -110,8 +127,16 @@ export class BloodMap extends EventTarget {
   readonly view: View
   /** Goes to a place at once. What is left out stays. A map that is not open yet will open there. */
   jumpTo(target: Partial<View>): void
-  /** Goes there in `ms` milliseconds, 400 by default, or at once if the map is not open yet. */
+  /** Goes there in `ms` milliseconds, 400 by default, or at once if the map is not open yet or whoever looks at it has asked
+   * for less to move on the screen. */
   easeTo(target: Partial<View>, ms?: number): void
+  /** The same for places that are far: it goes up first and then down again. Without `ms` it takes as long as is pleasant. */
+  flyTo(target: Partial<View>, ms?: number): void
+  /** Flies to where all of `bounds` is in view, turned and tilted as it is, with `padding` pixels left at every edge, 20 by
+   * default, and no closer than `maxZoom`. At once with `ms: 0`, or if the map is not open yet. */
+  fitBounds(bounds: Bounds, options?: { padding?: number; maxZoom?: number; ms?: number }): void
+  /** Says anew how far one can go. What is left out has its default again. */
+  setLimits(limits: Limits): void
   /** Does nothing until the map is open. */
   zoomBy(levels: number): void
   /** The features at a point of the view, topmost first. */

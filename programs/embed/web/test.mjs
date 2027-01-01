@@ -67,6 +67,15 @@ const [lng, lat] = core.place(cam, 0, 300, 400)
 for (const [x, y] of [core.spot(cam, 0, [lng, lat]), map.spots([...cam.slice(0, 6), 800, 600], [[0, 0], [lng, lat]])[1]]) assert.ok(Math.hypot(x - 300, y - 400) < 1e-3)
 const globe = [126.978, 37.5665, 2, 0, 0, 0, 800, 600]
 assert.ok(core.spot(globe, 1, [lng, lat]) && !core.spot(globe, 1, [lng - 180, -lat]))
+// Flying far goes up on the way. All of an area is in view, and a view stays within limits.
+const over = [-122.42, 37.77, 12, 0, 0, 0, 800, 600]
+assert.deepEqual(core.fly(cam, over, 1).cam, over)
+assert.ok(core.fly(cam, over, 0.5).cam[2] < 4 && core.fly(cam, over, 0).length > 10)
+const all = core.fit([0, 0, 5, 0, 0, 0, 800, 600], 0, [[126.76, 37.42], [127.19, 37.71]], 20)
+const corner = core.spot(all, 0, [126.76, 37.71])
+assert.ok(corner[0] > 19.9 && corner[1] > 19.9 && Math.min(...corner) < 20.1)
+assert.deepEqual(core.limit(cam, 0, [3, 10, 20]).slice(0, 5), [126.978, 37.5665, 10, 30, 20])
+assert.ok(core.limit(cam, 0, [0, 22, 85, 120, 30, 125, 45])[0] < 125)
 // What stands on the ground is not drawn out when the view is laid flat.
 const flat = core.over([...cam.slice(0, 4), 0, 0, 800, 600], cam, 0, 0)
 assert.ok(flat.every((v, i) => Math.abs(v / flat[8] - (i % 4 ? 0 : 1)) < 1e-9))
