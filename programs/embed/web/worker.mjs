@@ -153,7 +153,7 @@ function hire() {
   try {
     canvas = surface ?? new OffscreenCanvas(1, 1)
     surface = undefined
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, depth: true, stencil: true, failIfMajorPerformanceCaveat: true, powerPreference: 'high-performance' })
+    const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, failIfMajorPerformanceCaveat: true, powerPreference: 'high-performance' })
     // One that went away may come back, but one that never was there will not.
     if (!gl) return (chances = had ? chances - 1 : 0)
     // Phones take it away from pages that are out of sight.
@@ -163,7 +163,7 @@ function hire() {
       dirty = true
       soon()
     })
-    card = new Card(gl, map.programs())
+    card = new Card(gl, map.programs(), samples())
     had = true
   } catch (e) {
     fire(e)
@@ -358,6 +358,9 @@ function draw(cam0, still, state) {
   })
 }
 
+/** How many samples a card takes of a pixel. Pixels of a fine screen are so small that two do, for half the memory. */
+const samples = () => (view.scale >= 2 ? 2 : 4)
+
 /** The picture of the map as it is now, of nothing if it is on the canvas of the page already. No promise at all if the
  * card went away over it. */
 function paint(margin) {
@@ -368,6 +371,7 @@ function paint(margin) {
       if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
       if (card.gl.drawingBufferWidth !== width || card.gl.drawingBufferHeight !== height) throw new Error('the picture is too large')
       const { words, floats } = map.order(now(), margin, shape => card.keep(shape))
+      card.samples = samples()
       card.draw(words, floats, width, height)
       if (card.gl.isContextLost()) return
       return Promise.resolve(direct ? undefined : canvas.transferToImageBitmap())

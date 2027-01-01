@@ -31,8 +31,9 @@ const layouts = gl => ({
 })
 
 export class Card {
-  /** `gl` is a WebGL 2 context with a depth and a stencil buffer, `programs` pairs of shaders. */
-  constructor(gl, programs) {
+  /** `gl` is a WebGL 2 context, `programs` pairs of shaders. With `samples` to a pixel, which may be changed between
+   * pictures, the context needs no buffers but the one it shows. Without, the picture is drawn on that directly. */
+  constructor(gl, programs, samples) {
     this.gl = gl
     this.sources = programs
     this.programs = []
@@ -40,7 +41,9 @@ export class Card {
     this.things = new Map()
     /** Bytes that the shapes, tables and pictures take. */
     this.bytes = 0
-    this.samples = gl.getParameter(gl.SAMPLES)
+    this.bare = samples === undefined
+    this.samples = samples ?? gl.getParameter(gl.SAMPLES)
+    this.most = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES)?.[0] ?? 0
     this.sharp = gl.getExtension('EXT_texture_filter_anisotropic')
     this.targets = []
     this.asides = new Map()
@@ -195,14 +198,15 @@ export class Card {
   /** Surfaces to draw on, and the pictures named, which have `levels` of smaller copies and what is drawn is copied to. */
   #surface(width, height, depth, point, names, levels = 1) {
     const { gl } = this
-    const samples = levels > 1 && width * height > FINE ? Math.min(this.samples, 2) : this.samples
+    const wanted = this.samples
+    const samples = Math.min(wanted, this.most, levels > 1 && width * height > FINE ? 2 : wanted)
     const buffer = format => {
       const b = gl.createRenderbuffer()
       gl.bindRenderbuffer(gl.RENDERBUFFER, b)
       gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
       return b
     }
-    const it = { width, height, samples, names, last: this.turns, frame: gl.createFramebuffer(), color: buffer(gl.RGBA8), depth: buffer(depth) }
+    const it = { width, height, wanted, samples, names, last: this.turns, frame: gl.createFramebuffer(), color: buffer(gl.RGBA8), depth: buffer(depth) }
     gl.bindFramebuffer(gl.FRAMEBUFFER, it.frame)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, it.color)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, it.depth)
@@ -224,11 +228,24 @@ export class Card {
     return it
   }
 
+  /** Whether `it` is what would be made now. */
+  #fits(it, width, height) { return it?.width === width && it.height === height && it.wanted === this.samples }
+
+  /** The frame for what is going to be shown. */
+  #screen(width, height) {
+    if (this.bare) return null
+    if (!this.#fits(this.screen, width, height)) {
+      if (this.screen) this.#forget(this.screen)
+      this.screen = this.#surface(width, height, this.gl.DEPTH24_STENCIL8, this.gl.DEPTH_STENCIL_ATTACHMENT, [])
+    }
+    return this.screen.frame
+  }
+
   /** Somewhere to draw that is `deep` pictures away from the one on the screen: what was drawn, and what was there before. */
   #target(deep, width, height) {
     const have = this.targets[deep]
     if (have) have.last = this.turns
-    if (have?.width === width && have.height === height) return have
+    if (this.#fits(have, width, height)) return have
     if (have) this.#forget(have)
     return (this.targets[deep] = this.#surface(width, height, this.gl.DEPTH24_STENCIL8, this.gl.DEPTH_STENCIL_ATTACHMENT, ['drawn', 'under']))
   }
@@ -237,7 +254,7 @@ export class Card {
   #aside(id, width, height) {
     const have = this.asides.get(id)
     if (have) have.last = this.turns
-    if (have?.width === width && have.height === height) return have
+    if (this.#fits(have, width, height)) return have
     if (have) this.#forget(have)
     const it = this.#surface(width, height, this.gl.STENCIL_INDEX8, this.gl.STENCIL_ATTACHMENT, ['drawn'], COPIES)
     this.asides.set(id, it)
@@ -309,7 +326,8 @@ export class Card {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       this.draws++
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    const screen = this.#screen(width, height)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, screen)
     gl.viewport(0, 0, width, height)
     for (const what of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST]) gl.disable(what)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -385,13 +403,14 @@ export class Card {
         case END: {
           const first = aside ? WITHIN : 0
           const target = this.targets[first + open.length - 1]
-          const before = open.length > 1 ? this.targets[first + open.length - 2].frame : aside ? aside.it.frame : null
+          const before = open.length > 1 ? this.targets[first + open.length - 2].frame : aside ? aside.it.frame : screen
           const copy = (from, to) => {
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from)
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, to)
             gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
           }
           copy(target.frame, target.drawn.frame)
+          gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT])
           if (c) copy(before, target.under.frame)
           gl.bindFramebuffer(gl.FRAMEBUFFER, before)
           mark = open.pop()
@@ -423,7 +442,7 @@ export class Card {
           bound[0] = undefined
           bind(0, it.drawn.texture)
           gl.generateMipmap(gl.TEXTURE_2D)
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, screen)
           width = wide
           height = high
           gl.viewport(0, 0, width, height)
@@ -439,6 +458,12 @@ export class Card {
         default:
           throw new Error(`order ${words[i]}`)
       }
+    }
+    if (screen) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, screen)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+      gl.blitFramebuffer(0, 0, wide, high, 0, 0, wide, high, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT])
     }
     const idle = it => this.turns - it.last > IDLE
     this.targets.forEach((t, i) => { if (idle(t)) { this.#forget(t); delete this.targets[i] } })
@@ -460,13 +485,14 @@ export class Card {
     // Every sample has a colour and how near it is, aside only a colour and a count, and then there is what came of them.
     const picture = (w, h, samples, each, more) => w * h * (Math.max(samples, 1) * each + more)
     const all = (of, each, more) => of.reduce((n, t) => n + picture(t.width, t.height, t.samples, each, more), 0)
-    return this.bytes + picture(w, h, this.samples, 8, 4) + all(this.targets, 8, 8) + all([...this.asides.values()], 5, 5.4)
+    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all([...this.asides.values()], 5, 5.4)
   }
 
   /** Gives everything back. */
   free() {
     for (const id of [...this.things.keys()]) this.drop(id)
-    for (const t of [...this.targets, ...this.asides.values()]) if (t) this.#forget(t)
+    for (const t of [this.screen, ...this.targets, ...this.asides.values()]) if (t) this.#forget(t)
+    this.screen = undefined
     this.targets = []
     this.asides.clear()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
