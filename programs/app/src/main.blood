@@ -221,6 +221,10 @@ priv fn window_loop(
     let taken = false
     // The picture changes though nobody touches anything.
     let busy = false
+    let clock = std.time.Timer.start()
+    let beat = Beat.new()
+    // When something new was last on screen.
+    let stirred = 0.0
     loop {
         if move begins.try_recv() is .Ok(b) {
             match move b {
@@ -284,21 +288,32 @@ priv fn window_loop(
             s.lie = lie
             scene.invalidate()
         }
-        let kind = scene.step_host_with(s, mut sh, draw)
-        let active = scene.wants_frame()
-        let _ = sh.present(mut scene, kind, active)
+        let now = clock.elapsed_ns().to_f64() / 1.0e6
+        let idle = false
+        if beat.is_due(now) {
+            let kind = scene.step_host_with(s, mut sh, draw)
+            idle = kind is .Idle && !sh.has_pending_submit()
+            if !idle { stirred = now }
+            let active = scene.wants_frame() || now - stirred < LINGER
+            if !idle || beat.is_lit() && !active {
+                let _ = sh.present(mut scene, kind, active)
+                beat.sent(now, clock.elapsed_ns().to_f64() / 1.0e6 - now, active)
+            }
+        }
         if fly > 0.0 && !snapshot.is_empty() && !taken && flight.time() > fly / 2.0 {
             taken = true
             let _ = sh.screenshot(snapshot)
         }
-        let settled = !busy && s.waiting == 0 && shown == .Some(s.cam)
+        let settled = idle && !busy && s.waiting == 0 && shown == .Some(s.cam)
         if settled && s.ready && fly <= 0.0 && !snapshot.is_empty() {
             let _ = sh.screenshot(snapshot)
             return 0
         }
         s.ready = settled
         let wait: u64 = if settled && fly <= 0.0 { 250 } else { 4 }
+        for i in 0..ev.len() { ev[i].kind = 0 }
         if !sh.poll_inputs_with(wait, mut ev, mut scene, mut s, ui.OutlineText {}, draw, on) || scene.quit { return 0 }
+        for e in ev { if e.kind == ui.engine.EV_TICK { beat.tick() } }
     }
 }
 
