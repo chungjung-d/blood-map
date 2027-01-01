@@ -424,6 +424,7 @@ $('both').onclick = async () => {
   const on = !document.body.classList.contains('both')
   press('both', on)
   if (on) {
+    $('found').replaceChildren()
     try { compare(true); ours.clear(); await challenge() } catch (e) { say('MapLibre GL JS did not start here.'); compare(false); press('both', false) }
   } else { spin(0); compare(false); rival?.remove(); rival = undefined }
 }

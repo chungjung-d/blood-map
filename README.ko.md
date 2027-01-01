@@ -77,7 +77,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 })
 ```
 
-설치하지 않고 시험해 보려면 `'https://chungjung-d.github.io/blood-map/blood-map.mjs'`에서 바로 불러오면 됩니다. 항상 최신
+설치하지 않고 시험해 보려면 `'https://chungjung.is-an.ai/blood-map/blood-map.mjs'`에서 바로 불러오면 됩니다. 항상 최신
 버전입니다.
 
 타입이 들어 있고, Vite와 webpack에서 그대로 묶입니다. 지도를 바꾸는 법, 이벤트, Content Security Policy에 허용할 것은
@@ -88,7 +88,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 [mise](https://mise.jdx.dev)로 설치합니다. macOS(Apple Silicon), Linux(x64, arm64), Windows(x64)에서 됩니다.
 
 ```sh
-mise use -g github:chungjung-d/blood-map
+mise use -g github:chungjung-d/blood-map@0.3.0
 ```
 
 ```sh

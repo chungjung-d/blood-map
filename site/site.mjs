@@ -333,7 +333,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 map.addEventListener('click', async ({ detail }) =>
   console.log(await map.featuresAt(detail.x, detail.y)))`,
   'Command line': `# macOS, Linux and Windows, with mise (mise.jdx.dev)
-mise use -g github:chungjung-d/blood-map
+mise use -g github:chungjung-d/blood-map@0.3.0
 
 # A picture
 blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
