@@ -54,6 +54,12 @@ function Map({ style }) {
 }
 ```
 
+## Browsers
+
+It is tried in current versions of Chrome, Firefox and WebKit, the engine of Safari. Where there is no WebGL 2 the
+processor draws. Threads have to be able to load modules, which Firefox can since version 114, Safari since 15 and Chrome
+since 80.
+
 ## With a bundler
 
 Vite, webpack 5 and Next.js find the threads and the WebAssembly by themselves. Only the development server of Vite 7
