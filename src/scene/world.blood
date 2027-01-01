@@ -53,6 +53,9 @@ pub struct World {
     pub marks: Marks
     /// Whether fonts of this computer may stand in for characters that the fonts of the style lack.
     pub local: bool
+    /// How many tiles there have been, and how often the application said something about features or global state.
+    priv editions: u64
+    pub said: u64
     /// An empty layer for evaluating properties that belong to no feature.
     pub nowhere: bloodmap.tile.Layer
 }
@@ -80,6 +83,8 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         assets: bloodmap.gfx.Assets.new(),
         own: Map.new(),
         marks: Marks {},
+        editions: 0,
+        said: 0,
         local: true,
         nowhere: bloodmap.tile.Layer.new("", 4096.0),
     }
@@ -107,6 +112,13 @@ pub fn World.settle(w: World, s: str, id: TileId, mut t: bloodmap.tile.Tile) {
     for l in mut t.layers { if w.states.get_view("$s\n${l.name}") is .Some(all) { l.states = all.to_owned() } }
 }
 
+/// Keeps `t` as the tile with that key.
+pub fn World.put(mut w: World, move key: str, move t: bloodmap.tile.Tile) {
+    w.editions += 1
+    t.edition = w.editions
+    w.tiles.insert(key, t)
+}
+
 /// Takes elevation tile `id` of source `s`, with what `Dem.relief` made of it, and joins its edges
 /// to the neighbours already here.
 pub fn World.add_dem(mut w: World, s: str, id: TileId, move d: bloodmap.tile.Dem, move r: bloodmap.gfx.Relief) {
@@ -120,6 +132,7 @@ pub fn World.add_dem(mut w: World, s: str, id: TileId, move d: bloodmap.tile.Dem
         d.border(other, dx, dy)
         other.border(d, -dx, -dy)
         if other.side == d.side { other.refresh(mut w.assets.reliefs[at], id.z, id.y + dy, edge(-dx, d.side), edge(-dy, d.side)) }
+        w.assets.renew_relief(at)
         d.refresh(mut r, id.z, id.y, edge(dx, d.side), edge(dy, d.side))
         w.dems[at] = move other
     }
@@ -134,6 +147,7 @@ pub fn World.add_dem(mut w: World, s: str, id: TileId, move d: bloodmap.tile.Dem
         w.assets.reliefs.push(move r)
         w.dems.push(move d)
     }
+    w.assets.renew_relief(at)
     w.reliefs.insert(key, at)
 }
 

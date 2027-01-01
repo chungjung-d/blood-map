@@ -59,7 +59,7 @@ pub struct Field { pub w: u64, pub h: u64, pub step: f64, pub cells: Vec<f32> }
 
 /// The shape of the ground in one tile: for each sample how steeply it rises to the east and to the
 /// south, and how high it is.
-pub struct Relief { pub side: u64, pub east: Vec<f32>, pub south: Vec<f32>, pub height: Vec<f32> }
+pub struct Relief { pub side: u64, pub east: Vec<f32>, pub south: Vec<f32>, pub height: Vec<f32>, pub edition: u64 = 0 }
 
 /// Slopes and heights are looked up in a table through a square root, which is finest near 0.
 pub const SLOPES: u64 = 256

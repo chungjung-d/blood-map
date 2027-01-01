@@ -110,7 +110,7 @@ const BLOCKS: u64 = 256
 /// to find out which.
 const SKYLINE: f64 = 100.0
 
-priv fn build_of(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Build {
+pub fn build_of(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Build {
     Build {
         top: props.dial("fill-extrusion-height", 0.0)
         base: props.dial("fill-extrusion-base", 0.0)

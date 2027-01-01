@@ -185,7 +185,7 @@ priv fn Engine.open_up(mut e: Engine, n: Need, move got: Loaded) {
         }
         .Tile(t) => {
             e.world.settle(n.source, n.id, mut t)
-            e.world.tiles.insert(bloodmap.scene.tile_key(n.source, n.id), t)
+            e.world.put(bloodmap.scene.tile_key(n.source, n.id), t)
         }
         .Picture(t) => e.show_picture(n.source, move t)
         .Film(film) => {
@@ -238,13 +238,14 @@ pub fn Engine.take_geojson(mut e: Engine, s: bloodmap.style.Source, j: std.json.
     let t = bloodmap.tile.from_source(s, j)
     e.world.settle(s.name, id, mut t)
     bloodmap.scene.sort_out(mut t, s.name, e.world.sifts().view_of())
-    e.world.tiles.insert(bloodmap.scene.tile_key(s.name, id), t)
+    e.world.put(bloodmap.scene.tile_key(s.name, id), t)
 }
 
 /// Makes `t` the picture of the image source `name`.
 pub fn Engine.show_picture(mut e: Engine, name: str, move t: bloodmap.gfx.Texture) {
     if e.world.pictures.get_cloned(name) is .Some(at) {
         e.world.assets.textures[at] = move t
+        e.world.assets.renew(at)
         return
     }
     let at = e.keep_texture(move t)
@@ -253,6 +254,7 @@ pub fn Engine.show_picture(mut e: Engine, name: str, move t: bloodmap.gfx.Textur
 
 pub fn Engine.drop_texture(mut e: Engine, at: u64) {
     e.world.assets.textures[at] = bloodmap.gfx.Texture { w: 0, h: 0, px: [] }
+    e.world.assets.renew(at)
     e.free.push(at)
 }
 
@@ -261,6 +263,7 @@ priv fn Engine.keep_texture(mut e: Engine, move t: bloodmap.gfx.Texture) -> u64 
     let slot = e.free.try_pop()
     let at = slot ?? e.world.assets.textures.len()
     if at < e.world.assets.textures.len() { e.world.assets.textures[at] = move t } else { e.world.assets.textures.push(move t) }
+    e.world.assets.renew(at)
     at
 }
 
@@ -691,7 +694,7 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
             // Another style of the same source name may have come along since the tile was asked for.
             e.world.settle(n.source, n.id, mut t)
             e.hold(n.key, t.size())
-            e.world.tiles.insert(n.key.clone(), t)
+            e.world.put(n.key.clone(), t)
         }
         .Picture(t) => {
             e.hold(n.key, t.px.len() * 4)

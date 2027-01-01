@@ -123,6 +123,36 @@ class Map_ {
     })
   }
 
+  /** The programs for a `Card`. */
+  programs() {
+    return JSON.parse(this.answer(this.x.map_programs(this.h)))
+  }
+
+  /**
+   * What to tell a `Card` to draw the same: `words` with their `floats`. `keep` is called with everything that the card
+   * has to keep before; the arrays in that are only good until it returns.
+   */
+  order(now, margin, keep) {
+    const view = (type, p, n) => new type(this.x.memory.buffer, p, n)
+    const [words, floats, count] = this.core.lend([12], (p, n) => (this.x.map_order(this.h, now, margin, p, 3), view(Uint32Array, p, 3).slice()))
+    for (let i = 0; i < count; i++) {
+      const [id, layout, w, c, f, x, y, wide, tall, brief] = this.core.lend([40], p => (this.x.map_shape(this.h, i, p, 10), view(Uint32Array, p, 10).slice()))
+      this.core.lend([w * 4, c * 4, f * 4], (a, _a, b, _b, d) => {
+        this.x.map_shape_data(this.h, i, a, w, b, c, d, f)
+        keep({ id, layout, x, y, w: wide, h: tall, brief, words: view(Uint32Array, a, w), index: view(Uint32Array, b, c), floats: view(Float32Array, d, f) })
+      })
+    }
+    return this.core.lend([words * 4, floats * 4], (a, _a, b) => {
+      this.x.map_orders(this.h, a, words, b, floats)
+      return { words: view(Uint32Array, a, words).slice(), floats: view(Float32Array, b, floats).slice() }
+    })
+  }
+
+  /** Forgets what a `Card` was told to keep, for another one, or for none. */
+  forget() {
+    this.x.map_forget(this.h)
+  }
+
   state() {
     return JSON.parse(this.answer(this.x.map_state(this.h)))
   }

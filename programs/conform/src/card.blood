@@ -1,0 +1,51 @@
+/// Pictures of a graphics card: what the card is told goes into a file, which `programs/conform/replay.mjs` has a
+/// browser draw, and what came of that is compared like any other picture.
+namespace bloodmap.conform
+
+/// The orders for `w` as one file: how large the picture is, how many things there are to keep, how many orders and how
+/// many numbers, those, and for everything to keep its ten facts and what it consists of. All of it in words, low byte first.
+priv fn orders_file(w: bloodmap.scene.World, cam: bloodmap.scene.Camera) -> Vec<u8> needs { std.tasks.Tasks } {
+    let stock = bloodmap.scene.Stock.new()
+    let orders = bloodmap.card.Orders.new()
+    w.order(cam, bloodmap.color.CLEAR, mut stock, mut orders)
+    for (id, list) in move std.mem.take(mut orders.rest) {
+        let f = bloodmap.soft.picture(list, w.assets)
+        orders.loads.push(bloodmap.card.picture_load(id, f.width, f.height, f.px))
+    }
+    let (width, height) = (std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0), std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0))
+    let out: Vec<u8> = []
+    for n in [width.to_u64(), height.to_u64(), orders.loads.len(), orders.words.len(), orders.floats.len()] { word(n.to_u32(), mut out) }
+    for v in orders.words { word(v, mut out) }
+    for v in orders.floats { word(bits_of(v), mut out) }
+    for l in orders.loads {
+        for v in [l.id, l.layout, l.words.len().to_u32(), l.index.len().to_u32(), l.floats.len().to_u32(), l.x, l.y, l.w, l.h, if l.brief { 1 } else { 0 }] { word(v, mut out) }
+        for v in l.words { word(v, mut out) }
+        for v in l.index { word(v, mut out) }
+        for v in l.floats { word(bits_of(v), mut out) }
+    }
+    out
+}
+
+priv fn word(v: u32, mut out: Vec<u8>) { for s in [0u32, 8, 16, 24] { out.push(((v >> s) & 255).to_u8()) } }
+
+/// How `v` is written down.
+priv fn bits_of(v: f32) -> u32 {
+    let x = std.f64.abs(v.to_f64())
+    let sign: u32 = if v < 0.0 { 1 << 31 } else { 0 }
+    if x == 0.0 { return sign }
+    if !(x < 3.5e38) { return sign | 0x7f800000 }
+    let e = std.f64.floor(std.f64.log2(x))
+    // The logarithm may be a hair off next to powers of two.
+    if std.f64.exp2(e) > x { e -= 1.0 } else if std.f64.exp2(e + 1.0) <= x { e += 1.0 }
+    if e < -126.0 { return sign | (x * std.f64.exp2(149.0)).to_u32() }
+    sign | ((e + 127.0).to_u32() << 23) | ((x / std.f64.exp2(e) - 1.0) * 8_388_608.0).to_u32()
+}
+
+/// A picture of `width` by `height` premultiplied pixels, four bytes each.
+priv fn frame_of(raw: Vec<u8>, width: u64, height: u64) -> Option<bloodmap.gfx.Frame> {
+    if raw.len() != width * height * 4 { return .None }
+    let px: Vec<u32> = []
+    px.reserve(width * height)
+    for i in 0..width * height { px.push(raw[i * 4].to_u32() | (raw[i * 4 + 1].to_u32() << 8) | (raw[i * 4 + 2].to_u32() << 16) | (raw[i * 4 + 3].to_u32() << 24)) }
+    .Some(bloodmap.gfx.Frame { width, height, px })
+}

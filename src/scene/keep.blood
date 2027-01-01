@@ -1,0 +1,175 @@
+/// Shapes of a tile as a graphics card keeps them: made once for every layer that shows some of it.
+namespace bloodmap.scene
+
+/// What the card keeps of one tile for one layer, by number; 0 is nothing. `more` is what goes with the walls or the
+/// areas in `shape`: the roofs or the outlines. `table` says how each feature looks.
+@derive(Copy)
+struct Kept {
+    shape: u32
+    more: u32
+    table: u32
+    /// What the shapes and the looks were made for; see `World.kept`.
+    made: (f64, u64)
+    worn: Worn
+}
+
+/// What the looks of features were worked out for: the view, as far as that matters, what the application has said, the
+/// edition of the icons, and the time while something fades.
+@derive(Copy, Eq)
+struct Worn { zoom: f64, pitch: f64, bearing: f64, said: u64, icons: u64, now: f64 }
+
+const NONE_KEPT: Kept = Kept { shape: 0, more: 0, table: 0, made: (0.0, 0), worn: Worn { zoom: 0.0, pitch: 0.0, bearing: 0.0, said: 0, icons: 0, now: 0.0 } }
+
+/// What the card keeps of one edition of a tile, by the serial number of the layer.
+struct Shelf_ { edition: u64, all: Map<u64, Kept> }
+
+/// All the card keeps.
+pub struct Stock {
+    tiles: Map<str, Shelf_>
+    ears: bloodmap.gfx.Ears
+    press: bloodmap.card.Press
+    /// Empty lists, for their memory.
+    lists: bloodmap.gfx.List
+    /// How many pictures there were.
+    turns: u64
+}
+
+pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0 } }
+
+/// Takes back a list that the orders left to somebody else, for its memory.
+pub fn Stock.spare(mut s: Stock, move l: bloodmap.gfx.List) { s.lists.spare(move l) }
+
+priv fn drop_kept(k: Kept, mut out: bloodmap.card.Orders) { for id in [k.shape, k.more, k.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } } }
+
+/// Forgets what belongs to tiles that are not here any more or have changed, and now and then what belongs to layers
+/// that are gone.
+fn Stock.sweep(mut s: Stock, w: World, mut out: bloodmap.card.Orders) {
+    let gone: Vec<str> = [k.clone() for k in s.tiles.keys() if (if w.tiles.get_view(k) is .Some(t) { if s.tiles.get_view(k) is .Some(have) { t.edition != have.edition } else { false } } else { true })]
+    for k in gone {
+        let .Some(shelf) = s.tiles.remove(k) else { continue }
+        for one in shelf.all.values_view() { drop_kept(one, mut out) }
+    }
+    s.turns += 1
+    if s.turns % 256 != 0 { return }
+    let here: Set<u64> = Set.new()
+    for l in w.style.layers { here.insert(l.serial) }
+    s.tiles.for_each_mut { _, shelf =>
+        for serial in shelf.all.keys() {
+            if here.contains(serial) { continue }
+            if shelf.all.remove(serial) is .Some(one) { drop_kept(one, mut out) }
+        }
+    }
+}
+
+/// How positions are noted: as they are, or, for data that is not cut into tiles, as steps of which `wide` go to a unit.
+@derive(Copy)
+struct Ruler { wide: f64 }
+
+/// Steps to the width of the world.
+const STEPS: f64 = 1_073_741_824.0
+
+/// Tiles that come in `whole` worlds, or are too fine for halves of a word, get wide shapes.
+fn Ruler.of(src: bloodmap.tile.Layer, whole: bool) -> Ruler { Ruler { wide: if whole { STEPS / src.extent } else if src.extent > 16384.0 { 8.0 } else { 0.0 } } }
+
+/// How many steps of a shape's way go to a tile unit.
+fn Ruler.way(r: Ruler) -> f64 { if r.wide > 0.0 { r.wide } else { 8.0 } }
+
+@inline
+priv fn steps(v: f64) -> u32 { std.f64.clamp(std.f64.round(v), -2147483648.0, 2147483647.0).to_i32().to_u32() }
+
+/// A position as one word or two.
+@inline
+priv fn Ruler.at(r: Ruler, q: bloodmap.tile.Pt) -> (u32, u32) { if r.wide > 0.0 { (steps(q.x * r.wide), steps(q.y * r.wide)) } else { (bloodmap.card.packed_at(q.x, q.y), 0) } }
+
+@inline
+priv fn Ruler.put(r: Ruler, p: (u32, u32), mut words: Vec<u32>) {
+    words.push(p.0)
+    if r.wide > 0.0 { words.push(p.1) }
+}
+
+/// The filled polygons of the features `ids`.
+fn flat_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler, mut ears: bloodmap.gfx.Ears) -> bloodmap.card.Load {
+    let words: Vec<u32> = []
+    let index: Vec<u32> = []
+    let size: u64 = if r.wide > 0.0 { 3 } else { 2 }
+    for slot in 0..ids.len() {
+        let f = src.features[ids[slot].to_u64()]
+        let from = f.parts.0
+        while from < f.parts.1 {
+            let to = from + 1
+            while to < f.parts.1 && bloodmap.tile.signed_area(src.part(to)) < 0.0 { to += 1 }
+            for p in from..to {
+                let all = src.part(p)
+                // The last point is the first again.
+                let n = all.len()
+                let ring = if n > 1 && all[0].x == all[n - 1].x && all[0].y == all[n - 1].y { all[..n - 1] } else { all }
+                ears.ring(ring, (words.len() / size).to_u32())
+                for q in ring {
+                    r.put(r.at(q), mut words)
+                    words.push(slot.to_u32())
+                }
+            }
+            ears.cut(mut index)
+            from = to
+        }
+    }
+    bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_FILL } else { bloodmap.card.LAYOUT_FILL }, words, index }
+}
+
+/// The lines of the features `ids`, or the outlines of areas, stretch by stretch.
+fn line_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
+    let words: Vec<u32> = []
+    for slot in 0..ids.len() {
+        let f = src.features[ids[slot].to_u64()]
+        for p in f.parts.0..f.parts.1 {
+            let at: Vec<(u32, u32)> = []
+            let way: Vec<f64> = []
+            let far = 0.0
+            let last = bloodmap.tile.Pt { x: 0.0, y: 0.0 }
+            for q in src.part(p) {
+                let here = r.at(q)
+                if at.len() > 0 {
+                    if at[at.len() - 1] == here { continue }
+                    far += std.f64.hypot(q.x - last.x, q.y - last.y)
+                }
+                at.push(here)
+                way.push(far)
+                last = q
+            }
+            let n = at.len()
+            if n < 2 { continue }
+            let closed = n > 3 && at[0] == at[n - 1]
+            for i in 1..n {
+                r.put(at[i - 1], mut words)
+                r.put(at[i], mut words)
+                r.put(if i > 1 { at[i - 2] } else if closed { at[n - 2] } else { at[i - 1] }, mut words)
+                r.put(if i + 1 < n { at[i + 1] } else if closed { at[1] } else { at[i] }, mut words)
+                words.push((way[i - 1] * r.way()).to_u32())
+                words.push((far * r.way()).to_u32())
+                words.push(slot.to_u32())
+            }
+        }
+    }
+    bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_LINE } else { bloodmap.card.LAYOUT_LINE }, words }
+}
+
+/// The walls around the features `ids`, without those where a tile was cut.
+fn wall_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
+    let words: Vec<u32> = []
+    for slot in 0..ids.len() {
+        let f = src.features[ids[slot].to_u64()]
+        for p in f.parts.0..f.parts.1 {
+            let ring = src.part(p)
+            for i in 1..ring.len() {
+                let (a, b) = (ring[i - 1], ring[i])
+                if r.wide <= 0.0 && (a.x == b.x && (a.x < 0.0 || a.x > src.extent) || a.y == b.y && (a.y < 0.0 || a.y > src.extent)) { continue }
+                let (from, to) = (r.at(a), r.at(b))
+                if from == to { continue }
+                r.put(from, mut words)
+                r.put(to, mut words)
+                words.push(slot.to_u32())
+            }
+        }
+    }
+    bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_WALL } else { bloodmap.card.LAYOUT_WALL }, words }
+}

@@ -1,5 +1,6 @@
 // The thread that owns the map: it fetches what the map asks for and draws it, and never holds up the page.
 import { load } from './map.mjs'
+import { Card } from './gl.mjs'
 
 /** Pixels drawn beyond every edge of the view while it moves, for the page to move the picture by. */
 const MARGIN = 64
@@ -12,8 +13,19 @@ const SLOW = 60
 /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
  * for more than pictures of half a map. */
 const PATIENCE = 3
+/** How often in a row a graphics card may go away soon, and how soon that is in milliseconds, which is also how long
+ * to wait for it to come back. */
+const CHANCES = 5
+const SOON = 5000
 
 let map
+let card // what draws on a graphics card, if there is a good one
+let canvas // what it draws on
+let chances = CHANCES
+let hired = 0 // when it was last looked for
+let held = false // whether the picture that is wanted has to wait for the card
+let begun = 0 // when the last one was
+let lag = 0 // how long the card was at it, if that was longer than we were
 let view // { cam, width, height, scale }
 let moving = false
 let dirty = true
@@ -34,11 +46,13 @@ const started = performance.now()
 const now = () => performance.now() - started
 
 const actions = {
-  async open({ module, url, options, width, height, scale }) {
+  async open({ module, url, options, gpu, width, height, scale }) {
     const core = await load(module)
     map = core.open(url, { ...options, scale })
     view = { width, height, scale }
     map.size(width, height, scale)
+    if (gpu) hire()
+    else chances = 0
     soon()
   },
   size({ width, height, scale }) {
@@ -82,6 +96,38 @@ onmessage = ({ data }) => {
   else setTimeout(() => onmessage({ data }), 5)
 }
 
+/** Looks for a graphics card. One that is only played by the processor is slower than the map without. */
+function hire() {
+  card = undefined
+  hired = performance.now()
+  map.forget()
+  if (typeof OffscreenCanvas === 'undefined') chances = 0
+  if (chances <= 0) return
+  try {
+    canvas = new OffscreenCanvas(1, 1)
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, depth: true, stencil: true, failIfMajorPerformanceCaveat: true, powerPreference: 'high-performance' })
+    if (!gl) return chances--
+    // Phones take it away from pages that are out of sight.
+    canvas.addEventListener('webglcontextlost', () => {
+      chances = performance.now() - hired < SOON ? chances - 1 : CHANCES
+      hire()
+      dirty = true
+      soon()
+    })
+    card = new Card(gl, map.programs())
+  } catch (e) {
+    fire(e)
+  }
+}
+
+/** Does without a card from here on. */
+function fire(why) {
+  console.warn(`blood-map draws without the graphics card: ${why?.message ?? why}`)
+  card = undefined
+  chances = 0
+  map.forget()
+}
+
 /** Takes a turn once everything that is waiting was heard. */
 function soon() {
   if (queued) return
@@ -103,7 +149,7 @@ function tell() {
   const early = told + 250 - performance.now()
   if (early > 0) return (telling = setTimeout(tell, early))
   told = performance.now()
-  postMessage({ kind: 'used', ...used, memory: map.memory })
+  postMessage({ kind: 'used', ...used, memory: map.memory, gpu: !!card, gpuMemory: card?.memory ?? 0 })
 }
 
 function fetchMore() {
@@ -162,7 +208,16 @@ function turn() {
   const full = shown && same(shown.cam, cam) && shown.scale === view.scale && shown.margin === 0
   const rest = more || state.waiting ? drawn + cost * PATIENCE - performance.now() : 0
   clearTimeout(later)
-  if (dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)) draw(cam, still, state)
+  const wanted = dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)
+  if (held) lag = performance.now() - begun
+  held = wanted && !!card?.busy
+  // Pictures that pile up before the card would only be late.
+  if (held) {
+    later = setTimeout(soon, 1)
+    if (more) soon()
+    return
+  }
+  if (wanted) draw(cam, still, state)
   else if (news && !more) later = setTimeout(soon, rest)
   if (more || state.moving) soon()
   else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
@@ -185,14 +240,38 @@ function draw(cam0, still, state) {
   const cam = still ? cam0 : ahead(cam0)
   if (!still) map.look(cam)
   if (scale !== map.scale) map.size(view.width, view.height, scale)
-  const start = performance.now()
-  const { width, height, data } = map.draw(now(), margin, view.width, view.height)
-  if (scale === view.scale) cost = performance.now() - start
+  if (!card && chances > 0 && performance.now() - hired > SOON) hire()
+  const start = (begun = performance.now())
+  const picture = paint(margin)
+  if (!picture) return
+  if (scale === view.scale) cost = Math.max(performance.now() - start, lag)
   else map.size(view.width, view.height, view.scale)
+  lag = 0
   dirty = news = false
   shown = { cam, scale, margin }
   drawn = performance.now()
   const took = drawn - start
-  createImageBitmap(new ImageData(data, width, height)).then(picture =>
+  picture.then(picture =>
     postMessage({ kind: 'picture', picture, cam, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture]))
+}
+
+/** The picture of the map as it is now, or nothing if the card went away over it. */
+function paint(margin) {
+  if (card) {
+    try {
+      const width = Math.round((view.width + margin * 2) * map.scale)
+      const height = Math.round((view.height + margin * 2) * map.scale)
+      if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+      if (card.gl.drawingBufferWidth !== width || card.gl.drawingBufferHeight !== height) throw new Error('the picture is too large')
+      const { words, floats } = map.order(now(), margin, shape => card.keep(shape))
+      card.draw(words, floats, width, height)
+      if (card.gl.isContextLost()) return
+      return Promise.resolve(canvas.transferToImageBitmap())
+    } catch (e) {
+      if (card.gl.isContextLost()) return
+      fire(e)
+    }
+  }
+  const { width, height, data } = map.draw(now(), margin, view.width, view.height)
+  return createImageBitmap(new ImageData(data, width, height))
 }

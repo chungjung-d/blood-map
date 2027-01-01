@@ -725,6 +725,24 @@ pub fn Expr.is_settled(e: Expr) -> bool {
     }
 }
 
+/// Whether the value depends on the zoom, and whether on any other way the map is looked at.
+pub fn Expr.reads_view(e: Expr) -> (bool, bool) {
+    match e {
+        .Zoom => (true, false)
+        .Pitch | .Bearing | .Camera | .Input => (false, true)
+        .Call { args, .. } | .Match { args, .. } | .Ramp { args, .. } => {
+            let (zoom, rest) = (false, false)
+            for a in args {
+                let (z, r) = a.reads_view()
+                zoom = zoom || z
+                rest = rest || r
+            }
+            (zoom, rest)
+        }
+        _ => (false, false)
+    }
+}
+
 /// Whether the value depends on what `Expr.Input` or `Expr.Camera` reads.
 pub fn Expr.reads_input(e: Expr) -> bool {
     match e {

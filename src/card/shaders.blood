@@ -1,0 +1,334 @@
+/// Programs for shapes that the card keeps, by their place on a tile.
+///
+/// `S` holds what was set for many shapes and `O` what each has of its own. `O[0]` to `O[2]` are the rows of a matrix from
+/// positions to clip space, with the pixels of a page to a unit, how many units a pixel takes, and how many go to a step of
+/// the way along a line; `O[3]` is the part of the tile to draw, `O[4]` the position all others are counted from, in two
+/// halves, and `O[5]` where that is among the pictures on the ground, in two halves as well. `S[8]` to `S[10]` are the air:
+/// the colours of the haze and of the horizon, how strong the first is, where it begins and where it takes the colour of
+/// the second, how far away the centre of the view is and the edge of the ground, and whether shapes fade in it.
+namespace bloodmap.card
+
+priv const VERTEX_HEAD: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform vec4 S[11];
+uniform vec4 O[6];
+uniform sampler2D table;
+out vec2 on_tile;
+vec2 local(ivec2 p) { return vec2(p - ivec2(O[4].xy) * 65536 - ivec2(O[4].zw)); }
+vec4 row(float i) { int k = int(i); return texelFetch(table, ivec2(k & 1023, k >> 10), 0); }
+// Farther than 200 times the centre of the view nothing is drawn, and neither closer than a twentieth.
+vec4 seen(vec3 p) { return vec4(p.xy, p.z * 1.0005001 - 0.1000250, p.z); }
+vec3 ground(vec2 p) { vec3 q = vec3(p, 1.0); return vec3(dot(O[0].xyz, q), dot(O[1].xyz, q), dot(O[2].xyz, q)); }
+"#
+
+priv const FRAGMENT_HEAD: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform vec4 S[11];
+uniform vec4 O[6];
+uniform sampler2D picture;
+in vec2 on_tile;
+out vec4 ink;
+// Every pixel belongs to one tile.
+void stay() { if (on_tile.x < O[3].x || on_tile.y < O[3].y || on_tile.x >= O[3].z || on_tile.y >= O[3].w) discard; }
+// How deep in the haze something is, from 0 at the centre of the view to 1 where the ground ends.
+float depth() { return clamp((1.0 - S[10].y * gl_FragCoord.w) * S[10].z, 0.0, 1.0); }
+float past(float x, float from) { return from >= 1.0 ? 0.0 : clamp((x - from) / (1.0 - from), 0.0, 1.0); }
+float haze(float depth) { float x = past(depth, S[9].w); return x * x * S[8].w; }
+// What is left of something that fades in it.
+float clear() { return S[10].w > 0.0 ? 1.0 - haze(depth()) : 1.0; }
+"#
+
+priv const FILL_VERTEX: str = r#"
+layout(location = 0) in ivec2 place;
+layout(location = 1) in uint feature;
+flat out vec4 tint;
+flat out vec4 src;
+flat out float shape;
+out vec2 way;
+// Where the origin is on a picture that repeats every `size`, as numbers small enough to be exact.
+vec2 origin(vec2 size) { return mod(mod(mod(O[5].xy, size) * 256.0, size) * 256.0 + O[5].zw, size); }
+void main() {
+    vec2 at = local(place);
+    on_tile = at;
+    float i = float(feature) * S[0].x;
+    tint = S[0].x > 0.0 ? row(i) : S[1];
+    src = vec4(0.0, 0.0, 1.0, 1.0);
+    shape = 0.0;
+    way = vec2(0.0);
+    if (S[0].y > 0.0) {
+        src = row(i + 1.0);
+        vec4 how = row(i + 2.0);
+        shape = how.y;
+        way = (origin(src.zw / how.x) + at * O[1].w) * how.x;
+    }
+    gl_Position = seen(ground(at));
+}
+"#
+
+priv const FILL_FRAGMENT: str = r#"
+flat in vec4 tint;
+flat in vec4 src;
+flat in float shape;
+in vec2 way;
+void main() {
+    stay();
+    ink = tint * clear();
+    if (S[0].y > 0.0) {
+        vec4 t = look(src, way - floor(way / src.zw) * src.zw, true);
+        ink *= shape > 0.0 ? vec4(drawn(t.a)) : t;
+    }
+}
+"#
+
+// A stretch of line is a box along it. Where two meet they share an edge through the corner, half way around it. `S[0]`
+// says how many fours of the table each feature has, and which are the colour and the sizes: the width, that of the gap,
+// the way to the side, and how soft the edge is. Without a table they are `S[1]` and `S[2]`. `S[3]` is how lines end and
+// meet, and the limits for the latter; `S[4]` is for dashes: how many lengths, all of it, and the share that is drawn.
+priv const LINE_VERTEX: str = r#"
+layout(location = 0) in ivec4 places;
+layout(location = 1) in ivec4 others;
+layout(location = 2) in uvec3 more;
+flat out vec4 src;
+flat out vec3 strip; // texels to a unit along the line, whether they are a shape, and the whole way in units
+flat out float blur;
+flat out vec4 tint;
+flat out vec4 size;   // half the width, half of what is left open, the way to the side, the length
+flat out vec4 corner; // for each end: how the middle line of the corner leans, and the kind
+flat out float start;
+out vec3 way; // along the line from where it starts, to the side, and along it from where it ends
+const float CAP = 0.0, MEET = 1.0, SHARP = 2.0;
+void main() {
+    vec2 a = local(places.xy), b = local(places.zw);
+    vec4 beyond = vec4(local(others.xy), local(others.zw));
+    vec2 along = b - a;
+    float len = length(along);
+    along /= len;
+    vec2 side = vec2(-along.y, along.x);
+    float i0 = float(more.z) * S[0].x;
+    vec4 wide = S[0].x > 0.0 && S[0].z >= 0.0 ? row(i0 + S[0].z) : S[2];
+    tint = S[0].x > 0.0 ? row(i0 + S[0].y) : S[1];
+    float unit = 1.0 / O[0].w;
+    float half_width = wide.x * 0.5 * unit;
+    float open = wide.y > 0.0 ? (wide.y + wide.x) * 0.5 * unit : 0.0;
+    size = vec4(half_width, open, wide.z * unit, len);
+    start = float(more.x) * O[2].w;
+    blur = wide.w * unit;
+    src = vec4(0.0, 0.0, 1.0, 1.0);
+    strip = vec3(0.0, 0.0, float(more.y) * O[2].w);
+    if (S[0].w == 1.0) {
+        src = row(i0 + 2.0);
+        vec4 how = row(i0 + 3.0);
+        strip.xy = vec2(how.x * O[0].w, how.y);
+    }
+    float last = float(gl_VertexID >> 1), hand = float(gl_VertexID & 1) * 2.0 - 1.0;
+    float reach = half_width + open;
+    corner = vec4(0.0, CAP, 0.0, CAP);
+    float across = 0.0, ahead = 0.0;
+    vec3 here = ground(last > 0.5 ? b : a);
+    // A pixel more all around for a soft edge. It takes more ground the farther away that is.
+    float pad = O[1].w * max(here.z, 0.05);
+    float s = size.z + hand * (reach + pad);
+    for (int i = 0; i < 2; i++) {
+        vec2 at = i == 0 ? a : b;
+        vec2 to = (i == 0 ? a - beyond.xy : beyond.zw - b);
+        float far = length(to);
+        vec2 lean = vec2(0.0, CAP);
+        if (far > 0.0) {
+            to /= far;
+            float cosine = dot(to, along);
+            // Going along, the corner turns away to this side by the tangent of half its angle.
+            float half_cos = sqrt(max((1.0 + cosine) * 0.5, 0.0));
+            float half_sin = (i == 0 ? -1.0 : 1.0) * dot(to, side) >= 0.0 ? sqrt(max(1.0 - half_cos * half_cos, 0.0)) : -sqrt(max(1.0 - half_cos * half_cos, 0.0));
+            float slope = half_sin / max(half_cos, 1e-4);
+            bool tame = half_cos > 0.5 && (reach + abs(size.z)) * abs(slope) < min(len, far) * 0.98;
+            lean = vec2(slope, tame ? MEET : SHARP);
+        }
+        if (i == 0) corner.xy = lean; else corner.zw = lean;
+    }
+    vec2 mine = last > 0.5 ? corner.zw : corner.xy;
+    if (mine.y == MEET) ahead = last > 0.5 ? -s * mine.x : s * mine.x;
+    else {
+        float cap = mine.y == CAP ? (S[3].x > 0.5 ? reach : 0.0) : reach * min(1.0 + abs(mine.x), 3.0);
+        ahead = last > 0.5 ? cap + pad : -cap - pad;
+    }
+    // Numbers stay small, and so exact, when what is far outside of the view is cut off.
+    vec2 end = last > 0.5 ? b : a;
+    float from = dot(end, along) + ahead, most = O[1].w * 262144.0;
+    ahead -= last > 0.5 ? max(from - most, 0.0) : min(from + most, 0.0);
+    way = vec3(last > 0.5 ? len + ahead : ahead, s, last > 0.5 ? ahead : ahead - len);
+    vec2 p = end + along * ahead + side * s;
+    on_tile = p;
+    gl_Position = seen(ground(p));
+    if (len <= 0.0 || wide.x <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+"#
+
+priv const LINE_FRAGMENT: str = r#"
+flat in vec4 tint;
+flat in vec4 size;
+flat in vec4 corner;
+flat in float start;
+flat in vec4 src;
+flat in vec3 strip;
+flat in float blur;
+in vec3 way;
+// Knot `i` of the colours along the line, two fours each: a colour, and where it is.
+vec4 knot(int i) { return texelFetch(picture, ivec2(i & 1023, i >> 10), 0); }
+vec4 shade(float k) {
+    int low = 0, high = int(S[4].w) - 1;
+    while (high - low > 1) {
+        int mid = (low + high) >> 1;
+        if (knot(mid * 2 + 1).x <= k) low = mid; else high = mid;
+    }
+    float a = knot(low * 2 + 1).x, b = knot(high * 2 + 1).x;
+    return mix(knot(low * 2), knot(high * 2), clamp((k - a) / max(b - a, 1e-12), 0.0, 1.0));
+}
+// How much of a pixel `per` wide is covered by what reaches `half_width` to both sides, `d` from its middle.
+float cover(float d, float half_width, float per) { return clamp((half_width - d) / per + 0.5, 0.0, 1.0) - clamp((-half_width - d) / per + 0.5, 0.0, 1.0); }
+void main() {
+    stay();
+    vec2 dx = dFdx(way.xy), dy = dFdy(way.xy);
+    float s = way.y - size.z;
+    float off = size.y > 0.0 ? abs(abs(s) - size.y) : abs(s);
+    float across = length(vec2(dx.y, dy.y));
+    float full = cover(off, size.x, across);
+    bool first = way.x < -way.z;
+    vec2 mine = first ? corner.xy : corner.zw;
+    // How far beyond the end, which is on the line that goes half way around the corner.
+    float past = (first ? -way.x : way.z) + size.z * mine.x;
+    float ahead = length(vec2(dx.x, dy.x));
+    if (mine.y == 0.0) {
+        if (S[3].x > 1.5 && past > 0.0) {
+            float r = length(vec2(past, off));
+            vec2 g = vec2(past, off) / r;
+            full = min(full, cover(r, size.x, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
+        } else full *= clamp((S[3].x > 0.5 ? size.x : 0.0) / ahead - past / ahead + 0.5, 0.0, 1.0);
+    } else if (past > 0.0) {
+        float slope = abs(mine.x);
+        float half_cos = inversesqrt(1.0 + slope * slope);
+        bool shallow = half_cos * S[3].w >= 1.0;
+        // To the side that the line turns away from.
+        float outer = -s * sign(mine.x);
+        if (mine.y > 1.5 && outer < 0.0) full *= clamp(0.5 - past / ahead, 0.0, 1.0);
+        else if (S[3].y > 1.5 && !shallow) {
+            float r = max(length(vec2(past, s)), 1e-6);
+            vec2 g = vec2(past, abs(s)) / r;
+            full = min(full, cover(size.y > 0.0 ? abs(r - size.y) : r, size.x, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
+        } else if (!shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0)) {
+            // Cut off straight.
+            float half_sin = slope * half_cos;
+            float d = past * half_sin + (outer - size.x - size.y) * half_cos;
+            full *= clamp(0.5 - d / mix(across, ahead, half_sin), 0.0, 1.0);
+        } else if (mine.y > 1.5) full *= clamp(0.5 - (past - outer * slope) / ahead, 0.0, 1.0);
+    }
+    int count = int(S[4].x);
+    if (count > 0) {
+        float whole = full;
+        // In pixels of the page, which dashes are measured in.
+        float at = mod((start + way.x) * O[0].w, S[4].y);
+        // The nearest border between a dash and a gap, positive in the dash.
+        float from = 0.0, best = at - S[4].y;
+        for (int i = 0; i < count; i++) {
+            float to = from + S[5 + (i >> 2)][i & 3];
+            if ((i & 1) == 0) best = max(best, min(at - from, to - at));
+            from = to;
+        }
+        if (S[3].x > 1.5 && best < 0.0) {
+            float r = length(vec2(best / O[0].w, off));
+            full = min(full, cover(r, size.x, max(across, ahead)));
+        } else full *= clamp((best + (S[3].x == 1.0 ? size.x * O[0].w : 0.0)) / (ahead * O[0].w) + 0.5, 0.0, 1.0);
+        // Too fine to tell apart they are as faint as they are sparse.
+        float fine = smoothstep(0.35, 0.6, ahead * O[0].w / S[4].y);
+        if (fine > 0.0) full = mix(full, whole * S[4].z, fine);
+    }
+    if (blur > across * 0.4) full *= clamp((size.x - off) / blur, 0.0, 1.0);
+    if (full <= 0.0) discard;
+    ink = tint * (full * clear());
+    if (S[0].w == 1.0 && strip.x > 0.0) {
+        float u = (start + way.x) * strip.x;
+        vec4 t = look(src, vec2(u - floor(u / src.z) * src.z, src.w * 0.5 * (1.0 + s / max(size.x + size.y, 1e-6))), true);
+        ink *= strip.y > 0.0 ? vec4(drawn(t.a)) : t;
+    } else if (S[0].w == 2.0) {
+        ink *= shade(clamp((start + way.x) / max(strip.z, 1e-6), 0.0, 1.0));
+    }
+}
+"#
+
+// What buildings look like: `S[1]` is the colour if they share it, `S[3]` where light comes from and how strong it is,
+// `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what it all adds up to.
+priv const SOLID: str = r#"
+flat out vec4 tint;
+out vec3 lit;
+vec3 light(vec3 c, vec3 normal, float shade) {
+    float facing = clamp(dot(normal, S[3].xyz) * 1.15, 0.0, 1.0);
+    float bright = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    bool apart = S[6].y > 0.0;
+    vec3 low = S[5].rgb * ((apart ? S[5].a : S[5].a * (1.0 - facing)) * shade);
+    vec3 high = S[4].rgb * ((apart ? S[3].w : max(1.0 - bright + S[3].w, 1.0)) * facing * shade);
+    return min(max((c + 0.03) * (low + high), 0.3 * (1.0 - S[4].rgb)), 1.0);
+}
+vec4 rise(vec2 p, float up) { return seen(ground(p) + S[2].xyz * up); }
+"#
+
+priv const WALL_VERTEX: str = r#"
+layout(location = 0) in ivec4 places;
+layout(location = 1) in uint number;
+void main() {
+    vec4 ends = vec4(local(places.xy), local(places.zw));
+    float feature = float(number);
+    vec4 tall = row(feature * 2.0 + 1.0);
+    vec4 own = S[0].x > 0.0 ? row(feature * 2.0) : S[1];
+    vec2 p = (gl_VertexID & 1) == 0 ? ends.zw : ends.xy;
+    bool top = gl_VertexID > 1;
+    vec2 d = ends.zw - ends.xy;
+    vec3 normal = vec3(normalize(vec2(d.y, -d.x)), 0.0);
+    float shade = 1.0;
+    if (S[6].x > 0.0) {
+        float k = sqrt(tall.x / 150.0);
+        shade = clamp(((top ? 1.0 : 0.0) + tall.y) * k, 0.7 + 0.28 * (1.0 - S[3].w), 1.0);
+    }
+    lit = light(own.rgb, normal, shade);
+    tint = vec4(own.a * S[6].z);
+    on_tile = p;
+    gl_Position = tall.x > tall.y ? rise(p, top ? tall.x : tall.y) : vec4(2.0, 2.0, 2.0, 1.0);
+}
+"#
+
+priv const LID_VERTEX: str = r#"
+layout(location = 0) in ivec2 place;
+layout(location = 1) in uint number;
+void main() {
+    vec2 at = local(place);
+    float feature = float(number);
+    vec4 tall = row(feature * 2.0 + 1.0);
+    vec4 own = S[0].x > 0.0 ? row(feature * 2.0) : S[1];
+    lit = light(own.rgb, vec3(0.0, 0.0, 1.0), 1.0);
+    tint = vec4(own.a * S[6].z);
+    on_tile = at;
+    gl_Position = tall.x >= tall.y ? rise(at, tall.x) : vec4(2.0, 2.0, 2.0, 1.0);
+}
+"#
+
+priv const SOLID_FRAGMENT: str = r#"
+flat in vec4 tint;
+in vec3 lit;
+void main() {
+    stay();
+    float d = depth(), k = haze(d), t = past(d, S[10].x);
+    ink = vec4(mix(lit, mix(S[8].rgb, S[9].rgb, t * t * (3.0 - 2.0 * t)), k) * tint.a, tint.a);
+}
+"#
+
+/// These programs, in the order of their numbers.
+fn shapes() -> Vec<Program> {
+    [
+        Program { vertex: "${VERTEX_HEAD}${FILL_VERTEX}", fragment: "${FRAGMENT_HEAD}${LOOK}${FILL_FRAGMENT}" }
+        Program { vertex: "${VERTEX_HEAD}${LINE_VERTEX}", fragment: "${FRAGMENT_HEAD}${LOOK}${LINE_FRAGMENT}" }
+        Program { vertex: "${VERTEX_HEAD}${SOLID}${WALL_VERTEX}", fragment: "${FRAGMENT_HEAD}${SOLID_FRAGMENT}" }
+        Program { vertex: "${VERTEX_HEAD}${SOLID}${LID_VERTEX}", fragment: "${FRAGMENT_HEAD}${SOLID_FRAGMENT}" }
+    ]
+}
