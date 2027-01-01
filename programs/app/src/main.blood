@@ -335,12 +335,11 @@ priv fn window_loop(
         }
         if fly > 0.0 && !snapshot.is_empty() && !taken && flight.time() > fly / 2.0 {
             taken = true
-            let _ = sh.screenshot(snapshot)
+            if !sh.screenshot(snapshot) { return complain("cannot save a picture of this window") }
         }
         let settled = idle && !busy && s.waiting == 0 && shown == .Some(s.cam) && s.glide.is_over()
         if settled && s.ready && fly <= 0.0 && !snapshot.is_empty() {
-            let _ = sh.screenshot(snapshot)
-            return 0
+            return if sh.screenshot(snapshot) { 0 } else { complain("cannot save a picture of this window") }
         }
         s.ready = settled
         let wait: u64 = if settled && fly <= 0.0 { 250 } else { 4 }

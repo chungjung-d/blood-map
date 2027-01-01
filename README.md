@@ -104,7 +104,8 @@ blood-map-window --markers 1000000 -z 11
 blood-map-window --cpu                       # without the graphics card
 ```
 
-The same archives are with every [release](https://github.com/chungjung-d/blood-map/releases).
+The same archives are with every [release](https://github.com/chungjung-d/blood-map/releases). On Linux the window needs
+Wayland or X11, and a Vulkan driver; the pictures need neither.
 
 Without `--style` they show [OpenFreeMap](https://openfreemap.org)'s Liberty style. `--style` takes any address or file
 of a MapLibre style, also one on a tile server of your own (`--style http://localhost:3000/…`). Downloads are kept in
@@ -131,7 +132,9 @@ blood run --release bloodmap.app.main       # the window
 blood run --release bloodmap.render.main    # a picture
 ```
 
-Without mise, the [Blood README](https://github.com/anomalyco/blood#get-started) says how to install the compiler.
+Without mise, the [Blood README](https://github.com/anomalyco/blood#get-started) says how to install the compiler. For the
+window on Linux it takes [some libraries](https://github.com/anomalyco/blood/tree/main/pkg/ui#readme) as well;
+[this](.github/actions/window/action.yml) installs them on Ubuntu.
 
 ## Speed
 

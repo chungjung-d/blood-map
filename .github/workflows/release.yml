@@ -40,6 +40,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-20 lld-20
           echo "BLOOD_CC=/usr/bin/clang-20" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/window
       - name: Build, try and pack
         shell: bash
         run: .github/scripts/archive.sh out "blood-map-$(.github/scripts/version.sh)-${{ matrix.file }}"
@@ -51,6 +53,12 @@ jobs:
             ldd "$program"
             objdump -T "$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
           done
+      - name: Open the window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth
+          # It stays open until somebody closes it.
+          xvfb-run -a timeout 20 "$RUNNER_TEMP"/blood-map-*/blood-map-window --globe || test $? = 124
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.file }}
