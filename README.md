@@ -144,7 +144,22 @@ in an error there and in the value as it was found here, or measure a distance o
 
 ## Speed
 
-Milliseconds for one frame of 1200x800 at 2x, so 2400x1600 pixels, on an Apple M5 Pro (15 cores):
+On a server without a GPU, with four CPUs of an AMD EPYC 9V74, one picture of 2400x1600 pixels takes this many
+milliseconds. All three draw the same style, data and view:
+
+| Map | blood-map | MapLibre Native | MapLibre GL JS |
+| --- | --: | --: | --: |
+| Seoul, the whole centre | 20.7 | 65.0 | 179 |
+| Seoul, streets | 42.0 | 106 | 230 |
+| Seoul, tilted, with its buildings | 78.7 | 203 | 321 |
+| 10,000 circles | 10.4 | 58.2 | 132 |
+| 10,000 buildings | 42.8 | 90.4 | 165 |
+| 100,000 buildings | 90.3 | 172 | 267 |
+
+With a GPU, GL JS is quicker on most of these maps. [docs/benchmarks.md](docs/benchmarks.md) has those numbers too, how
+all of them were measured, and what they leave out.
+
+More features, on an Apple M5 Pro (15 cores), again in milliseconds for 2400x1600 pixels:
 
 | Made-up map | 100,000 | 1,000,000 |
 |---|---|---|

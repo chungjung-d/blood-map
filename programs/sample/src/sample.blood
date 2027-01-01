@@ -97,12 +97,41 @@ priv fn pin(side: u64) -> bloodmap.gfx.Texture {
     bloodmap.gfx.Texture.from_rgba(side, side, rgba)
 }
 
+/// What everything made up is drawn on.
+pub const PAPER: str = "{\"id\":\"paper\",\"type\":\"background\",\"paint\":{\"background-color\":\"#f2efe9\"}}"
+
 /// A world with one source, `data`, and the style layers `layers` (JSON, comma separated).
 pub fn world(move data: bloodmap.tile.Tile, source: str, layers: str) -> bloodmap.scene.World fails { bloodmap.style.Error } {
-    let text = "{\"version\":8,\"sources\":{\"data\":{\"type\":\"geojson\"$source}},\"layers\":[{\"id\":\"paper\",\"type\":\"background\",\"paint\":{\"background-color\":\"#f2efe9\"}},$layers]}"
+    let text = "{\"version\":8,\"sources\":{\"data\":{\"type\":\"geojson\"$source}},\"layers\":[$PAPER,$layers]}"
     let w = bloodmap.scene.World.new(bloodmap.style.read(std.bytes.of_str(text))?)
     w.tiles.insert(bloodmap.scene.tile_key("data", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }), data)
     let index: Option<std.json.Value> = try std.json.Value.parse_bytes(std.bytes.of_str("{\"pin\":{\"x\":0,\"y\":0,\"width\":40,\"height\":40,\"pixelRatio\":2}}"))
     if index is .Some(j) { w.add_sprite("", j, pin(40)) }
     w
+}
+
+priv fn spot(l: bloodmap.tile.Layer, p: bloodmap.tile.Pt) -> str {
+    let at = l.degrees(p)
+    "[${at.x},${at.y}]"
+}
+
+/// The features of a made-up map as GeoJSON, for a renderer that is not this one.
+pub fn geojson(t: bloodmap.tile.Tile) -> str {
+    let out = "{\"type\":\"FeatureCollection\",\"features\":["
+    for l in t.layers {
+        for i in 0..l.features.len() {
+            let f = l.features[i]
+            let props: Vec<str> = []
+            for k in l.keys {
+                let v = l.prop(i, k)
+                if v is .Num(n) { props.push("\"$k\":$n") }
+            }
+            let at: Vec<str> = [spot(l, p) for p in l.part(f.parts.0)]
+            let shape = if f.kind == .Point { "\"Point\",\"coordinates\":${at[0]}" } else { "\"Polygon\",\"coordinates\":[[${std.text.join(at, ",")}]]" }
+            if i > 0 { out.push(",") }
+            out.push("{\"type\":\"Feature\",\"properties\":{${std.text.join(props, ",")}},\"geometry\":{\"type\":$shape}}")
+        }
+    }
+    out.push("]}")
+    out
 }
