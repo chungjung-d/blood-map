@@ -1,0 +1,113 @@
+/// Takes the edges off between blocks.
+namespace bloodmap.film
+
+@inline
+priv fn apart(a: u8, b: u8) -> i32 { let d = a.to_i32() - b.to_i32(); if d < 0 { -d } else { d } }
+
+@inline
+priv fn tight(x: i32) -> i32 { if x < -128 { -128 } else if x > 127 { 127 } else { x } }
+
+/// A level from -128 as a pixel.
+@inline
+priv fn lifted(x: i32) -> u8 { bounded(x + 128) }
+
+/// Smooths one line of pixels over an edge before `q`. Returns by how much.
+@inline
+@overflow(wrap)
+priv fn soften(mut px: Vec<u8>, q: u64, by: u64, outer: bool) -> i32 {
+    let (p1, p0) = (px[q - 2 * by].to_i32(), px[q - by].to_i32())
+    let (q0, q1) = (px[q].to_i32(), px[q + by].to_i32())
+    let a = tight((if outer { tight(p1 - q1) } else { 0 }) + 3 * (q0 - p0))
+    let b = tight(a + 3) >> 3
+    a = tight(a + 4) >> 3
+    px[q] = bounded(q0 - a)
+    px[q - by] = bounded(p0 + b)
+    a
+}
+
+/// What decides how far an edge is smoothed.
+@derive(Copy)
+struct Limits { edge: i32, inner: i32, rough: i32 }
+
+/// Smooths `n` lines over an edge that starts at `at`; `by` leads over it and `next` along.
+@overflow(wrap)
+priv fn smooth_edge(mut px: Vec<u8>, at: u64, by: u64, next: u64, n: u64, l: Limits, large: bool, simple: bool) {
+    for i in 0..n {
+        let q = at + i * next
+        let (p1, p0, q0, q1) = (px[q - 2 * by], px[q - by], px[q], px[q + by])
+        if apart(p0, q0) * 2 + (apart(p1, q1) >> 1) > l.edge { continue }
+        if simple {
+            let _ = soften(mut px, q, by, true)
+            continue
+        }
+        let (p3, p2, q2, q3) = (px[q - 4 * by], px[q - 3 * by], px[q + 2 * by], px[q + 3 * by])
+        if apart(p3, p2) > l.inner || apart(p2, p1) > l.inner || apart(p1, p0) > l.inner { continue }
+        if apart(q3, q2) > l.inner || apart(q2, q1) > l.inner || apart(q1, q0) > l.inner { continue }
+        let rough = apart(p1, p0) > l.rough || apart(q1, q0) > l.rough
+        if rough {
+            let _ = soften(mut px, q, by, true)
+        } else if large {
+            let w = tight(tight(p1.to_i32() - q1.to_i32()) + 3 * (q0.to_i32() - p0.to_i32()))
+            let a = (27 * w + 63) >> 7
+            px[q] = bounded(q0.to_i32() - a)
+            px[q - by] = bounded(p0.to_i32() + a)
+            a = (18 * w + 63) >> 7
+            px[q + by] = bounded(q1.to_i32() - a)
+            px[q - 2 * by] = bounded(p1.to_i32() + a)
+            a = (9 * w + 63) >> 7
+            px[q + 2 * by] = bounded(q2.to_i32() - a)
+            px[q - 3 * by] = bounded(p2.to_i32() + a)
+        } else {
+            let a = (soften(mut px, q, by, false) + 1) >> 1
+            px[q + by] = bounded(q1.to_i32() - a)
+            px[q - 2 * by] = bounded(p1.to_i32() + a)
+        }
+    }
+}
+
+fn Film.smooth(f: Film, h: Head, mut out: Still) {
+    let w = out.w
+    for row in 0..f.rows {
+        for col in 0..f.cols {
+            let t = f.tiles[row * f.cols + col]
+            let level = t.level.to_i32()
+            if level == 0 { continue }
+            let inner = level
+            if h.sharp > 0 { inner = std.num.min(inner >> if h.sharp > 4 { 2 } else { 1 }, 9 - h.sharp) }
+            inner = std.num.max(inner, 1)
+            let rough: i32 = if level >= 40 { 2 } else if level >= 15 { 1 } else { 0 }
+            if !h.key && level >= 20 { rough += 1 }
+            let edge = Limits { edge: (level + 2) * 2 + inner, inner, rough }
+            let within = Limits { edge: level * 2 + inner, inner, rough }
+            let (at, small) = ((row * w + col) * 16, (row * w / 2 + col) * 8)
+            if col > 0 {
+                smooth_edge(mut out.y, at, 1, w, 16, edge, true, h.simple)
+                if !h.simple {
+                    smooth_edge(mut out.u, small, 1, w / 2, 8, edge, true, false)
+                    smooth_edge(mut out.v, small, 1, w / 2, 8, edge, true, false)
+                }
+            }
+            if t.smooth {
+                for i in 1..4 { smooth_edge(mut out.y, at + i * 4, 1, w, 16, within, false, h.simple) }
+                if !h.simple {
+                    smooth_edge(mut out.u, small + 4, 1, w / 2, 8, within, false, false)
+                    smooth_edge(mut out.v, small + 4, 1, w / 2, 8, within, false, false)
+                }
+            }
+            if row > 0 {
+                smooth_edge(mut out.y, at, w, 1, 16, edge, true, h.simple)
+                if !h.simple {
+                    smooth_edge(mut out.u, small, w / 2, 1, 8, edge, true, false)
+                    smooth_edge(mut out.v, small, w / 2, 1, 8, edge, true, false)
+                }
+            }
+            if t.smooth {
+                for i in 1..4 { smooth_edge(mut out.y, at + i * 4 * w, w, 1, 16, within, false, h.simple) }
+                if !h.simple {
+                    smooth_edge(mut out.u, small + 2 * w, w / 2, 1, 8, within, false, false)
+                    smooth_edge(mut out.v, small + 2 * w, w / 2, 1, 8, within, false, false)
+                }
+            }
+        }
+    }
+}

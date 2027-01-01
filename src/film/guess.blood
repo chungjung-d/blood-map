@@ -1,0 +1,250 @@
+/// What a macroblock probably looks like, from the pixels around it or from an earlier picture.
+namespace bloodmap.film
+
+@inline
+priv fn mid(a: i32, b: i32, c: i32) -> u8 { ((a + b * 2 + c + 2) >> 2).to_u8() }
+
+@inline
+priv fn half(a: i32, b: i32) -> u8 { ((a + b + 1) >> 1).to_u8() }
+
+/// Fills `n` x `n` pixels at `at` from the row above and the column to the left.
+priv fn guess_square(mut px: Vec<u8>, at: u64, stride: u64, n: u64, how: u8, top: bool, side: bool) {
+    if how == DOWN {
+        for y in 0..n { for x in 0..n { px[at + y * stride + x] = if top { px[at - stride + x] } else { 127 } } }
+    } else if how == ACROSS {
+        for y in 0..n {
+            let v: u8 = if side { px[at + y * stride - 1] } else { 129 }
+            for x in 0..n { px[at + y * stride + x] = v }
+        }
+    } else if how == SLANTED {
+        let corner: i32 = if !top { 127 } else if !side { 129 } else { px[at - stride - 1].to_i32() }
+        for y in 0..n {
+            let l: i32 = if side { px[at + y * stride - 1].to_i32() } else { 129 }
+            for x in 0..n {
+                let u: i32 = if top { px[at - stride + x].to_i32() } else { 127 }
+                px[at + y * stride + x] = bounded(l + u - corner)
+            }
+        }
+    } else {
+        let sum: u64 = 0
+        let of: u64 = 0
+        if top {
+            for x in 0..n { sum += px[at - stride + x].to_u64() }
+            of += n
+        }
+        if side {
+            for y in 0..n { sum += px[at + y * stride - 1].to_u64() }
+            of += n
+        }
+        let v: u8 = if of == 0 { 128 } else { ((sum + of / 2) / of).to_u8() }
+        for y in 0..n { for x in 0..n { px[at + y * stride + x] = v } }
+    }
+}
+
+/// Fills 4 x 4 pixels. `e` are the 13 around them: the left column from the bottom, the corner and the
+/// eight above, which go on to the right.
+priv fn guess_part(mut px: Vec<u8>, at: u64, stride: u64, how: u8, e: [i32; 13]) {
+    let o: [u8; 16] = [0; 16]
+    if how == P_MEAN {
+        let v = ((e[0] + e[1] + e[2] + e[3] + e[5] + e[6] + e[7] + e[8] + 4) >> 3).to_u8()
+        o = [v; 16]
+    } else if how == P_SLANTED {
+        for y in 0..4 { for x in 0..4 { o[y * 4 + x] = bounded(e[3 - y] + e[5 + x] - e[4]) } }
+    } else if how == P_DOWN {
+        for x in 0..4 {
+            let v = mid(e[4 + x], e[5 + x], e[6 + x])
+            for y in 0..4 { o[y * 4 + x] = v }
+        }
+    } else if how == P_ACROSS {
+        for y in 0..4 {
+            let v = mid(e[4 - y], e[3 - y], e[if y == 3 { 0 } else { 2 - y }])
+            for x in 0..4 { o[y * 4 + x] = v }
+        }
+    } else if how == P_LEFT_DOWN {
+        for y in 0..4 { for x in 0..4 { o[y * 4 + x] = mid(e[5 + x + y], e[6 + x + y], e[std.num.min(7 + x + y, 12)]) } }
+    } else if how == P_RIGHT_DOWN {
+        for y in 0..4 { for x in 0..4 { o[y * 4 + x] = mid(e[3 + x - y], e[4 + x - y], e[5 + x - y]) } }
+    } else if how == P_DOWN_RIGHT {
+        o[12] = mid(e[1], e[2], e[3])
+        o[8] = mid(e[2], e[3], e[4])
+        for x in 0..4 {
+            let (a, b) = (half(e[4 + x], e[5 + x]), mid(e[3 + x], e[4 + x], e[5 + x]))
+            o[x] = a
+            o[4 + x] = b
+            if x < 3 {
+                o[9 + x] = a
+                o[13 + x] = b
+            }
+        }
+    } else if how == P_DOWN_LEFT {
+        for x in 0..4 {
+            let (a, b) = (half(e[5 + x], e[6 + x]), mid(e[5 + x], e[6 + x], e[7 + x]))
+            o[x] = a
+            o[4 + x] = b
+            if x > 0 {
+                o[7 + x] = a
+                o[11 + x] = b
+            }
+        }
+        o[11] = mid(e[9], e[10], e[11])
+        o[15] = mid(e[10], e[11], e[12])
+    } else if how == P_ACROSS_DOWN {
+        for y in 0..4 {
+            let (a, b) = (half(e[3 - y], e[4 - y]), mid(e[3 - y], e[4 - y], e[5 - y]))
+            o[y * 4] = a
+            o[y * 4 + 1] = b
+            if y < 3 {
+                o[y * 4 + 6] = a
+                o[y * 4 + 7] = b
+            }
+        }
+        o[2] = mid(e[4], e[5], e[6])
+        o[3] = mid(e[5], e[6], e[7])
+    } else {
+        o = [e[0].to_u8(); 16]
+        o[0] = half(e[3], e[2])
+        o[1] = mid(e[3], e[2], e[1])
+        o[2] = half(e[2], e[1])
+        o[3] = mid(e[2], e[1], e[0])
+        o[4] = o[2]
+        o[5] = o[3]
+        o[6] = half(e[1], e[0])
+        o[7] = mid(e[1], e[0], e[0])
+        o[8] = o[6]
+        o[9] = o[7]
+    }
+    for y in 0..4 { for x in 0..4 { px[at + y * stride + x] = o[y * 4 + x] } }
+}
+
+/// Predicts a macroblock from the pixels around it. Parts of it are finished one by one, as the next
+/// ones build on them.
+priv fn guess_tile(mut out: Still, t: Tiling, parts: [u8; 16], col: u64, row: u64, cols: u64, values: Vec<i32>, ends: [u8; 25]) {
+    let stride = out.w
+    let at = (row * stride + col) * 16
+    let (top, side) = (row > 0, col > 0)
+    if t.how == IN_PARTS {
+        // All the parts at the right edge look at the macroblock above and to the right.
+        let far: [i32; 4] = [127; 4]
+        if top { for i in 0..4 { far[i] = out.y[at - stride + if col + 1 < cols { 16 + i } else { 15 }].to_i32() } }
+        for i in 0..16 {
+            let (x, y) = (i % 4, i / 4)
+            let to = at + (y * stride + x) * 4
+            let up = top || y > 0
+            let left = side || x > 0
+            let e: [i32; 13] = [0; 13]
+            for k in 0..4 {
+                e[3 - k] = if left { out.y[to + k * stride - 1].to_i32() } else { 129 }
+                e[5 + k] = if up { out.y[to - stride + k].to_i32() } else { 127 }
+                e[9 + k] = if x == 3 { far[k] } else if up { out.y[to - stride + 4 + k].to_i32() } else { 127 }
+            }
+            e[4] = if !up { 127 } else if !left { 129 } else { out.y[to - stride - 1].to_i32() }
+            guess_part(mut out.y, to, stride, parts[i], e)
+            if ends[i] > 0 { add(mut out.y, to, stride, values, i * 16) }
+        }
+    } else {
+        guess_square(mut out.y, at, stride, 16, t.how, top, side)
+        for i in 0..16 { if ends[i] > 0 { add(mut out.y, at + (i / 4 * stride + i % 4) * 4, stride, values, i * 16) } }
+    }
+    let small = (row * stride / 2 + col) * 8
+    guess_square(mut out.u, small, stride / 2, 8, t.tint, top, side)
+    guess_square(mut out.v, small, stride / 2, 8, t.tint, top, side)
+}
+
+const SHARP: [[i32; 6]; 8] = [
+    [0, 0, 128, 0, 0, 0], [0, -6, 123, 12, -1, 0], [2, -11, 108, 36, -8, 1], [0, -9, 93, 50, -6, 0],
+    [3, -16, 77, 77, -16, 3], [0, -6, 50, 93, -9, 0], [1, -8, 36, 108, -11, 2], [0, -1, 12, 123, -6, 0],
+]
+
+/// Copies `w` x `h` pixels from `by` eighths of a pixel away from `x`, `y`. What lies outside is like the
+/// nearest pixel inside.
+priv fn move_part(src: Vec<u8>, mut dst: Vec<u8>, stride: u64, rows: u64, x: u64, y: u64, w: u64, h: u64, by: Shift, version: u64) {
+    let (fx, fy) = ((by.x & 7).to_u64(), (by.y & 7).to_u64())
+    let (left, top) = (x.to_i64() + (by.x >> 3).to_i64(), y.to_i64() + (by.y >> 3).to_i64())
+    let to = y * stride + x
+    let inside = left >= 2 && top >= 2 && left + w.to_i64() + 3 <= stride.to_i64() && top + h.to_i64() + 3 <= rows.to_i64()
+    if inside && fx == 0 && fy == 0 {
+        let from = top.to_u64() * stride + left.to_u64()
+        for r in 0..h { std.Vec.copy_from_slice(mut dst, to + r * stride, src, from + r * stride, w) }
+        return
+    }
+    // The pixels needed, two before and three after.
+    let px: [u8; 441] = [0; 441]
+    let (wide, high) = (w + 5, h + 5)
+    if inside {
+        let from = (top.to_u64() - 2) * stride + left.to_u64() - 2
+        for r in 0..high { for c in 0..wide { px[r * 21 + c] = src[from + r * stride + c] } }
+    } else {
+        for r in 0..high {
+            let line = std.num.clamp(top - 2 + r.to_i64(), 0, rows.to_i64() - 1).to_u64() * stride
+            for c in 0..wide { px[r * 21 + c] = src[line + std.num.clamp(left - 2 + c.to_i64(), 0, stride.to_i64() - 1).to_u64()] }
+        }
+    }
+    blend(mut px, w, h, fx, fy, version)
+    for r in 0..h { for c in 0..w { dst[to + r * stride + c] = px[(r + 2) * 21 + c + 2] } }
+}
+
+/// Moves the pixels by parts of a pixel, first across and then down.
+@overflow(wrap)
+priv fn blend(mut px: [u8; 441], w: u64, h: u64, fx: u64, fy: u64, version: u64) {
+    if fx > 0 {
+        let k = if version == 0 { SHARP[fx] } else { soft(fx) }
+        for r in 0..h + 5 {
+            let at = r * 21
+            let (a, b, c, d, e) = (px[at].to_i32(), px[at + 1].to_i32(), px[at + 2].to_i32(), px[at + 3].to_i32(), px[at + 4].to_i32())
+            for x in 0..w {
+                let f = px[at + x + 5].to_i32()
+                px[at + x + 2] = bounded((a * k[0] + b * k[1] + c * k[2] + d * k[3] + e * k[4] + f * k[5] + 64) >> 7)
+                a = b
+                b = c
+                c = d
+                d = e
+                e = f
+            }
+        }
+    }
+    if fy > 0 {
+        let k = if version == 0 { SHARP[fy] } else { soft(fy) }
+        for x in 2..w + 2 {
+            let (a, b, c, d, e) = (px[x].to_i32(), px[x + 21].to_i32(), px[x + 42].to_i32(), px[x + 63].to_i32(), px[x + 84].to_i32())
+            for r in 0..h {
+                let f = px[x + (r + 5) * 21].to_i32()
+                px[x + (r + 2) * 21] = bounded((a * k[0] + b * k[1] + c * k[2] + d * k[3] + e * k[4] + f * k[5] + 64) >> 7)
+                a = b
+                b = c
+                c = d
+                d = e
+                e = f
+            }
+        }
+    }
+}
+
+/// Mixes two pixels, as the simpler versions do.
+priv fn soft(f: u64) -> [i32; 6] { [0, 0, 128 - f.to_i32() * 16, f.to_i32() * 16, 0, 0] }
+
+/// Predicts a macroblock from an earlier picture.
+priv fn move_tile(src: Still, mut out: Still, version: u64, col: u64, row: u64, t: Tiling, shifts: Vec<Shift>) {
+    let (w, h) = (out.w, out.h)
+    let (x, y) = (col * 16, row * 16)
+    let whole = if version == 3 { -8i32 } else { -1i32 }
+    if t.how != SPLIT {
+        move_part(src.y, mut out.y, w, h, x, y, 16, 16, t.by, version)
+        let by = Shift { x: halved(t.by.x * 4) & whole, y: halved(t.by.y * 4) & whole }
+        move_part(src.u, mut out.u, w / 2, h / 2, x / 2, y / 2, 8, 8, by, version)
+        move_part(src.v, mut out.v, w / 2, h / 2, x / 2, y / 2, 8, 8, by, version)
+        return
+    }
+    let at = (row * (w / 16) + col) * 16
+    for i in 0..16 { move_part(src.y, mut out.y, w, h, x + i % 4 * 4, y + i / 4 * 4, 4, 4, shifts[at + i], version) }
+    for i in 0..4 {
+        let (cx, cy) = (i % 2, i / 2)
+        let k = at + cy * 8 + cx * 2
+        let (a, b, c, d) = (shifts[k], shifts[k + 1], shifts[k + 4], shifts[k + 5])
+        let by = Shift { x: halved(a.x + b.x + c.x + d.x) & whole, y: halved(a.y + b.y + c.y + d.y) & whole }
+        move_part(src.u, mut out.u, w / 2, h / 2, x / 2 + cx * 4, y / 2 + cy * 4, 4, 4, by, version)
+        move_part(src.v, mut out.v, w / 2, h / 2, x / 2 + cx * 4, y / 2 + cy * 4, 4, 4, by, version)
+    }
+}
+
+/// An eighth of `sum`, rounded away from 0: the mean of four movements on planes half as large.
+priv fn halved(sum: i32) -> i32 { if sum >= 0 { (sum + 4) >> 3 } else { -((4 - sum) >> 3) } }

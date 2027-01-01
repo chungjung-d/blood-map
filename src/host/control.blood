@@ -50,6 +50,7 @@ pub fn Engine.remove_source(mut e: Engine, name: str) {
     let gone: Vec<str> = [k.clone() for k in e.world.rasters.keys() if k.starts_with("$name/")]
     for k in gone { if e.world.rasters.remove(k) is .Some(at) { e.drop_texture(at) } }
     if e.world.pictures.remove(name) is .Some(at) { e.drop_texture(at) }
+    e.films.retain({ p => p.source != name })
 }
 
 /// Replaces the content of a GeoJSON source.
@@ -227,7 +228,10 @@ pub fn Engine.set_globe(mut e: Engine, round: bool) {
 }
 
 /// Tells the engine what time it is, in milliseconds on any clock that only counts up.
-pub fn Engine.tick(mut e: Engine, now: f64) { e.world.now = now }
+pub fn Engine.tick(mut e: Engine, now: f64) {
+    e.world.now = now
+    e.roll(now)
+}
 
 test "layers, filters and state change while the map is up" {
     let bytes = std.bytes.of_str(r##"{"version":8,"sources":{"p":{"type":"geojson","data":{"type":"FeatureCollection","features":[

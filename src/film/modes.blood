@@ -1,0 +1,176 @@
+/// How each macroblock is predicted.
+namespace bloodmap.film
+
+// The ways to predict 4 x 4 pixels from those around them.
+const P_MEAN: u8 = 0
+const P_SLANTED: u8 = 1
+const P_DOWN: u8 = 2
+const P_ACROSS: u8 = 3
+const P_LEFT_DOWN: u8 = 4
+const P_RIGHT_DOWN: u8 = 5
+const P_DOWN_RIGHT: u8 = 6
+const P_DOWN_LEFT: u8 = 7
+const P_ACROSS_DOWN: u8 = 8
+const P_ACROSS_UP: u8 = 9
+
+const PART_ODDS: [u8; 9] = [120, 90, 79, 133, 87, 85, 80, 111, 151]
+const WAYS: [[u8; 4]; 6] = [[7, 1, 1, 143], [14, 18, 14, 107], [135, 64, 57, 68], [60, 56, 128, 65], [159, 134, 128, 34], [234, 188, 128, 28]]
+const SPLITS: [[u8; 3]; 5] = [[147, 136, 18], [106, 145, 1], [179, 121, 1], [223, 1, 34], [208, 1, 1]]
+/// Which movement each 4 x 4 pixels take, in halves, sides, quarters.
+const SHARES: [[u8; 16]; 3] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3],
+]
+
+priv fn read_part(mut b: Bools, data: [u8], odds: [u8; 9]) -> u8 {
+    if !b.bit(data, odds[0]) { return P_MEAN }
+    if !b.bit(data, odds[1]) { return P_SLANTED }
+    if !b.bit(data, odds[2]) { return P_DOWN }
+    if !b.bit(data, odds[3]) {
+        if !b.bit(data, odds[4]) { return P_ACROSS }
+        return if b.bit(data, odds[5]) { P_DOWN_RIGHT } else { P_RIGHT_DOWN }
+    }
+    if !b.bit(data, odds[6]) { return P_LEFT_DOWN }
+    if !b.bit(data, odds[7]) { return P_DOWN_LEFT }
+    if b.bit(data, odds[8]) { P_ACROSS_UP } else { P_ACROSS_DOWN }
+}
+
+priv fn read_tint(mut b: Bools, data: [u8], odds: [u8; 3]) -> u8 {
+    if !b.bit(data, odds[0]) { BY_MEAN } else if !b.bit(data, odds[1]) { DOWN } else if !b.bit(data, odds[2]) { ACROSS } else { SLANTED }
+}
+
+/// Half a movement's number, whose chances begin at `p`.
+priv fn read_shift(mut b: Bools, data: [u8], odds: [u8; 38], p: u64) -> i32 {
+    let out: i32 = 0
+    if b.bit(data, odds[p]) {
+        for i in 0..3 { out += b.one(data, odds[p + 9 + i]) << i.to_i32() }
+        for i in 0..6 { out += b.one(data, odds[p + 18 - i]) << (9 - i).to_i32() }
+        if out < 16 || b.bit(data, odds[p + 12]) { out += 8 }
+    } else if b.bit(data, odds[p + 2]) {
+        out = if b.bit(data, odds[p + 6]) { 6 + b.one(data, odds[p + 8]) } else { 4 + b.one(data, odds[p + 7]) }
+    } else { out = if b.bit(data, odds[p + 3]) { 2 + b.one(data, odds[p + 5]) } else { b.one(data, odds[p + 4]) } }
+    if out != 0 && b.bit(data, odds[p + 1]) { -out * 2 } else { out * 2 }
+}
+
+/// Reads `base` and how far a movement is from it.
+priv fn read_from(mut b: Bools, data: [u8], odds: [u8; 38], base: Shift) -> Shift {
+    let y = base.y + read_shift(mut b, data, odds, 0)
+    Shift { x: base.x + read_shift(mut b, data, odds, 19), y }
+}
+
+/// The tile at `col`, `row`, which is nothing when that is outside.
+priv fn Film.beside(f: Film, col: u64, row: u64, left: u64, up: u64) -> Option<Tiling> {
+    if col < left || row < up { .None } else { .Some(f.tiles[(row - up) * f.cols + col - left]) }
+}
+
+/// Reads how the macroblock is predicted, and whether nothing is added to that.
+fn Film.read_tile(mut f: Film, h: Head, mut b: Bools, data: [u8], col: u64, row: u64, mut above: Vec<u8>, mut left: [u8; 4], mut parts: [u8; 16]) -> (Tiling, bool) {
+    let here = row * f.cols + col
+    if h.sorted {
+        f.segments[here] = if b.bit(data, f.segment_odds[0]) { 2 + b.one(data, f.segment_odds[2]).to_u8() } else { b.one(data, f.segment_odds[1]).to_u8() }
+    } else if !f.segmented { f.segments[here] = 0 }
+    let empty = h.empty >= 0 && b.bit(data, h.empty.to_u8())
+    let t = Tiling { how: BY_MEAN, tint: BY_MEAN, from: 0, by: STILL, smooth: true, level: 0 }
+    if !h.key && b.bit(data, h.inner) {
+        t.from = if !b.bit(data, h.last) { 1 } else if b.bit(data, h.golden) { 3 } else { 2 }
+        f.read_move(mut t, mut b, data, col, row)
+        return (t, empty)
+    }
+    if h.key {
+        t.how = if !b.bit(data, 145) { IN_PARTS } else if b.bit(data, 156) {
+            if b.bit(data, 128) { SLANTED } else { ACROSS }
+        } else if b.bit(data, 163) { DOWN } else { BY_MEAN }
+        for i in 0..16 {
+            let u = if i < 4 { above[col * 4 + i] } else { parts[i - 4] }
+            let l = if i % 4 == 0 { left[i / 4] } else { parts[i - 1] }
+            parts[i] = if t.how == IN_PARTS {
+                let odds: [u8; 9] = [0; 9]
+                for k in 0..9 { odds[k] = KEY_PARTS[(u.to_u64() * 10 + l.to_u64()) * 9 + k] }
+                read_part(mut b, data, odds)
+            } else { alike(t.how) }
+        }
+        for i in 0..4 {
+            above[col * 4 + i] = parts[12 + i]
+            left[i] = parts[i * 4 + 3]
+        }
+        t.tint = read_tint(mut b, data, [142, 114, 183])
+    } else {
+        let odds = f.odds.luma
+        t.how = if !b.bit(data, odds[0]) { BY_MEAN } else if !b.bit(data, odds[1]) {
+            if b.bit(data, odds[2]) { ACROSS } else { DOWN }
+        } else if b.bit(data, odds[3]) { IN_PARTS } else { SLANTED }
+        if t.how == IN_PARTS { for i in 0..16 { parts[i] = read_part(mut b, data, PART_ODDS) } }
+        t.tint = read_tint(mut b, data, f.odds.tint)
+    }
+    for i in 0..16 { f.shifts[here * 16 + i] = STILL }
+    (t, empty)
+}
+
+/// What a whole macroblock's way is for the 4 x 4 pixels next to it.
+priv fn alike(how: u8) -> u8 { if how == DOWN { P_DOWN } else if how == ACROSS { P_ACROSS } else if how == SLANTED { P_SLANTED } else { P_MEAN } }
+
+/// Reads the movement of a macroblock, which is told by those of its neighbours.
+priv fn Film.read_move(mut f: Film, mut t: Tiling, mut b: Bools, data: [u8], col: u64, row: u64) {
+    let seen: [Shift; 4] = [STILL; 4]
+    let count: [u64; 4] = [0; 4]
+    let n: u64 = 0
+    let split: u64 = 0
+    for (l, u, weight) in [(0u64, 1u64, 2u64), (1u64, 0u64, 2u64), (1u64, 1u64, 1u64)] {
+        let Some(near) = f.beside(col, row, l, u) else { continue }
+        if near.from == 0 { continue }
+        if near.how == SPLIT { split += weight }
+        if near.by == STILL {
+            count[0] += weight
+            continue
+        }
+        let by = if f.flipped[near.from.to_u64()] != f.flipped[t.from.to_u64()] { Shift { x: -near.by.x, y: -near.by.y } } else { near.by }
+        if n == 0 || by != seen[n] {
+            n += 1
+            seen[n] = by
+        }
+        count[n] += weight
+    }
+    if count[3] > 0 && seen[3] == seen[1] { count[1] += 1 }
+    count[3] = split
+    if count[2] > count[1] {
+        let (a, c) = (seen[1], count[1])
+        seen[1] = seen[2]
+        count[1] = count[2]
+        seen[2] = a
+        count[2] = c
+    }
+    if count[1] >= count[0] { seen[0] = seen[1] }
+    // Never further outside than a macroblock.
+    let (x, y) = (col.to_i32() * 128, row.to_i32() * 128)
+    let (w, h) = (f.cols.to_i32() * 128 - 128, f.rows.to_i32() * 128 - 128)
+    for i in 0..3 { seen[i] = Shift { x: std.num.clamp(seen[i].x, -x - 128, w - x + 128), y: std.num.clamp(seen[i].y, -y - 128, h - y + 128) } }
+    let here = (row * f.cols + col) * 16
+    if !b.bit(data, WAYS[count[0]][0]) { t.how = UNMOVED } else if !b.bit(data, WAYS[count[1]][1]) {
+        t.how = NEAREST
+        t.by = seen[1]
+    } else if !b.bit(data, WAYS[count[2]][2]) {
+        t.how = NEAR
+        t.by = seen[2]
+    } else if !b.bit(data, WAYS[count[3]][3]) {
+        t.how = MOVED
+        t.by = read_from(mut b, data, f.odds.moves, seen[0])
+    } else {
+        t.how = SPLIT
+        let share: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        if b.bit(data, 110) { share = if !b.bit(data, 111) { SHARES[2] } else if b.bit(data, 150) { SHARES[1] } else { SHARES[0] } }
+        let next: u8 = 0
+        for i in 0..16 {
+            if share[i] != next { continue }
+            let l = if i % 4 > 0 { f.shifts[here + i - 1] } else if col > 0 { f.shifts[here - 16 + i + 3] } else { STILL }
+            let u = if i > 3 { f.shifts[here + i - 4] } else if row > 0 { f.shifts[here - f.cols * 16 + i + 12] } else { STILL }
+            let odds = SPLITS[if l == u { if l == STILL { 4 } else { 3 } } else if u == STILL { 2 } else if l == STILL { 1 } else { 0 }]
+            let by = if !b.bit(data, odds[0]) { l } else if !b.bit(data, odds[1]) { u } else if !b.bit(data, odds[2]) { STILL } else { read_from(mut b, data, f.odds.moves, seen[0]) }
+            for k in i..16 { if share[k] == next { f.shifts[here + k] = by } }
+            next += 1
+        }
+        t.by = f.shifts[here + 15]
+        return
+    }
+    for i in 0..16 { f.shifts[here + i] = t.by }
+}

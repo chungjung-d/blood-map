@@ -1,0 +1,109 @@
+/// Plays a video: the picture for a moment, decoded when it is asked for.
+namespace bloodmap.film
+
+pub struct Player {
+    data: Vec<u8>
+    reel: Reel
+    film: Film
+    /// The next picture to decode.
+    at: u64
+}
+
+/// Opens a WebM file with VP8 in it.
+pub fn Player.open(move data: Vec<u8>) -> Player fails { Error } {
+    let reel = read_webm(data)?
+    Player { data: move data, reel: move reel, film: Film.new(), at: 0 }
+}
+
+pub fn Player.size(p: Player) -> (u64, u64) { (p.reel.width, p.reel.height) }
+
+/// How long it lasts, in milliseconds.
+pub fn Player.length(p: Player) -> f64 { p.reel.length }
+
+/// Milliseconds from `ms` after the start to the next picture.
+pub fn Player.wait(p: Player, ms: f64) -> f64 {
+    let t = p.within(ms)
+    for s in p.reel.shots { if s.at > t + 0.5 { return s.at - t } }
+    std.f64.max(p.reel.length - t, 1.0)
+}
+
+/// The moment of the file that is seen `ms` after the start.
+priv fn Player.within(p: Player, ms: f64) -> f64 {
+    let t = if p.reel.length > 0.0 { ms - std.f64.floor(ms / p.reel.length) * p.reel.length } else { 0.0 }
+    t + p.reel.shots[0].at
+}
+
+/// Goes to the picture that is seen `ms` milliseconds after the start; after the end it begins again.
+/// Returns whether that is another one than before. Damaged pictures are left out.
+pub fn Player.seek(mut p: Player, ms: f64) -> bool {
+    let n = p.reel.shots.len()
+    let t = p.within(ms)
+    let to: u64 = 0
+    while to + 1 < n && p.reel.shots[to + 1].at <= t + 0.5 { to += 1 }
+    if to + 1 == p.at { return false }
+    // The nearest picture that needs no other, unless the next one is nearer.
+    let from = to
+    while from > 0 && !p.reel.shots[from].key { from -= 1 }
+    if to + 1 > p.at && p.at > from { from = p.at }
+    for i in from..to + 1 {
+        let s = p.reel.shots[i]
+        let _: Option<bool> = try p.film.next(p.data[s.from..s.to])
+    }
+    p.at = to + 1
+    true
+}
+
+/// The picture gone to.
+pub fn Player.picture(p: Player) -> bloodmap.gfx.Texture { p.film.painted() }
+
+/// The picture decoded last, in the colours of a screen.
+@overflow(wrap)
+pub fn Film.painted(f: Film) -> bloodmap.gfx.Texture {
+    if f.stills.is_empty() { return bloodmap.gfx.Texture { w: 0, h: 0, px: [] } }
+    let s = f.still()
+    let px: Vec<u32> = Vec.filled(f.w * f.h, 0)
+    let half = s.w / 2
+    let (wide, high) = ((f.w + 1) / 2, (f.h + 1) / 2)
+    // Colour is told for every second pixel; those between are mixed from the nearest ones.
+    let u: Vec<i32> = Vec.filled(wide + 2, 0)
+    let v: Vec<i32> = Vec.filled(wide + 2, 0)
+    for y in 0..f.h {
+        let near = y / 2
+        let other = if y % 2 == 0 { if near > 0 { near - 1 } else { 0 } } else { std.num.min(near + 1, high - 1) }
+        for x in 0..wide {
+            u[x + 1] = s.u[near * half + x].to_i32() * 3 + s.u[other * half + x].to_i32()
+            v[x + 1] = s.v[near * half + x].to_i32() * 3 + s.v[other * half + x].to_i32()
+        }
+        u[0] = u[1]
+        v[0] = v[1]
+        u[wide + 1] = u[wide]
+        v[wide + 1] = v[wide]
+        for x in 0..f.w {
+            let at = x / 2 + 1
+            let next = if x % 2 == 0 { at - 1 } else { at + 1 }
+            // In sixteenths, less the middle.
+            let b = u[at] * 3 + u[next] - 2048
+            let r = v[at] * 3 + v[next] - 2048
+            let l = (s.y[y * s.w + x].to_i32() - 16) * 19077 * 4
+            let red = bounded((l + r * 6537 + 32768) >> 16)
+            let green = bounded((l - b * 1605 - r * 3330 + 32768) >> 16)
+            let blue = bounded((l + b * 8263 + 32768) >> 16)
+            px[y * f.w + x] = red.to_u32() | (green.to_u32() << 8) | (blue.to_u32() << 16) | 0xff00_0000
+        }
+    }
+    bloodmap.gfx.Texture { w: f.w, h: f.h, px: move px }
+}
+
+test "a key picture of one colour" {
+    // The first bits are spent on the header; what is missing reads as zeros: no coefficients at all.
+    let f = Film.new()
+    let data: Vec<u8> = Vec.filled(64, 0)
+    let head: [u8; 10] = [0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00]
+    for i in 0..10 { data[i] = head[i] }
+    assert f.next(data)?
+    assert f.w == 16 && f.h == 16 && f.painted().px.len() == 256
+    assert (try f.next(data[0..2])).is_err()
+    let other = Film.new()
+    let later: Vec<u8> = [0x11, 0x00, 0x00, 0x00]
+    assert (try other.next(later)).is_err()
+}

@@ -1,0 +1,218 @@
+/// WebM files, which are Matroska files: a tree of elements with a number, a size and a content.
+namespace bloodmap.film
+
+pub enum Error { Cut, Bad { what: str }, Codec { name: str } }
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Cut => "the video ends in the middle of something"
+        .Bad(what) => "the video is damaged: $what"
+        .Codec(name) => "the video is in the format $name, and only VP8 can be decoded"
+    }
+}
+
+/// One picture of a video: when it is to be shown, in milliseconds, and the bytes it is in.
+@derive(Copy)
+pub struct Shot { pub at: f64, pub from: u64, pub to: u64, pub key: bool }
+
+/// The picture track of a file.
+pub struct Reel { pub width: u64, pub height: u64, pub length: f64, pub shots: Vec<Shot> }
+
+const SEGMENT: u64 = 0x18538067
+const INFO: u64 = 0x1549A966
+const SCALE: u64 = 0x2AD7B1
+const DURATION: u64 = 0x4489
+const TRACKS: u64 = 0x1654AE6B
+const TRACK: u64 = 0xAE
+const NUMBER: u64 = 0xD7
+const TYPE: u64 = 0x83
+const CODEC: u64 = 0x86
+const USUAL: u64 = 0x23E383
+const VIDEO: u64 = 0xE0
+const WIDTH: u64 = 0xB0
+const HEIGHT: u64 = 0xBA
+const CLUSTER: u64 = 0x1F43B675
+const TIME: u64 = 0xE7
+const SIMPLE_BLOCK: u64 = 0xA3
+const GROUP: u64 = 0xA0
+const BLOCK: u64 = 0xA1
+
+/// A number whose first byte says how many more there are. With `keep` that mark stays part of it, as in
+/// the numbers of elements.
+priv fn length_of(data: [u8], mut at: u64, keep: bool) -> u64 fails { Error } {
+    if at >= data.len() { fail .Cut }
+    let first = data[at].to_u64()
+    if first == 0 { fail .Bad("a number of more than 8 bytes") }
+    let more = first.leading_zeros() - 56
+    if at + more >= data.len() { fail .Cut }
+    let out = if keep { first } else { first ^ (128 >> more) }
+    let full = !keep && first == (256 >> more) - 1
+    for i in 1..more + 1 {
+        let b = data[at + i].to_u64()
+        full = full && b == 255
+        out = (out << 8) | b
+    }
+    at += more + 1
+    // All ones: nobody knew when it was written.
+    if full { 0xffff_ffff_ffff_ffff } else { out }
+}
+
+priv fn whole(data: [u8], from: u64, to: u64) -> u64 {
+    let out: u64 = 0
+    for b in data[std.num.max(from, if to > 8 { to - 8 } else { 0 })..to] { out = (out << 8) | b.to_u64() }
+    out
+}
+
+priv fn fraction(data: [u8], from: u64, to: u64) -> f64 {
+    if to - from == 4 { std.f32.from_bits(whole(data, from, to).to_u32()).to_f64() } else if to - from == 8 { std.f64.from_bits(whole(data, from, to)) } else { 0.0 }
+}
+
+/// What is being read: the track, and the clock.
+priv struct Reading {
+    track: u64
+    codec: str
+    width: u64
+    height: u64
+    usual: f64
+    scale: f64
+    duration: f64
+    time: u64
+    shots: Vec<Shot>
+    /// Something is missing, so that the pictures up to the next key one cannot be made.
+    lost: bool
+}
+
+priv fn Reading.new() -> Reading { Reading { track: 0, codec: "", width: 0, height: 0, usual: 0.0, scale: 1.0, duration: 0.0, time: 0, shots: [], lost: false } }
+
+priv fn Reading.block(mut r: Reading, data: [u8], from: u64, to: u64) fails { Error } {
+    let at = from
+    let track = length_of(data, mut at, false)?
+    if at + 3 > to { fail .Cut }
+    if track != r.track { return }
+    let late = data[at].to_i64() * 256 + data[at + 1].to_i64()
+    if late >= 32768 { late -= 65536 }
+    if data[at + 2] & 6 != 0 { fail .Bad("pictures laced together") }
+    at += 3
+    if at >= to { return }
+    let key = data[at] & 1 == 0
+    if key { r.lost = false }
+    if !r.lost { r.shots.push(Shot { at: (r.time.to_f64() + late.to_f64()) * r.scale, from: at, to, key }) }
+}
+
+/// Elements that may stand between those read here, and have nothing of use.
+priv fn is_aside(id: u64) -> bool {
+    match id {
+        0x1A45DFA3 | 0xEC | 0xBF | 0x114D9B74 | 0x1C53BB6B | 0x1043A770 | 0x1941A469 | 0x1254C367 => true
+        0xAB | 0xA7 | 0x5854 | 0x9B | 0xFB | 0x75A1 | 0xA4 | 0x75A2 | 0xFA | 0x8E | 0xC8 | 0xAF => true
+        _ => false
+    }
+}
+
+/// Reads what describes the whole file or a track: everything in `data[from..to]`.
+priv fn Reading.facts(mut r: Reading, data: [u8], from: u64, to: u64) fails { Error } {
+    let at = from
+    while at < to {
+        let id = length_of(data, mut at, true)?
+        let size = length_of(data, mut at, false)?
+        let end = if size > to - at { to } else { at + size }
+        match id {
+            TRACK => if r.track == 0 {
+                let one = Reading.new()
+                one.facts(data, at, end)?
+                if one.width > 0 && !one.codec.is_empty() {
+                    r.track = one.track
+                    r.codec = one.codec.clone()
+                    r.width = one.width
+                    r.height = one.height
+                    r.usual = one.usual
+                }
+            }
+            SCALE => { r.scale = whole(data, at, end).to_f64() / 1.0e6 }
+            DURATION => { r.duration = fraction(data, at, end) }
+            NUMBER => { r.track = whole(data, at, end) }
+            USUAL => { r.usual = whole(data, at, end).to_f64() / 1.0e6 }
+            CODEC => { r.codec = match try std.bytes.to_str(data[at..end]) { .Ok(s) => s, .Err(_) => "" } }
+            WIDTH => { r.width = whole(data, at, end) }
+            HEIGHT => { r.height = whole(data, at, end) }
+            VIDEO => r.facts(data, at, end)?
+            _ => ()
+        }
+        at = end
+    }
+}
+
+/// Reads the whole file. Where something does not fit, it goes on at the next cluster, as players do.
+priv fn Reading.elements(mut r: Reading, data: [u8]) fails { Error } {
+    let at: u64 = 0
+    // Where the last element began, and whether it was a picture that was kept.
+    let before: u64 = 0
+    let kept = false
+    while at < data.len() {
+        let start = at
+        let head: Option<(u64, u64)> = try header(data, mut at)
+        let (id, size) = head ?? (0, 0)
+        let fits = size <= data.len() - at
+        if id == SEGMENT || id == GROUP || id == CLUSTER {
+            before = start
+            kept = false
+            continue
+        }
+        if fits && (id == SIMPLE_BLOCK || id == BLOCK) {
+            let n = r.shots.len()
+            r.block(data, at, at + size)?
+            kept = r.shots.len() > n
+        } else if fits && id == TIME {
+            r.time = whole(data, at, at + size)
+            kept = false
+        } else if fits && (id == INFO || id == TRACKS) {
+            r.facts(data, at, at + size)?
+            kept = false
+        } else if fits && is_aside(id) { kept = false } else {
+            // The picture before this took some of these bytes, or lacks some of its own.
+            if kept { let _ = r.shots.try_pop() }
+            kept = false
+            r.lost = true
+            at = next_cluster(data, before + 1) ?? data.len()
+            before = at
+            continue
+        }
+        before = start
+        at += size
+    }
+}
+
+priv fn header(data: [u8], mut at: u64) -> (u64, u64) fails { Error } {
+    let id = length_of(data, mut at, true)?
+    (id, length_of(data, mut at, false)?)
+}
+
+priv fn next_cluster(data: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at + 4 <= data.len() {
+        if data[at] == 0x1f && data[at + 1] == 0x43 && data[at + 2] == 0xb6 && data[at + 3] == 0x75 { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+
+/// Finds the pictures in a WebM file.
+pub fn read_webm(data: [u8]) -> Reel fails { Error } {
+    if data.len() < 4 || data[0] != 0x1a || data[1] != 0x45 || data[2] != 0xdf || data[3] != 0xa3 { fail .Bad("not a WebM file") }
+    let r = Reading.new()
+    r.elements(data)?
+    if r.codec != "V_VP8" { fail .Codec(if r.codec.is_empty() { "unknown" } else { r.codec.clone() }) }
+    if r.shots.is_empty() { fail .Bad("no pictures") }
+    let n = r.shots.len()
+    let step = if r.usual > 0.0 { r.usual } else if n > 1 { (r.shots[n - 1].at - r.shots[0].at) / (n - 1).to_f64() } else { 0.0 }
+    Reel { width: r.width, height: r.height, length: std.f64.max(r.duration * r.scale, r.shots[n - 1].at + step), shots: std.mem.take(mut r.shots) }
+}
+
+test "numbers of any length" {
+    let at: u64 = 0
+    let data: Vec<u8> = [0x81, 0x40, 0x02, 0x1a, 0x45, 0xdf, 0xa3, 0xff]
+    assert length_of(data, mut at, false)? == 1 && at == 1
+    assert length_of(data, mut at, false)? == 2 && at == 3
+    assert length_of(data, mut at, true)? == 0x1a45dfa3 && at == 7
+    assert length_of(data, mut at, false)? == 0xffff_ffff_ffff_ffff
+    assert (try length_of(data, mut at, false)).is_err()
+}

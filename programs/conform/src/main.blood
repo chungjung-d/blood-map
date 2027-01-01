@@ -34,8 +34,7 @@ priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
 }
 
 /// What tests need that cannot be here.
-priv const OUT_OF_REACH: [(str, str); 3] = [
-    ("\"video\"", "shows a video")
+priv const OUT_OF_REACH: [(str, str); 2] = [
     ("\"identity\", \"", "uses another projection")
     ("\"https://", "needs the network")
 ]
@@ -159,6 +158,7 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
     let held = true
     let high = 0.0
     let now = 1000.0
+    for s in e.world.style.sources.clone() { if s.kind is .Video { e.pause(s.name) } }
     e.tick(now)
     e.prepare(cam)
     let timed = false

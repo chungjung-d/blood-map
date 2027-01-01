@@ -1,0 +1,82 @@
+/// The arithmetic decoder of VP8: bits that are more or less likely to be 1 take up more or less than
+/// one bit of the file.
+namespace bloodmap.film
+
+@derive(Copy)
+pub struct Bools {
+    /// The next byte to read, and where they end.
+    at: u64
+    end: u64
+    /// The bits read but not used yet, from the top.
+    value: u64
+    /// How many of them there are, less eight.
+    count: i64
+    range: u64
+}
+
+/// Decodes `data[from..to]`. Past its end everything is 0.
+pub fn Bools.new(from: u64, to: u64) -> Bools { Bools { at: from, end: to, value: 0, count: -8, range: 255 } }
+
+@overflow(wrap)
+priv fn Bools.fill(mut b: Bools, data: [u8]) {
+    let by = 48 - b.count
+    while by >= 0 {
+        // Nothing more comes, which reads as zeros.
+        if b.at >= b.end {
+            b.count += 1_000_000
+            return
+        }
+        b.value |= data[b.at].to_u64() << by.to_u64()
+        b.at += 1
+        b.count += 8
+        by -= 8
+    }
+}
+
+/// The next bit, which is 0 in `chance` of 256 cases.
+@inline
+@overflow(wrap)
+pub fn Bools.bit(mut b: Bools, data: [u8], chance: u8) -> bool {
+    if b.count < 0 { b.fill(data) }
+    let split = 1 + (((b.range - 1) * chance.to_u64()) >> 8)
+    let big = split << 56
+    let one = b.value >= big
+    if one {
+        b.range -= split
+        b.value -= big
+    } else { b.range = split }
+    let by = b.range.leading_zeros() - 56
+    b.range = b.range << by
+    b.value = b.value << by
+    b.count -= by.to_i64()
+    one
+}
+
+/// A bit as a number.
+@inline
+pub fn Bools.one(mut b: Bools, data: [u8], chance: u8) -> i32 { if b.bit(data, chance) { 1 } else { 0 } }
+
+/// A number of `n` bits, the highest first.
+pub fn Bools.number(mut b: Bools, data: [u8], n: u64) -> i32 {
+    let out: i32 = 0
+    for _ in 0..n { out = out * 2 + b.one(data, 128) }
+    out
+}
+
+/// The same followed by its sign.
+pub fn Bools.signed(mut b: Bools, data: [u8], n: u64) -> i32 {
+    let v = b.number(data, n)
+    if b.bit(data, 128) { -v } else { v }
+}
+
+/// A signed number that is 0 unless a bit before it says there is one.
+pub fn Bools.maybe(mut b: Bools, data: [u8], n: u64) -> i32 { if b.bit(data, 128) { b.signed(data, n) } else { 0 } }
+
+test "even chances read plain bits" {
+    let b = Bools.new(0, 3)
+    let data: Vec<u8> = [0x00, 0x00, 0x00]
+    assert b.number(data, 7) == 0
+    let c = Bools.new(0, 2)
+    let full: Vec<u8> = [0xfe, 0xff]
+    assert c.number(full, 7) == 127
+}

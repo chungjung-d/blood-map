@@ -103,9 +103,11 @@ pub fn draw_loop(
     let about: Vec<str> = []
     loop {
         let next: Option<Event> = .None
-        if rough || restless {
+        let soon = e.next_picture()
+        if rough || restless || soon.is_some() {
             // Silence is an answer too: time for the full picture, or for the next one.
-            match move events.recv_timeout(if restless { 2 } else { STILL } * 1_000_000) {
+            let wait = if restless { 2.0 } else if soon is .Some(ms) { std.f64.clamp(ms + e.world.now - clock.elapsed_ns().to_f64() / 1.0e6, 1.0, STILL.to_f64()) } else { STILL.to_f64() }
+            match move events.recv_timeout((wait * 1.0e6).to_u64()) {
                 .Ok(e) => { next = .Some(move e) }
                 .Err(_) => ()
             }
@@ -162,7 +164,7 @@ pub fn draw_loop(
         rough = part < 1.0
         // A bounded channel: waits here when the window is behind.
         restless = e.world.is_restless()
-        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round: e.world.roundness(view), about: about.clone(), moving: restless })
+        let _ = shots.send(Shot { cam: view, rgba, w: f.width, h: f.height, ms, waiting, round: e.world.roundness(view), about: about.clone(), moving: restless || e.next_picture().is_some() })
     }
 }
 

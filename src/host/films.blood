@@ -1,0 +1,88 @@
+/// Videos lying on the map.
+namespace bloodmap.host
+
+/// A video of a source, and how far it has been played.
+pub struct Playing {
+    source: str
+    film: bloodmap.film.Player
+    /// Milliseconds played before `since`.
+    at: f64
+    since: Started
+}
+
+/// When a video began to play, by the engine's clock.
+@derive(Copy)
+enum Started { Paused, Next, At(f64) }
+
+priv fn Playing.place(p: Playing, now: f64) -> f64 { if p.since is .At(t) { p.at + now - t } else { p.at } }
+
+/// Opens the first of a source's videos that can be decoded, and plays it from the start.
+fn Engine.open_film(mut e: Engine, s: bloodmap.style.Source) needs { Files } {
+    let why = "it has no address"
+    // A page offers the same video in several formats; WebM is the one that can be read here.
+    let urls: Vec<str> = [u.clone() for u in s.urls if u.contains(".webm")]
+    for u in s.urls { if !u.contains(".webm") { urls.push(u.clone()) } }
+    for u in urls {
+        let got: Result<Vec<u8>, LoadError> = try load_one(absolute(e.base, u), .Fixed)
+        match move got {
+            .Err(x) => { why = x.why.clone() }
+            .Ok(bytes) => match try bloodmap.film.Player.open(move bytes) {
+                .Err(x) => { why = x.message() }
+                .Ok(film) => {
+                    let _ = film.seek(0.0)
+                    e.show_picture(s.name, film.picture())
+                    e.films.push(Playing { source: s.name.clone(), film: move film, at: 0.0, since: .Next })
+                    return
+                }
+            }
+        }
+    }
+    e.notes.push("source `${s.name}` is a video that cannot be shown: $why")
+}
+
+/// Shows the pictures of the videos that belong to `now`.
+fn Engine.roll(mut e: Engine, now: f64) {
+    let fresh: Vec<(str, bloodmap.gfx.Texture)> = []
+    for p in mut e.films {
+        if p.since is .Next { p.since = .At(now) }
+        let name = p.source.clone()
+        if !e.world.style.layers.any({ l => l.source == name && !(l.props.get_view("visibility") is .Some(.Lit(.Str(v))) && v == "none") }) { continue }
+        if p.film.seek(p.place(now)) { fresh.push((name, p.film.picture())) }
+    }
+    for (name, t) in move fresh { e.show_picture(name, move t) }
+}
+
+/// How many milliseconds the next picture of a video is away. `.None` when none is playing.
+pub fn Engine.next_picture(e: Engine) -> Option<f64> {
+    let out: Option<f64> = .None
+    for p in e.films {
+        if p.since is .Paused { continue }
+        let d = p.film.wait(p.place(e.world.now))
+        out = if out is .Some(o) { .Some(std.f64.min(o, d)) } else { .Some(d) }
+    }
+    out
+}
+
+/// Goes on playing the video of source `name`, which videos do from the start.
+pub fn Engine.play(mut e: Engine, name: str) { for p in mut e.films { if p.source == name && p.since is .Paused { p.since = .At(e.world.now) } } }
+
+/// Keeps the video of source `name` at the picture it shows.
+pub fn Engine.pause(mut e: Engine, name: str) {
+    for p in mut e.films {
+        if p.source == name {
+            p.at = p.place(e.world.now)
+            p.since = .Paused
+        }
+    }
+}
+
+/// Goes to `ms` milliseconds after the start of the video of source `name`.
+pub fn Engine.seek(mut e: Engine, name: str, ms: f64) {
+    for p in mut e.films {
+        if p.source == name {
+            p.at = ms
+            if p.since is .At(_) { p.since = .At(e.world.now) }
+        }
+    }
+    e.roll(e.world.now)
+}

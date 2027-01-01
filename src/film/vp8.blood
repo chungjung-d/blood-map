@@ -1,0 +1,317 @@
+/// VP8, as RFC 6386 describes it: the state that goes from picture to picture, and the header of each.
+namespace bloodmap.film
+
+/// Where a picture was looked up in an earlier one, in eighths of a pixel.
+@derive(Copy, Eq)
+struct Shift { x: i32, y: i32 }
+
+const STILL: Shift = Shift { x: 0, y: 0 }
+
+// How a macroblock is predicted: from its neighbours in the first five ways, or from an earlier picture.
+const BY_MEAN: u8 = 0
+const DOWN: u8 = 1
+const ACROSS: u8 = 2
+const SLANTED: u8 = 3
+const IN_PARTS: u8 = 4
+const UNMOVED: u8 = 5
+const NEAREST: u8 = 6
+const NEAR: u8 = 7
+const MOVED: u8 = 8
+const SPLIT: u8 = 9
+
+/// A macroblock, 16 x 16 pixels. `from` is the picture it is predicted from: this one, the last, the
+/// golden or the alternate one.
+@derive(Copy)
+struct Tiling { how: u8, tint: u8, from: u8, by: Shift, smooth: bool, level: u8 }
+
+/// The three planes of a picture, whole macroblocks wide and high.
+pub struct Still { pub w: u64, pub h: u64, pub y: Vec<u8>, pub u: Vec<u8>, pub v: Vec<u8> }
+
+priv fn Still.new(w: u64, h: u64) -> Still { Still { w, h, y: Vec.filled(w * h, 0), u: Vec.filled(w * h / 4, 128), v: Vec.filled(w * h / 4, 128) } }
+
+/// How likely everything is, as far as it has been told.
+@derive(Copy)
+struct Odds { tokens: [u8; 1056], moves: [u8; 38], luma: [u8; 4], tint: [u8; 3] }
+
+const FIRST_MOVES: [u8; 38] = [
+    162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254,
+    164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254,
+]
+const MOVE_CHANGES: [u8; 38] = [
+    237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254,
+    231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254,
+]
+
+priv fn Odds.first() -> Odds { Odds { tokens: FIRST_TOKENS, moves: FIRST_MOVES, luma: [112, 86, 140, 37], tint: [162, 101, 204] } }
+
+/// The header of one picture.
+@derive(Copy)
+struct Head {
+    key: bool
+    /// Which filters it is moved and smoothed with.
+    version: u64
+    shown: bool
+    simple: bool
+    level: i32
+    sharp: i32
+    /// Tells the macroblocks' segments again.
+    sorted: bool
+    /// The chance of a macroblock being told to have no coefficients; below 0 when none is.
+    empty: i32
+    inner: u8
+    last: u8
+    golden: u8
+    /// The factors of each segment: luma's first and others, those of the second luma plane, and colour's.
+    steps: [i32; 24]
+}
+
+/// Decodes one picture after another.
+pub struct Film {
+    pub w: u64
+    pub h: u64
+    cols: u64
+    rows: u64
+    odds: Odds
+    segmented: bool
+    absolute: bool
+    segment_steps: [i32; 4]
+    segment_levels: [i32; 4]
+    segment_odds: [u8; 3]
+    adjusted: bool
+    by_source: [i32; 4]
+    by_way: [i32; 4]
+    flipped: [bool; 4]
+    segments: Vec<u8>
+    stills: Vec<Still>
+    /// Which of `stills` are the last, the golden and the alternate one (from 1), and the newest (0).
+    at: [u64; 4]
+    tiles: Vec<Tiling>
+    /// The movement of every 4 x 4 pixels.
+    shifts: Vec<Shift>
+}
+
+pub fn Film.new() -> Film {
+    Film {
+        w: 0, h: 0, cols: 0, rows: 0, odds: .first(), segmented: false, absolute: false, segment_steps: [0; 4], segment_levels: [0; 4],
+        segment_odds: [255; 3], adjusted: false, by_source: [0; 4], by_way: [0; 4], flipped: [false; 4], segments: [], stills: [],
+        at: [0; 4], tiles: [], shifts: [],
+    }
+}
+
+/// The picture decoded last.
+pub fn Film.still(f: Film) -> view Still from { f } { f.stills[f.at[0]] }
+
+priv fn Film.resize(mut f: Film, w: u64, h: u64) {
+    if f.w == w && f.h == h && !f.stills.is_empty() { return }
+    f.w = w
+    f.h = h
+    f.cols = (w + 15) / 16
+    f.rows = (h + 15) / 16
+    f.stills = []
+    for _ in 0..4 { f.stills.push(Still.new(f.cols * 16, f.rows * 16)) }
+    f.at = [0; 4]
+    f.segments = Vec.filled(f.cols * f.rows, 0)
+    f.tiles = Vec.filled(f.cols * f.rows, Tiling { how: BY_MEAN, tint: BY_MEAN, from: 0, by: STILL, smooth: true, level: 0 })
+    f.shifts = Vec.filled(f.cols * f.rows * 16, STILL)
+}
+
+/// Forgets what was learnt from earlier pictures, which a key picture does without.
+priv fn Film.forget(mut f: Film) {
+    f.odds = .first()
+    f.segmented = false
+    f.absolute = false
+    f.segment_steps = [0; 4]
+    f.segment_levels = [0; 4]
+    f.by_source = [0; 4]
+    f.by_way = [0; 4]
+    f.flipped = [false; 4]
+}
+
+priv fn Film.read_segments(mut f: Film, mut b: Bools, data: [u8]) -> bool {
+    f.segmented = b.bit(data, 128)
+    if !f.segmented { return false }
+    let sorted = b.bit(data, 128)
+    if b.bit(data, 128) {
+        f.absolute = b.bit(data, 128)
+        for i in 0..4 { f.segment_steps[i] = b.maybe(data, 7) }
+        for i in 0..4 { f.segment_levels[i] = b.maybe(data, 6) }
+    }
+    if sorted { for i in 0..3 { f.segment_odds[i] = if b.bit(data, 128) { b.number(data, 8).to_u8() } else { 255 } } }
+    sorted
+}
+
+priv fn Film.read_adjustments(mut f: Film, mut b: Bools, data: [u8]) {
+    f.adjusted = b.bit(data, 128)
+    if !f.adjusted || !b.bit(data, 128) { return }
+    for i in 0..4 { if b.bit(data, 128) { f.by_source[i] = b.signed(data, 6) } }
+    for i in 0..4 { if b.bit(data, 128) { f.by_way[i] = b.signed(data, 6) } }
+}
+
+priv fn step(i: i32, table: [i32; 128]) -> i32 { table[std.num.clamp(i, 0, 127).to_u64()] }
+
+/// What the coefficients are to be multiplied with, in each segment.
+priv fn Film.read_steps(f: Film, mut b: Bools, data: [u8]) -> [i32; 24] {
+    let base = b.number(data, 7)
+    let luma = b.maybe(data, 4)
+    let second = b.maybe(data, 4)
+    let second_rest = b.maybe(data, 4)
+    let tint = b.maybe(data, 4)
+    let tint_rest = b.maybe(data, 4)
+    let out: [i32; 24] = [0; 24]
+    for s in 0..4 {
+        let q = if !f.segmented { base } else if f.absolute { f.segment_steps[s] } else { base + f.segment_steps[s] }
+        q = std.num.clamp(q, 0, 127)
+        out[s * 6] = step(q + luma, DC_STEPS)
+        out[s * 6 + 1] = step(q, AC_STEPS)
+        out[s * 6 + 2] = step(q + second, DC_STEPS) * 2
+        out[s * 6 + 3] = std.num.max(step(q + second_rest, AC_STEPS) * 155 / 100, 8)
+        out[s * 6 + 4] = std.num.min(step(q + tint, DC_STEPS), 132)
+        out[s * 6 + 5] = step(q + tint_rest, AC_STEPS)
+    }
+    out
+}
+
+/// Decodes the next picture. Returns whether it is meant to be seen.
+pub fn Film.next(mut f: Film, data: [u8]) -> bool fails { Error } {
+    if data.len() < 3 { fail .Cut }
+    let tag = data[0].to_u64() | (data[1].to_u64() << 8) | (data[2].to_u64() << 16)
+    let key = tag & 1 == 0
+    let at: u64 = 3
+    if key {
+        if data.len() < 10 { fail .Cut }
+        if data[3] != 0x9d || data[4] != 0x01 || data[5] != 0x2a { fail .Bad("a key picture without its mark") }
+        let w = data[6].to_u64() | ((data[7].to_u64() & 63) << 8)
+        let h = data[8].to_u64() | ((data[9].to_u64() & 63) << 8)
+        if w == 0 || h == 0 { fail .Bad("a picture without a size") }
+        f.resize(w, h)
+        f.forget()
+        at = 10
+    } else if f.stills.is_empty() { fail .Bad("it does not begin with a key picture") }
+    let parts = at + (tag >> 5)
+    if parts > data.len() { fail .Cut }
+    let b = Bools.new(at, parts)
+    // The colour space and whether to clamp, which makes no difference.
+    if key { let _ = b.number(data, 2) }
+    let sorted = f.read_segments(mut b, data)
+    let simple = b.bit(data, 128)
+    let level = b.number(data, 6)
+    let sharp = b.number(data, 3)
+    f.read_adjustments(mut b, data)
+    let runs = 1u64 << b.number(data, 2).to_u64()
+    let steps = f.read_steps(mut b, data)
+    let renew = [true; 4]
+    let copied: [i32; 4] = [0; 4]
+    let keep = true
+    if key { keep = b.bit(data, 128) } else {
+        renew[2] = b.bit(data, 128)
+        renew[3] = b.bit(data, 128)
+        if !renew[2] { copied[2] = b.number(data, 2) }
+        if !renew[3] { copied[3] = b.number(data, 2) }
+        f.flipped[2] = b.bit(data, 128)
+        f.flipped[3] = b.bit(data, 128)
+        keep = b.bit(data, 128)
+        renew[1] = b.bit(data, 128)
+    }
+    let before = f.odds
+    for i in 0..1056 { if b.bit(data, TOKEN_CHANGES[i]) { f.odds.tokens[i] = b.number(data, 8).to_u8() } }
+    let empty = if b.bit(data, 128) { b.number(data, 8) } else { -1 }
+    let h = Head { key, version: (tag >> 1) & 7, shown: (tag >> 4) & 1 == 1, simple, level, sharp, sorted, empty, inner: 0, last: 0, golden: 0, steps }
+    if !key {
+        h.inner = b.number(data, 8).to_u8()
+        h.last = b.number(data, 8).to_u8()
+        h.golden = b.number(data, 8).to_u8()
+        if b.bit(data, 128) { for i in 0..4 { f.odds.luma[i] = b.number(data, 8).to_u8() } }
+        if b.bit(data, 128) { for i in 0..3 { f.odds.tint[i] = b.number(data, 8).to_u8() } }
+        for i in 0..38 {
+            if b.bit(data, MOVE_CHANGES[i]) {
+                let x = b.number(data, 7)
+                f.odds.moves[i] = if x == 0 { 1 } else { (x * 2).to_u8() }
+            }
+        }
+    }
+    // The coefficients lie in up to eight runs, one row of macroblocks in each in turn.
+    let tokens: Vec<Bools> = []
+    let from = parts + 3 * (runs - 1)
+    if from > data.len() { fail .Cut }
+    for i in 0..runs {
+        let p = parts + 3 * i
+        let n = if i + 1 == runs { data.len() - from } else { data[p].to_u64() | (data[p + 1].to_u64() << 8) | (data[p + 2].to_u64() << 16) }
+        let end = std.num.min(from + n, data.len())
+        tokens.push(Bools.new(from, end))
+        from = end
+    }
+    // A place none of the earlier pictures needs.
+    let free: u64 = 0
+    while free == f.at[1] || free == f.at[2] || free == f.at[3] { free += 1 }
+    if f.stills.len() <= free { f.stills.push(Still.new(f.cols * 16, f.rows * 16)) }
+    let out = std.mem.replace(mut f.stills[free], Still { w: 0, h: 0, y: [], u: [], v: [] })
+    f.paint(h, mut b, mut tokens, data, mut out)
+    if h.level > 0 { f.smooth(h, mut out) }
+    f.stills[free] = move out
+    let old = f.at
+    for i in 2..4 {
+        f.at[i] = if renew[i] { free } else if copied[i] == 1 { old[1] } else if copied[i] == 2 { old[5 - i] } else { old[i] }
+    }
+    if renew[1] { f.at[1] = free }
+    f.at[0] = free
+    if !keep { f.odds = before }
+    h.shown
+}
+
+/// Decodes the macroblocks.
+priv fn Film.paint(mut f: Film, h: Head, mut b: Bools, mut tokens: Vec<Bools>, data: [u8], mut out: Still) {
+    let values: Vec<i32> = Vec.filled(400, 0)
+    // Which blocks along the upper and left edge had coefficients: 4 of luma, 2 and 2 of colour, 1 second.
+    let above: Vec<u8> = Vec.filled(f.cols * 9, 0)
+    let above_parts: Vec<u8> = Vec.filled(f.cols * 4, 0)
+    for row in 0..f.rows {
+        let left: [u8; 9] = [0; 9]
+        let left_parts: [u8; 4] = [0; 4]
+        let run = row % tokens.len()
+        for col in 0..f.cols {
+            let parts: [u8; 16] = [0; 16]
+            let (tile, empty) = f.read_tile(h, mut b, data, col, row, mut above_parts, mut left_parts, mut parts)
+            let second = tile.how != IN_PARTS && tile.how != SPLIT
+            let ends: [u8; 25] = [0; 25]
+            let some = false
+            if empty {
+                for i in 0..8 {
+                    above[col * 9 + i] = 0
+                    left[i] = 0
+                }
+                if second {
+                    above[col * 9 + 8] = 0
+                    left[8] = 0
+                }
+            } else { some = read_values(f.odds.tokens, h.steps, f.segments[row * f.cols + col].to_u64() * 6, second, mut tokens[run], data, mut above, col * 9, mut left, mut values, mut ends) }
+            tile.smooth = some || !second
+            tile.level = f.level_of(h, tile, f.segments[row * f.cols + col].to_u64())
+            f.tiles[row * f.cols + col] = tile
+            if tile.from == 0 { guess_tile(mut out, tile, parts, col, row, f.cols, values, ends) } else {
+                move_tile(f.stills[f.at[tile.from.to_u64()]], mut out, h.version, col, row, tile, f.shifts)
+                if some { for i in 0..16 { if ends[i] > 0 { add(mut out.y, (row * 4 + i / 4) * 4 * out.w + (col * 4 + i % 4) * 4, out.w, values, i * 16) } } }
+            }
+            if some {
+                let half = out.w / 2
+                let at = row * 8 * half + col * 8
+                for i in 0..4 {
+                    let to = at + i / 2 * 4 * half + i % 2 * 4
+                    if ends[16 + i] > 0 { add(mut out.u, to, half, values, (16 + i) * 16) }
+                    if ends[20 + i] > 0 { add(mut out.v, to, half, values, (20 + i) * 16) }
+                }
+                for x in mut values { x = 0 }
+            }
+        }
+    }
+}
+
+/// How much a macroblock's edges are smoothed.
+priv fn Film.level_of(f: Film, h: Head, t: Tiling, segment: u64) -> u8 {
+    let out = if !f.segmented { h.level } else if f.absolute { f.segment_levels[segment] } else { h.level + f.segment_levels[segment] }
+    out = std.num.clamp(out, 0, 63)
+    if f.adjusted {
+        out += f.by_source[t.from.to_u64()]
+        if t.how == IN_PARTS { out += f.by_way[0] } else if t.how == UNMOVED { out += f.by_way[1] } else if t.how == SPLIT { out += f.by_way[3] } else if t.how >= NEAREST { out += f.by_way[2] }
+    }
+    std.num.clamp(out, 0, 63).to_u8()
+}
