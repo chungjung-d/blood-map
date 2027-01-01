@@ -17,7 +17,7 @@
 
 > [!WARNING]
 > 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
-> `workspace.blood`에 0.0.28로 고정해 두었습니다. 라이브러리와 테스트, 데모는 Apple Silicon macOS와 x86-64
+> `workspace.blood`에 0.0.30로 고정해 두었습니다. 라이브러리와 테스트, 데모는 Apple Silicon macOS와 x86-64
 > Linux에서 돌고, 나온 그림도 픽셀까지 같습니다. 창은 macOS에서만 돌려 봤습니다.
 
 ## 실행
@@ -51,7 +51,7 @@ blood run --release bloodmap.render.main -- --center 126.978,37.5665 -z 15 --pit
 ## 프로그램에서 쓰기
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.1.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.1.1 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 

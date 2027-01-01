@@ -17,7 +17,7 @@ are all here.
 
 > [!WARNING]
 > This is young, and so is the language: Blood is pre-alpha and changes without backward compatibility. The
-> compiler version is pinned in `workspace.blood` (0.0.28). The library, its tests and the demo run on macOS on
+> compiler version is pinned in `workspace.blood` (0.0.30). The library, its tests and the demo run on macOS on
 > Apple Silicon and on Linux on x86-64, with the same pictures down to the pixel. The window has only been run on
 > macOS.
 
@@ -53,7 +53,7 @@ Downloads are kept in `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
 ## Use it in a program
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.1.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.1.1 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
