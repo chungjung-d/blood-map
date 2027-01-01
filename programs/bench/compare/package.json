@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Draws the same maps with MapLibre GL JS and MapLibre Native, to compare with blood-map",
+  "dependencies": {
+    "maplibre-gl": "6.23.1",
+    "playwright-core": "1.56.1",
+    "pngjs": "7.0.0"
+  },
+  "optionalDependencies": {
+    "@maplibre/maplibre-gl-native": "6.4.1"
+  }
+}
