@@ -30,12 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/blood
+      # First, since Blood looks at everything below.
+      - run: blood build --release bloodmap.conform.main -o conform
       - name: Get the tests
         run: |
           git clone -q --depth 1 --filter blob:none --sparse --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js
           test "$(git -C maplibre-gl-js rev-parse HEAD)" = 4598385389ccba024dff049ff39e7925ae555e29
           git -C maplibre-gl-js sparse-checkout set test/integration
-      - run: blood build --release bloodmap.conform.main -o conform
       - name: Compare
         run: |
           ./conform --tests "$REFERENCE" --limit -1 > all.txt
