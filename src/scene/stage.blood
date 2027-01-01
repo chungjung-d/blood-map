@@ -517,96 +517,153 @@ priv fn Spread.is_out(s: Spread, bulge: f64, edge: f64) -> bool {
     s.near - (s.far - s.near) * bulge > edge
 }
 
+/// What of the view counts for which tiles of the ball are in it.
+@derive(Copy)
+priv struct Sky {
+    /// How far around the camera can see, and from where.
+    reach: f64
+    top: V3
+    /// Farther away than this all is haze.
+    edge: f64
+    middle: bloodmap.tile.Pt
+    foot: bloodmap.tile.Pt
+    width: f64
+    height: f64
+    /// For pictures: how large a piece of ground seen from the camera is, next to one at the centre.
+    across: f64
+    tall: f64
+}
+
+priv fn Stage.sky(s: Stage, b: Ball) -> Sky {
+    let (reach, top) = b.cap()
+    Sky {
+        reach, top
+        edge: if b.round < 1.0 { s.haze() } else { 1.0e300 }
+        middle: bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
+        foot: s.cam.foot()
+        width: s.cam.width.to_f64() * s.cam.scale
+        height: s.cam.height.to_f64() * s.cam.scale
+        across: s.cam.distance() / (s.cam.world() / std.f64.TAU * (1.0 / s.cam.girth()))
+        tall: std.f64.sqrt(dot(b.eye, b.eye))
+    }
+}
+
+/// What a tile of the ball looks like.
+@derive(Copy)
+priv struct Sight {
+    /// Whether some of it may be in view, and some of what goes on beyond the map, up to a pole.
+    on_map: bool
+    on_cap: bool
+    /// Whether a point of it certainly is.
+    plain: bool
+    flattest: f64
+    /// How many levels finer than the centre's it has to be.
+    largest: f64
+    /// How far away it is, and how far around the ball.
+    near: f64
+    apart: f64
+}
+
+/// What tile `t` looks like, and `.None` if nothing of it is in view.
+priv fn Stage.sight(s: Stage, b: Ball, sky: Sky, t: TileId, use: Use) -> Option<Sight> {
+    let n = std.f64.exp2(t.z.to_f64())
+    let steps: u64 = if t.z < 3 { 8 } else { 4 }
+    let (mid, _, _) = on_sphere(bloodmap.tile.Pt { x: (t.x.to_f64() + 0.5) / n, y: (t.y.to_f64() + 0.5) / n })
+    let wide = 1.0
+    // The tile as it is nearer to the centre, and the same going around the other way: that is somewhere else
+    // unless the world is round, and matters half way around. Then what either has beyond the map, up to a pole.
+    let parts: [Spread; 4] = [NO_SPREAD; 4]
+    let home = std.f64.round(sky.middle.x - (t.x.to_f64() + 0.5) / n)
+    let off = (t.x.to_f64() + 0.5) / n + home - sky.middle.x
+    let ways: u64 = if b.round < 1.0 && std.f64.abs(off) + 0.5 / n > 0.5 { 2 } else { 1 }
+    let flattest = 0.0
+    let turned = -1.0e9
+    let plain = false
+    let under = std.f64.abs(sky.foot.x - std.f64.round(sky.foot.x - (t.x.to_f64() + 0.5) / n) - (t.x.to_f64() + 0.5) / n) <= 0.5 / n && std.f64.abs(sky.foot.y - (t.y.to_f64() + 0.5) / n) <= 0.5 / n
+    let largest = if under { -std.f64.log2(std.f64.max(sky.tall - 1.0, 1.0e-9) / sky.across) } else { -1.0e9 }
+    // The outermost tiles go on to the poles.
+    let north = if t.y == 0 { 1.0 } else { 0.0 }
+    let south = if (t.y + 1).to_f64() >= n { 1.0 } else { 0.0 }
+    for i in 0..steps + 1 {
+        for k in 0..steps + 1 + (north + south).to_u64() {
+            let down = k.to_f64() - north
+            let y = if down < 0.0 { -3.0 } else if down > steps.to_f64() { 4.0 } else { (t.y.to_f64() + down / steps.to_f64()) / n }
+            let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / steps.to_f64()) / n, y }
+            let (q, dx, _) = on_sphere(p)
+            wide = std.f64.min(wide, dot(q, mid))
+            flattest = std.f64.max(flattest, std.f64.sqrt(dot(dx, dx)) / std.f64.TAU)
+            turned = std.f64.max(turned, dot(q, b.eye))
+            if use != .Ground {
+                let away = std.f64.sqrt(std.f64.max(sky.tall * sky.tall + 1.0 - 2.0 * dot(q, b.eye), 1.0e-18))
+                let lean = std.f64.max((dot(q, b.eye) - 1.0) / away, 0.05)
+                largest = std.f64.max(largest, std.f64.log2(lean) / 2.0 - std.f64.log2(away / sky.across))
+            }
+            for way in 0..ways {
+                let (u, v, w) = b.put(bloodmap.tile.Pt { x: p.x + home - if way == 0 { 0.0 } else if off > 0.0 { 1.0 } else { -1.0 }, y }, 0.0)
+                if w > 0.0 && w <= sky.edge && u >= 0.0 && u <= sky.width * w && v >= 0.0 && v <= sky.height * w && (b.round < 1.0 || dot(q, b.eye) >= 1.0) { plain = true }
+                if down >= 0.0 && down <= steps.to_f64() { parts[way].add(u, v, w, sky.width, sky.height) }
+                // The cap begins at the edge of the map.
+                if (north > 0.0 && down <= 0.0) || (south > 0.0 && down >= steps.to_f64()) { parts[way + 2].add(u, v, w, sky.width, sky.height) }
+            }
+        }
+    }
+    // Beyond the horizon, which is farther away the flatter the world is.
+    let apart = std.f64.acos(std.f64.clamp(dot(mid, sky.top), -1.0, 1.0))
+    if apart > sky.reach / std.f64.sqrt(b.round) + std.f64.acos(std.f64.clamp(wide, -1.0, 1.0)) { return .None }
+    // When half the ball is in view the points looked at tell exactly which tiles are not.
+    if b.round >= 1.0 && sky.reach > 0.6 && turned < 1.0 - 0.02 * std.f64.sqrt(dot(b.eye, b.eye)) { return .None }
+    // Beside the screen, or lost in haze. Of the largest tiles the points say too little.
+    let bulge = 1.0 / (steps * steps).to_f64()
+    let on_map = t.z < 2
+    let on_cap = false
+    for way in 0..ways {
+        if !parts[way].is_out(bulge, sky.edge) { on_map = true }
+        if north + south > 0.0 && !parts[way + 2].is_out(bulge, sky.edge) { on_cap = true }
+    }
+    if !on_map && !on_cap { return .None }
+    .Some(Sight { on_map, on_cap, plain, flattest, largest, near: std.f64.min(parts[0].near, parts[1].near), apart })
+}
+
+/// Whether some of `t`, which looks like `seen`, really is in view. Of large tiles on a ball the points looked at say
+/// too little, as some are beside the screen and some behind the ball, so its parts are looked at too, `deep` times over.
+priv fn Stage.shows(s: Stage, b: Ball, sky: Sky, t: TileId, seen: Sight, deep: u64) -> bool {
+    if seen.plain || deep == 0 { return true }
+    for q in t.quarters() { if s.sight(b, sky, q, .Ground) is .Some(part) { if s.shows(b, sky, q, part, deep - 1) { return true } } }
+    false
+}
+
 /// The tiles of the ball that are on screen, coarser where it is farther away. Those on the far side
 /// of a pole can be reached both ways around the world: with `once` only the shorter one counts.
 priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_zoom: u64, use: Use, once: bool) -> Vec<TileId> {
     let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size)
     let level = if use == .Pictures { ideal + 0.5 } else { ideal }
-    let (reach, top) = b.cap()
-    let edge = if b.round < 1.0 { s.haze() } else { 1.0e300 }
-    let middle = bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat)
-    let own = s.cam.girth()
-    let width = s.cam.width.to_f64() * s.cam.scale
-    let height = s.cam.height.to_f64() * s.cam.scale
-    // For pictures: how large a piece of ground seen from the camera is, next to one at the centre.
-    let across = s.cam.distance() / (s.cam.world() / std.f64.TAU * (1.0 / own))
-    let tall = std.f64.sqrt(dot(b.eye, b.eye))
-    let foot = s.cam.foot()
+    let sky = s.sky(b)
     let found: Vec<(f64, TileId)> = []
     let open: Vec<TileId> = [TileId { z: 0, x: 0, y: 0 }]
     while !open.is_empty() {
         let last: Option<TileId> = open.try_pop()
         let .Some(t) = last else { break }
+        let .Some(seen) = s.sight(b, sky, t, use) else { continue }
         let n = std.f64.exp2(t.z.to_f64())
-        let steps: u64 = if t.z < 3 { 8 } else { 4 }
-        let (mid, _, _) = on_sphere(bloodmap.tile.Pt { x: (t.x.to_f64() + 0.5) / n, y: (t.y.to_f64() + 0.5) / n })
-        let wide = 1.0
-        // The tile as it is nearer to the centre, and the same going around the other way: that is somewhere else
-        // unless the world is round, and matters half way around. Then what either has beyond the map, up to a pole.
-        let parts: [Spread; 4] = [NO_SPREAD; 4]
-        let home = std.f64.round(middle.x - (t.x.to_f64() + 0.5) / n)
-        let off = (t.x.to_f64() + 0.5) / n + home - middle.x
-        let ways: u64 = if b.round < 1.0 && std.f64.abs(off) + 0.5 / n > 0.5 { 2 } else { 1 }
-        let flattest = 0.0
-        let turned = -1.0e9
-        let under = std.f64.abs(foot.x - std.f64.round(foot.x - (t.x.to_f64() + 0.5) / n) - (t.x.to_f64() + 0.5) / n) <= 0.5 / n && std.f64.abs(foot.y - (t.y.to_f64() + 0.5) / n) <= 0.5 / n
-        let largest = if under { -std.f64.log2(std.f64.max(tall - 1.0, 1.0e-9) / across) } else { -1.0e9 }
-        // The outermost tiles go on to the poles.
-        let north = if t.y == 0 { 1.0 } else { 0.0 }
-        let south = if (t.y + 1).to_f64() >= n { 1.0 } else { 0.0 }
-        for i in 0..steps + 1 {
-            for k in 0..steps + 1 + (north + south).to_u64() {
-                let down = k.to_f64() - north
-                let y = if down < 0.0 { -3.0 } else if down > steps.to_f64() { 4.0 } else { (t.y.to_f64() + down / steps.to_f64()) / n }
-                let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / steps.to_f64()) / n, y }
-                let (q, dx, _) = on_sphere(p)
-                wide = std.f64.min(wide, dot(q, mid))
-                flattest = std.f64.max(flattest, std.f64.sqrt(dot(dx, dx)) / std.f64.TAU)
-                turned = std.f64.max(turned, dot(q, b.eye))
-                if use != .Ground {
-                    let away = std.f64.sqrt(std.f64.max(tall * tall + 1.0 - 2.0 * dot(q, b.eye), 1.0e-18))
-                    let lean = std.f64.max((dot(q, b.eye) - 1.0) / away, 0.05)
-                    largest = std.f64.max(largest, std.f64.log2(lean) / 2.0 - std.f64.log2(away / across))
-                }
-                for way in 0..ways {
-                    let (u, v, w) = b.put(bloodmap.tile.Pt { x: p.x + home - if way == 0 { 0.0 } else if off > 0.0 { 1.0 } else { -1.0 }, y }, 0.0)
-                    if down >= 0.0 && down <= steps.to_f64() { parts[way].add(u, v, w, width, height) }
-                    // The cap begins at the edge of the map.
-                    if (north > 0.0 && down <= 0.0) || (south > 0.0 && down >= steps.to_f64()) { parts[way + 2].add(u, v, w, width, height) }
-                }
-            }
-        }
-        // Beyond the horizon, which is farther away the flatter the world is.
-        let apart = std.f64.acos(std.f64.clamp(dot(mid, top), -1.0, 1.0))
-        if apart > reach / std.f64.sqrt(b.round) + std.f64.acos(std.f64.clamp(wide, -1.0, 1.0)) { continue }
-        // When half the ball is in view the points looked at tell exactly which tiles are not.
-        if b.round >= 1.0 && reach > 0.6 && turned < 1.0 - 0.02 * std.f64.sqrt(dot(b.eye, b.eye)) { continue }
-        // Beside the screen, or lost in haze. Of the largest tiles the points say too little.
-        let bulge = 1.0 / (steps * steps).to_f64()
-        let on_map = t.z < 2
-        let on_cap = false
-        for way in 0..ways {
-            if !parts[way].is_out(bulge, edge) { on_map = true }
-            if north + south > 0.0 && !parts[way + 2].is_out(bulge, edge) { on_cap = true }
-        }
-        if !on_map && !on_cap { continue }
         // The map is finer than needed towards the poles, but not by much on the scale of a tile.
-        let spread = std.f64.log2(std.f64.max(flattest / own, 0.01))
+        let spread = std.f64.log2(std.f64.max(seen.flattest / s.cam.girth(), 0.01))
         let want = level + (if spread > 0.0 { if use == .Shapes { 0.0 } else { std.f64.min(spread, 1.0) } } else { std.f64.min(spread + 1.0, 0.0) }) + if use == .Ground {
-            -std.f64.log2(std.f64.max(std.f64.min(parts[0].near, parts[1].near) / SHARP, 1.0))
-        } else if b.round >= 1.0 { largest + 0.075 } else if s.cam.pitch <= s.cam.leaning() { 0.0 } else {
+            -std.f64.log2(std.f64.max(seen.near / SHARP, 1.0))
+        } else if b.round >= 1.0 { seen.largest + 0.075 } else if s.cam.pitch <= s.cam.leaning() { 0.0 } else {
             // That small a part of the world is as good as flat.
             let x = t.x.to_f64() / n
-            let turn = std.f64.round(foot.x - x - 0.5 / n)
-            s.cam.finer(bloodmap.tile.Box2 { x0: x + turn, y0: t.y.to_f64() / n, x1: x + turn + 1.0 / n, y1: (t.y + 1).to_f64() / n }, foot)
+            let turn = std.f64.round(sky.foot.x - x - 0.5 / n)
+            s.cam.finer(bloodmap.tile.Box2 { x0: x + turn, y0: t.y.to_f64() / n, x1: x + turn + 1.0 / n, y1: (t.y + 1).to_f64() / n }, sky.foot)
         }
         // Beyond the map there is only its last row, drawn out to the pole, and that needs no finer tiles.
-        let most = if on_map { std.num.min(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), max_zoom) } else { 0 }
+        let most = if seen.on_map { std.num.min(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), max_zoom) } else { 0 }
         if t.z >= std.num.max(most, min_zoom) {
+            // Hills can reach into view from beside it.
+            if use != .Ground && s.land.is_none() && !s.shows(b, sky, t, seen, 3) { continue }
             let x = t.x.to_f64() / n
-            let nearest = std.f64.round(middle.x - x - 0.5 / n)
+            let nearest = std.f64.round(sky.middle.x - x - 0.5 / n)
             for turn in [-1.0f64, 0.0, 1.0] {
-                if if once { turn == nearest } else { x + turn + 1.0 / n > middle.x - WAY && x + turn < middle.x + WAY } { found.push((apart, TileId { z: t.z, x: t.x + (turn * n).to_i64(), y: t.y })) }
+                if if once { turn == nearest } else { x + turn + 1.0 / n > sky.middle.x - WAY && x + turn < sky.middle.x + WAY } { found.push((seen.apart, TileId { z: t.z, x: t.x + (turn * n).to_i64(), y: t.y })) }
             }
             continue
         }
@@ -673,6 +730,13 @@ test "a globe shows its near side only" {
     let all = s.cover_ball(b, 512.0, 0, 14, .Shapes, true)
     // The far half of the world is not there.
     assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
+}
+
+test "a globe has no use for tiles beside the screen or behind it" {
+    let s = Stage.flat(Camera { lng: 127.0, lat: 37.0, zoom: 6.3, width: 1440, height: 900 })
+    let b = Ball.new(s.cam, 1.0)
+    let all = s.cover_ball(b, 512.0, 0, 14, .Shapes, false)
+    assert all.len() == 6 && all.all({ t => t.z == 6 && t.x >= 53 && t.x <= 55 && (t.y == 24 || t.y == 25) })
 }
 
 test "the camera climbs out of a mountain" {
