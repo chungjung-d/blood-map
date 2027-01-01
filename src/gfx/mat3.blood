@@ -45,7 +45,7 @@ priv fn Mat3.scaled(m: Mat3, s: f64) -> Mat3 {
 
 /// Moves by `(x, y)`, turned by `angle` radians and scaled by `s`.
 pub fn place(x: f64, y: f64, angle: f64, s: f64) -> Mat3 {
-    let (sin, cos) = std.f64.sin_cos(angle)
+    let (sin, cos): (f64, f64) = if angle == 0.0 { (0.0, 1.0) } else { std.f64.sin_cos(angle) }
     Mat3 { a: cos * s, b: -sin * s, c: x, d: sin * s, e: cos * s, f: y, g: 0.0, h: 0.0, i: 1.0 }
 }
 

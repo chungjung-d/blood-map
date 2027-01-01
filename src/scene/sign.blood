@@ -25,31 +25,68 @@ pub struct Sign {
 /// The same icon to go around `text`. Its size is that of what does not stretch then.
 pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, icon: Icon { ratio: s.icon.ratio / std.f64.max(s.size, 0.01), ..s.icon }, down: text.down, ..s } }
 
+/// How the icons of a layer look, apart from which ones they are. What is the same for every feature is looked up once.
+pub struct Badge {
+    size: Dial
+    turn: Dial
+    opacity: Dial
+    halo: Dial
+    blur: Dial
+    ink: Tint
+    halo_ink: Tint
+    /// `.None` when it takes a look at the feature.
+    anchor: Option<(f64, f64)>
+    by: Option<(f64, f64)>
+    pad: Option<(f64, f64, f64, f64)>
+}
+
+pub fn Badge.new(p: Props, nowhere: bloodmap.tile.Layer) -> Badge {
+    Badge {
+        size: p.dial("icon-size", 1.0),
+        turn: p.dial("icon-rotate", 0.0),
+        opacity: p.dial("icon-opacity", 1.0),
+        halo: p.dial("icon-halo-width", 0.0),
+        blur: p.dial("icon-halo-blur", 0.0),
+        ink: p.tint("icon-color", bloodmap.color.BLACK),
+        halo_ink: p.tint("icon-halo-color", bloodmap.color.CLEAR),
+        anchor: if p.is_shared("icon-anchor") { .Some(icon_anchor(p, 0, nowhere)) } else { .None },
+        by: if p.is_shared("icon-offset") { .Some(p.pair("icon-offset", 0, nowhere)) } else { .None },
+        pad: if p.is_shared("icon-padding") { .Some(icon_room(p, 0, nowhere)) } else { .None },
+    }
+}
+
+priv fn icon_anchor(p: Props, f: u64, src: bloodmap.tile.Layer) -> (f64, f64) { anchor_of(p.text("icon-anchor", "center", f, src)) }
+
+/// The room around an icon in CSS pixels: top, right, bottom and left.
+priv fn icon_room(p: Props, f: u64, src: bloodmap.tile.Layer) -> (f64, f64, f64, f64) {
+    let room = p.nums("icon-padding", f, src)
+    let one = p.num("icon-padding", if room.is_empty() { 2.0 } else { room[0] }, f, src)
+    // Like in CSS: one for all, or top and bottom before the sides, or all four clockwise.
+    let right = if room.len() > 1 { room[1] } else { one }
+    (one, right, if room.len() > 2 { room[2] } else { one }, if room.len() > 3 { room[3] } else { right })
+}
+
 pub fn World.sign_of(w: World, d: Desk, names: Vec<str>, f: u64, src: bloodmap.tile.Layer) -> Option<Sign> {
     if names.is_empty() { return .None }
     let .Some(icon) = w.icon(names) else { return .None }
-    let props = d.props
-    let (h, v) = anchor_of(props.text("icon-anchor", "center", f, src))
-    let room = props.nums("icon-padding", f, src)
-    let one = props.num("icon-padding", if room.is_empty() { 2.0 } else { room[0] }, f, src)
-    // Like in CSS: one for all, or top and bottom before the sides, or all four clockwise.
-    let right = if room.len() > 1 { room[1] } else { one }
-    let bottom = if room.len() > 2 { room[2] } else { one }
-    let left = if room.len() > 3 { room[3] } else { right }
+    let k = d.badge
+    let zoom = d.props.zoom
+    let (h, v) = k.anchor ?? icon_anchor(d.props, f, src)
+    let room = k.pad ?? icon_room(d.props, f, src)
     let s = d.cam.scale
     .Some(Sign {
         icon,
-        size: props.num("icon-size", 1.0, f, src),
+        size: k.size.at(zoom, f, src),
         h,
         v,
-        by: props.pair("icon-offset", f, src),
-        turn: props.num("icon-rotate", 0.0, f, src) * std.f64.PI / 180.0,
-        pad: (one * s, right * s, bottom * s, left * s),
-        ink: props.color("icon-color", bloodmap.color.BLACK, f, src),
-        halo_ink: props.color("icon-halo-color", bloodmap.color.CLEAR, f, src),
-        halo: props.num("icon-halo-width", 0.0, f, src),
-        blur: props.num("icon-halo-blur", 0.0, f, src),
-        opacity: props.num("icon-opacity", 1.0, f, src),
+        by: k.by ?? d.props.pair("icon-offset", f, src),
+        turn: k.turn.at(zoom, f, src) * std.f64.PI / 180.0,
+        pad: (room.0 * s, room.1 * s, room.2 * s, room.3 * s),
+        ink: k.ink.at(zoom, f, src),
+        halo_ink: k.halo_ink.at(zoom, f, src),
+        halo: k.halo.at(zoom, f, src),
+        blur: k.blur.at(zoom, f, src),
+        opacity: k.opacity.at(zoom, f, src),
     })
 }
 

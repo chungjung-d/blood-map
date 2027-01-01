@@ -26,7 +26,7 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     w.lay_out(mut stage, shown)
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
     let rim = w.rim(shown)
-    let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    let symbols: Vec<u64> = w.telling(shown, cam)
     let labels = if symbols.is_empty() { Map.new() } else { w.place_labels(shot, symbols) }
     for k in 0..shown.len() {
         if k == rim { w.order_heaven(shot, mut stock, mut out) }

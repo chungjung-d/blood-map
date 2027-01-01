@@ -230,13 +230,13 @@ priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: S
 
 /// What the labels of the frame need that is not here yet: glyph ranges that are not in `loaded`, and groups.
 pub fn World.letters(w: World, on: Stage, loaded: Set<GlyphRange>) -> Letters needs { std.tasks.Tasks } {
-    let shown = w.shown(on.cam)
+    let shown = w.telling(w.shown(on.cam), on.cam)
     let air = w.air(on)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()
         let groups: Set<Group> = Set.new()
         let l = w.style.layers[i]
-        if l.kind is .Symbol && l.props.contains_str("text-field") {
+        if l.props.contains_str("text-field") {
             let d = w.desk(l, on, air)
             let falls = l.props.contains_str("text-writing-mode")
             let wanted = wishes(w, l, d)
@@ -295,6 +295,7 @@ pub struct Desk {
     fit: str
     fit_pad: Vec<f64>
     print: Print
+    badge: Badge
     /// Whether texts may go to any of several sides of their anchors, and whether they may run down.
     free: bool
     falls: bool
@@ -429,6 +430,7 @@ fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
         fit: props.text("icon-text-fit", "none", 0, w.nowhere),
         fit_pad: pad,
         print: Print.new(props),
+        badge: Badge.new(props, w.nowhere),
         free: !on_line && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset")),
         falls: props.has("text-writing-mode"),
         reading: w.reading(l, cam),
@@ -773,6 +775,28 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
     .Waiting { all, aside, desk: d, order }
 }
 
+/// Whether nothing of symbol layer `l` shows now, whatever its features are.
+priv fn World.is_unseen(w: World, l: bloodmap.style.Layer, m: bloodmap.style.Moment) -> bool {
+    if l.is_fading(w.now) { return false }
+    for part in [("icon-image", "icon-opacity"), ("text-field", "text-opacity")] {
+        if !l.props.contains_str(part.0) { continue }
+        let .Some(e) = l.props.get_view(part.1) else { return false }
+        if !(e.during(m, w.nowhere) is .Lit(.Num(n)) && n <= 0.0) { return false }
+    }
+    true
+}
+
+/// Those symbol layers among `shown`, given bottom to top, that have a say in the picture. Symbols nobody sees
+/// still take room from the layers below them, like in the reference, but not when all of these are unseen too.
+pub fn World.telling(w: World, shown: Vec<u64>, cam: Camera) -> Vec<u64> {
+    let all: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    if w.marks.rooms { return all }
+    let m = w.moment(cam)
+    let from: u64 = 0
+    while from < all.len() && w.is_unseen(w.style.layers[all[from]], m) { from += 1 }
+    [all[i] for i in from..all.len()]
+}
+
 /// For each of `layers`, by its place in there, the last of those that place their symbols alike: that one
 /// finds the places for all of them.
 priv fn World.twins(w: World, layers: Vec<u64>) -> Vec<u64> {
@@ -839,3 +863,16 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
 }
 
 pub fn faded(c: bloodmap.color.Rgba, by: f64) -> bloodmap.color.Rgba { bloodmap.color.Rgba { a: c.a * by, ..c } }
+
+test "symbols nobody sees only matter above others" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{"s":{"type":"geojson","data":{"type":"FeatureCollection","features":[]}}},"layers":[
+        {"id":"a","type":"symbol","source":"s","layout":{"icon-image":"x"},"paint":{"icon-opacity":["interpolate",["linear"],["zoom"],10,0,12,1]}},
+        {"id":"b","type":"symbol","source":"s","layout":{"icon-image":"x","text-field":"x"},"paint":{"icon-opacity":0,"text-opacity":0}},
+        {"id":"c","type":"symbol","source":"s","layout":{"text-field":"x"},"paint":{"icon-opacity":0}},
+        {"id":"d","type":"symbol","source":"s","layout":{"text-field":"x"},"paint":{"text-opacity":0}}]}"#)) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(style)
+    let near = Camera { lng: 0.0, lat: 0.0, zoom: 11.0, width: 100, height: 100 }
+    assert w.telling([0, 1, 2, 3], near) == [0, 1, 2, 3]
+    assert w.telling([0, 1, 2, 3], Camera { zoom: 10.0, ..near }) == [2, 3]
+    assert w.telling([1, 3], near).is_empty()
+}
