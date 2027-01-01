@@ -18,7 +18,11 @@ vec4 color(vec2 halves) { uvec2 h = uvec2(halves); return vec4(h.x & 255u, h.x >
 
 /// `O[0]` is the box: left, top, right and bottom.
 priv const BOX_VERTEX: str = r#"
-void main() { gl_Position = on_screen(vec3((gl_VertexID & 1) == 0 ? O[0].x : O[0].z, gl_VertexID < 2 ? O[0].y : O[0].w, 1.0)); }
+void main() {
+    gl_Position = on_screen(vec3((gl_VertexID & 1) == 0 ? O[0].x : O[0].z, gl_VertexID < 2 ? O[0].y : O[0].w, 1.0));
+    // As far away as can be.
+    gl_Position.z = gl_Position.w;
+}
 "#
 
 priv const FRAGMENT: str = r#"
@@ -344,7 +348,7 @@ priv const SHEET_FRAGMENT: str = r#"
 void main() { ink = texelFetch(picture, ivec2(here()), 0); }
 "#
 
-priv fn on_box(fragment: str) -> Program { Program { vertex: "${HEAD}${VERTEX}${BOX_VERTEX}", fragment: "${HEAD}${FRAGMENT}${LOOK}${fragment}" } }
+fn on_box(fragment: str) -> Program { Program { vertex: "${HEAD}${VERTEX}${BOX_VERTEX}", fragment: "${HEAD}${FRAGMENT}${LOOK}${fragment}" } }
 
 /// These programs, in the order of their numbers.
 fn brushes() -> Vec<Program> {

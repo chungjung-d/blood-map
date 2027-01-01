@@ -18,6 +18,22 @@ struct Kept {
 @derive(Copy, Eq)
 struct Worn { zoom: f64, pitch: f64, bearing: f64, said: u64, icons: u64, now: f64 }
 
+/// What the properties `keys` of `l` depend on, as it is now.
+fn World.worn(w: World, l: bloodmap.style.Layer, keys: Vec<str>, c: Camera) -> Worn {
+    let (zoomed, turned) = (false, false)
+    for k in keys {
+        if l.props.get_view(k) is .Some(e) {
+            let (z, t) = e.reads_view()
+            zoomed = zoomed || z
+            turned = turned || t
+        }
+    }
+    Worn {
+        zoom: if zoomed { c.zoom } else { 0.0 }, pitch: if turned { c.pitch } else { 0.0 }, bearing: if turned { c.bearing } else { 0.0 }
+        said: w.said, icons: 0, now: if l.is_fading(w.now) { w.now } else { -1.0 }
+    }
+}
+
 const NONE_KEPT: Kept = Kept { shape: 0, more: 0, table: 0, made: (0.0, 0), worn: Worn { zoom: 0.0, pitch: 0.0, bearing: 0.0, said: 0, icons: 0, now: 0.0 } }
 
 /// What the card keeps of one edition of a tile, by the serial number of the layer.
@@ -32,9 +48,18 @@ pub struct Stock {
     lists: bloodmap.gfx.List
     /// How many pictures there were.
     turns: u64
+    /// How large the picture is that is laid over ground that is not level.
+    cloth: (f64, f64)
 }
 
-pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0 } }
+pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0, cloth: (0.0, 0.0) } }
+
+/// How large a picture to make where `wide` by `tall` pixels are needed: as large as the last one, if that will do.
+fn Stock.room(mut s: Stock, wide: f64, tall: f64) -> (f64, f64) {
+    let (x, y) = (std.f64.ceil(wide / 256.0) * 256.0, std.f64.ceil(tall / 256.0) * 256.0)
+    if s.cloth.0 < x || s.cloth.1 < y || s.cloth.0 * s.cloth.1 > x * y * 1.5 { s.cloth = (x, y) }
+    s.cloth
+}
 
 /// Takes back a list that the orders left to somebody else, for its memory.
 pub fn Stock.spare(mut s: Stock, move l: bloodmap.gfx.List) { s.lists.spare(move l) }

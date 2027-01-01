@@ -22,10 +22,15 @@ pub const PROGRAM_FACE: u32 = 13
 pub const PROGRAM_SKIN: u32 = 14
 pub const PROGRAM_LAYER: u32 = 15
 pub const PROGRAM_SHEET: u32 = 16
+pub const PROGRAM_GROUND: u32 = 17
+pub const PROGRAM_HAZE: u32 = 18
+pub const PROGRAM_AIR: u32 = 19
+pub const PROGRAM_DOME: u32 = 20
 
 /// All of them, by their numbers.
 pub fn programs() -> Vec<Program> {
     let all = shapes()
     all.append_move(brushes())
+    all.append_move(grounds())
     all
 }

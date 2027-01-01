@@ -157,7 +157,7 @@ fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.
 }
 
 /// Whether layer `l` lies flat on the ground.
-priv fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
+fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
     match l.kind {
         .Background | .Fill | .Raster | .Hillshade | .ColorRelief => true
         .Line => !w.is_aloft(l)
@@ -263,11 +263,11 @@ pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) need
     }
     list.reserve(parts)
     for k in 0..shown.len() {
-        if k == rim { w.heaven(shot, mut list) }
+        if k == rim { w.heaven(shot, false, mut list) }
         list.append(parts[place[k]])
         if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) }
     }
-    if rim == shown.len() { w.heaven(shot, mut list) }
+    if rim == shown.len() { w.heaven(shot, false, mut list) }
     w.mark(shot, mut list)
     // The same layer gets the same memory again.
     while parts.try_pop() is .Some(p) { list.spare(move p) }
@@ -309,18 +309,20 @@ priv fn Pile.flush(mut h: Pile, mut list: bloodmap.gfx.List) {
 /// Haze over the ground, and the sky or the space around it.
 priv fn World.surround(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
     let from = list.tints.len()
-    for i in 0..256u64 {
-        let depth = shot.air.depth(1.0 / std.f64.max(1.0 - i.to_f64() / 255.0, 1.0e-6))
-        list.tints.push(bloodmap.color.Rgba { a: shot.air.cover(depth), ..shot.air.tint(depth) })
-    }
+    list.tints.append_move(shot.air.veil())
     list.cmds.push(.Haze(from))
-    w.heaven(shot, mut list)
+    w.heaven(shot, !list.folds.is_empty(), mut list)
 }
 
-/// The sky, or the air around a ball.
-fn World.heaven(w: World, shot: Shot, mut list: bloodmap.gfx.List) {
+/// The colours of haze over the ground, one for each 256th of the way from the centre of the view to infinity.
+fn Air.veil(a: Air) -> Vec<bloodmap.color.Rgba> {
+    [bloodmap.color.Rgba { a: a.cover(depth), ..a.tint(depth) } for depth in [a.depth(1.0 / std.f64.max(1.0 - i.to_f64() / 255.0, 1.0e-6)) for i in 0..256u64]]
+}
+
+/// The sky, or the air around a ball. When the renderer knows where the ground is, that is left alone (`bare`).
+fn World.heaven(w: World, shot: Shot, bare: bool, mut list: bloodmap.gfx.List) {
     let .Some(b) = shot.stage.ball else {
-        shot.air.paint(shot.cam, !list.folds.is_empty(), mut list)
+        shot.air.paint(shot.cam, bare, mut list)
         return
     }
     let m = w.moment(shot.cam)

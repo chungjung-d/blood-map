@@ -213,7 +213,7 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Drawing everything on a GPU. In web pages it draws the flat map; globes, terrain and a few rare properties are still
+- Drawing everything on a GPU. In web pages it draws flat maps, globes and terrain, and only a few rare properties are
   painted on the CPU and shown by it. The window, the apps and the pictures do without it for now.
 
 ### Compared with the reference
@@ -225,7 +225,7 @@ threshold that MapLibre uses itself. Of 1869 tests, this many are off by
 | | nothing | at most 0.2% | at most 1% | at most 5% |
 |---|--:|--:|--:|--:|
 | on the CPU | 1035 (55.4%) | 1467 (78.5%) | 1741 (93.2%) | 1847 (98.8%) |
-| on a graphics card, in Chrome | 1154 | 1578 | 1769 | 1850 |
+| on a graphics card, in Chrome | 1177 | 1593 | 1775 | 1848 |
 
 Of the 645 expression tests of the specification 638 agree. The [website](https://chungjung-d.github.io/blood-map/#tests)
 has every one of the render tests.
