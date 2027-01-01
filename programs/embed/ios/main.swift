@@ -1,5 +1,8 @@
 // A small app with nothing but a map.
+import OSLog
 import UIKit
+
+private func hear(_ wrong: String) { if !wrong.isEmpty { Logger(subsystem: "org.bloodmap", category: "app").error("the change failed: \(wrong, privacy: .public)") } }
 
 final class Screen: UIViewController {
     private let map = BloodMapView(style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
@@ -10,6 +13,21 @@ final class Screen: UIViewController {
         view = map
         let sign = UIButton(configuration: .filled(), primaryAction: UIAction(title: "경복궁") { [map] _ in map.turn(bearing: 0, pitch: 60) })
         map.pin(sign, at: (126.9770, 37.5796))
+        map.onOpen = { [map] in
+            // An icon of the app's own, at the south gate.
+            map.addImage("flag", UIImage(systemName: "flag.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))!.withTintColor(.systemRed), done: hear)
+            let gate: [String: Any] = ["type": "Point", "coordinates": [126.9753, 37.56]]
+            map.change(["do": "add_source", "source": "gate", "value": ["type": "geojson", "data": gate] as [String: Any]], done: hear)
+            let layout = ["icon-image": "flag", "icon-anchor": "bottom-left"]
+            map.change(["do": "add_layer", "value": ["id": "gate", "type": "symbol", "source": "gate", "layout": layout] as [String: Any]], done: hear)
+        }
+        // A style that comes with the app, shown after the other.
+        if ProcessInfo.processInfo.arguments.contains("--own") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [map] in
+                map.setStyle(Bundle.main.url(forResource: "style", withExtension: "json")!)
+                map.ease(to: .init(center: (126.984, 37.573), zoom: 12.2), seconds: 1)
+            }
+        }
         let keys = UIStackView(arrangedSubviews: [key("plus") { $0.zoom(by: 1) }, key("minus") { $0.zoom(by: -1) }, key("location.north") { $0.turn(bearing: 0, pitch: 0) }, key("cube") { $0.turn(bearing: 0, pitch: $0.pitch > 1 ? 0 : 60) }])
         keys.axis = .vertical
         keys.backgroundColor = UIColor.white.withAlphaComponent(0.9)

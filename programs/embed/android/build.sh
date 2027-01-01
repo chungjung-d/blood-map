@@ -10,7 +10,8 @@ tools=$(newest "$ANDROID_HOME/build-tools")
 platform=$(newest "$ANDROID_HOME/platforms")/android.jar
 clang=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang)
 rm -rf "$out/classes" "$out/apk"
-mkdir -p "$out/classes" "$out/apk/lib/arm64-v8a"
+mkdir -p "$out/classes" "$out/apk/lib/arm64-v8a" "$out/apk/assets"
+cp "$here/../style.json" "$out/apk/assets/"
 cd "$here/../../.."
 blood build --release bloodmap.embed --target android-arm64 --emit staticlib --emit-header "$out/bloodmap.h" -o "$out/libbloodmap.a"
 "$clang" -O2 -shared -fPIC -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--wrap=getauxval -I"$out" "$here/jni.c" "$out/libbloodmap.a" \
@@ -18,7 +19,7 @@ blood build --release bloodmap.embed --target android-arm64 --emit staticlib --e
 javac -Xlint:-options -source 11 -target 11 -classpath "$platform" -d "$out/classes" $(find "$here/java" -name '*.java')
 "$tools/d8" --release --min-api 28 --lib "$platform" --output "$out/apk" $(find "$out/classes" -name '*.class')
 "$tools/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" -o "$out/plain.apk"
-(cd "$out/apk" && zip -q -r "$out/plain.apk" classes.dex lib)
+(cd "$out/apk" && zip -q -r "$out/plain.apk" classes.dex lib assets)
 "$tools/zipalign" -f -P 16 4 "$out/plain.apk" "$out/aligned.apk"
 # A key for trying things out, not for publishing.
 [ -f "$out/debug.keystore" ] || keytool -genkeypair -keystore "$out/debug.keystore" -storepass android -keypass android -alias debug -keyalg RSA -validity 10000 -dname CN=debug >/dev/null 2>&1

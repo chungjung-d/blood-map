@@ -181,12 +181,18 @@ private struct Shot {
 private final class Painter {
     let queue = DispatchQueue(label: "blood-map", qos: .userInteractive)
     var opened: (([Double]) -> Void)?
+    /// Has a last look at what is fetched, on `queue`.
+    var prepare: ((inout URLRequest) -> Void)?
     var drew: ((Shot) -> Void)?
     var failed: ((String) -> Void)?
     /// Hears where the pins are in the last picture after they have changed.
     var pinned: (([Int: CGPoint]) -> Void)?
 
     private var map: UInt64 = 0
+    /// Whether its style is there, and how many maps there were before it.
+    private var open = false
+    private var past = 0
+    private var options: [String: Any] = [:]
     private var size = (width: 1.0, height: 1.0, scale: 1.0)
     private var cam: [Double]?
     /// When it was there.
@@ -244,17 +250,34 @@ private final class Painter {
             self.size = size
             card = gpu ?? Self.hasCard ? Card() : nil
             journal.notice("\(self.card == nil ? "all cores draw" : "the graphics card draws")")
-            var options: [String: Any] = ["scale": size.2, "letters": true, "eastern": eastern]
+            options = ["letters": true, "eastern": eastern]
             if let c = start.center { options["center"] = [c.longitude, c.latitude] }
             if let z = start.zoom { options["zoom"] = z }
             if let b = start.bearing { options["bearing"] = b }
             if let p = start.pitch { options["pitch"] = p }
-            let json = Array((try? JSONSerialization.data(withJSONObject: options)) ?? Data("{}".utf8))
-            let url = Array(style.absoluteString.utf8)
-            map = map_new(url, url.count, json, json.count)
-            resize()
-            soon()
+            begin(style)
         }
+    }
+
+    /// Has another style where the map is by now.
+    func restyle(_ style: URL) {
+        queue.async { [self] in
+            map_free(map)
+            // What the card has is of the other map.
+            if card != nil { card = Card() }
+            (open, past, waiting, letters) = (false, past + 1, [], [])
+            if let cam { options.merge(["center": [cam[0], cam[1]], "zoom": cam[2], "bearing": cam[3], "pitch": cam[4], "roll": cam[5]]) { $1 } }
+            begin(style)
+        }
+    }
+
+    private func begin(_ style: URL) {
+        options["scale"] = size.scale
+        let json = Array((try? JSONSerialization.data(withJSONObject: options)) ?? Data("{}".utf8))
+        let url = Array(style.absoluteString.utf8)
+        map = map_new(url, url.count, json, json.count)
+        resize()
+        soon()
     }
 
     func resize(_ new: (Double, Double, Double)) {
@@ -315,6 +338,16 @@ private final class Painter {
         }
     }
 
+    func image(_ name: String, _ picture: Data, _ ratio: Double, _ done: @escaping (String) -> Void) {
+        queue.async { [self] in
+            let (name, bytes, options) = (Array(name.utf8), [UInt8](picture), Array("{\"pixelRatio\": \(ratio)}".utf8))
+            let wrong = answer(map_image(map, name, name.count, bytes, bytes.count, options, options.count))
+            dirty = true
+            soon()
+            DispatchQueue.main.async { done(wrong) }
+        }
+    }
+
     func find(_ x: Double, _ y: Double, _ done: @escaping ([[String: Any]]) -> Void) {
         queue.async { [self] in
             let found = (try? JSONSerialization.jsonObject(with: Data(answer(map_find(map, x, y)).utf8))) as? [[String: Any]] ?? []
@@ -354,11 +387,15 @@ private final class Painter {
             guard map_wants(map, name, name.count) == 1 else { continue }
             guard let url = URL(string: text) else { give(text, Data(), 404); continue }
             flying += 1
-            URLSession.shared.dataTask(with: url) { [weak self] data, response, _ in
+            var request = URLRequest(url: url)
+            prepare?(&request)
+            URLSession.shared.dataTask(with: request) { [weak self, past] data, response, _ in
+                // A file, for instance of the app, has no status.
+                let status = (response as? HTTPURLResponse)?.statusCode ?? (url.isFileURL && data != nil ? 200 : 0)
                 self?.queue.async {
                     guard let self else { return }
                     self.flying -= 1
-                    self.give(text, data ?? Data(), UInt32((response as? HTTPURLResponse)?.statusCode ?? 0))
+                    if past == self.past { self.give(text, data ?? Data(), UInt32(status)) }
                     self.fetch()
                     self.soon()
                 }
@@ -393,12 +430,13 @@ private final class Painter {
         }
         more = more || !letters.isEmpty
         let state = (try? JSONSerialization.jsonObject(with: Data(answer(map_state(map)).utf8))) as? [String: Any] ?? [:]
-        if cam == nil {
+        if !open {
             guard state["open"] as? Bool == true else {
                 if let what = state["trouble"] as? String, !what.isEmpty { DispatchQueue.main.async { [failed] in failed?(what) } }
                 return
             }
-            let first = ["lng", "lat", "zoom", "bearing", "pitch", "roll"].map { state[$0] as? Double ?? 0 } + [size.width, size.height]
+            open = true
+            let first = cam ?? ["lng", "lat", "zoom", "bearing", "pitch", "roll"].map { state[$0] as? Double ?? 0 } + [size.width, size.height]
             cam = first
             dirty = true
             DispatchQueue.main.async { [opened] in opened?(first) }
@@ -492,7 +530,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Where the map begins. What is left out is as the style says.
+    /// Where the map begins, or goes to. What is left out is as the style says, or stays.
     public struct Start {
         public var center: (longitude: Double, latitude: Double)?
         public var zoom: Double?
@@ -512,10 +550,17 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     public var usesGPU: Bool?
     /// Somebody tapped: the point, and the features there, topmost first.
     public var onTap: ((CGPoint, [[String: Any]]) -> Void)?
+    /// The style is there, the first or another one. Changes of it are for here.
+    public var onOpen: (() -> Void)?
+    /// The view has changed.
+    public var onMove: (() -> Void)?
     /// The style cannot be used.
     public var onTrouble: ((String) -> Void)?
+    /// Has a last look at every request before it goes out, for instance to add a key. Before the view is on screen. It is
+    /// called on a queue of the map's.
+    public var prepare: ((inout URLRequest) -> Void)?
 
-    private let style: URL
+    private var style: URL
     private let painter = Painter()
     private let picture = CALayer()
     private let credit = UILabel()
@@ -529,6 +574,8 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     private var pins: [Int: Pin] = [:]
     private var lastPin = 0
     private var opened = false
+    /// Where to go once the map is open.
+    private var early: Start?
     private var rest: DispatchWorkItem?
     private var glide: CADisplayLink?
     private var step: ((Double) -> Bool)?
@@ -548,7 +595,14 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         credit.textColor = .darkGray
         credit.backgroundColor = UIColor.white.withAlphaComponent(0.8)
         addSubview(credit)
-        painter.opened = { [weak self] in self?.cam = $0 }
+        painter.opened = { [weak self] in
+            guard let self else { return }
+            // Another style changes nothing about where the map is.
+            if self.cam == nil { self.cam = $0 }
+            if let to = self.early { self.jump(to: to) }
+            self.early = nil
+            self.onOpen?()
+        }
         painter.drew = { [weak self] in self?.show($0) }
         painter.pinned = { [weak self] in
             self?.stand($0)
@@ -593,6 +647,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         let size = (Double(bounds.width.rounded(.up)), Double(bounds.height.rounded(.up)), Double(window?.screen.scale ?? UIScreen.main.scale))
         if !opened {
             opened = true
+            painter.prepare = prepare
             painter.open(style, start, drawsIdeographs, usesGPU, size)
         } else if let c = cam, c[6] != size.0 || c[7] != size.1 {
             painter.resize(size)
@@ -684,6 +739,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         let stop = DispatchWorkItem { [weak self] in if let self, let cam = self.cam { self.painter.look(cam, moving: false) } }
         rest = stop
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: stop)
+        onMove?()
     }
 
     /// Calls `step` with the seconds since now for every picture on screen, until it says no.
@@ -781,22 +837,58 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Turns and tilts the view.
-    public func turn(bearing: Double, pitch: Double) {
-        guard let from = cam else { return }
-        let by = (bearing - from[3] + 540).truncatingRemainder(dividingBy: 360) - 180
+    public func turn(bearing: Double, pitch: Double) { ease(to: Start(bearing: bearing, pitch: pitch)) }
+
+    /// Goes there at once. A map that is not open yet will open there.
+    public func jump(to: Start) {
+        guard let cam else {
+            early = Start(center: to.center ?? early?.center, zoom: to.zoom ?? early?.zoom, bearing: to.bearing ?? early?.bearing, pitch: to.pitch ?? early?.pitch)
+            return
+        }
+        halt()
+        aim(Self.far(to, cam) + cam[5...])
+    }
+
+    /// Glides there in so many seconds.
+    public func ease(to: Start, seconds: Double = 0.4) {
+        guard let from = cam else { return jump(to: to) }
+        var there = Self.far(to, from)
+        there[3] = from[3] + (there[3] - from[3] + 540).truncatingRemainder(dividingBy: 360) - 180
         run { [weak self] t in
             guard let self, var cam = self.cam else { return false }
-            let k = min(t / 0.4, 1)
+            let k = min(t / max(seconds, 0.001), 1)
             let s = k * k * (3 - 2 * k)
-            cam[3] = (from[3] + by * s + 360).truncatingRemainder(dividingBy: 360)
-            cam[4] = from[4] + (pitch - from[4]) * s
+            for i in 0..<5 { cam[i] = from[i] + (there[i] - from[i]) * s }
+            cam[3] = (cam[3] + 360).truncatingRemainder(dividingBy: 360)
             self.aim(cam)
             return k < 1
         }
     }
 
+    /// Longitude, latitude, zoom, bearing and pitch of `to`, and of `cam` where it says nothing.
+    private static func far(_ to: Start, _ cam: [Double]) -> [Double] {
+        [to.center?.longitude ?? cam[0], to.center?.latitude ?? cam[1], to.zoom ?? cam[2], to.bearing ?? cam[3], to.pitch ?? cam[4]]
+    }
+
+    /// Where the map is, nil until it is open.
+    public var camera: Start? { cam.map { Start(center: ($0[0], $0[1]), zoom: $0[2], bearing: $0[3], pitch: $0[4]) } }
+
     public var pitch: Double { cam?[4] ?? 0 }
 
-    /// Changes the style: `["do": "set_property", "layer": "water", "key": "fill-color", "value": "#48c"]`.
+    /// Shows another style where the map is by now. Until there is a picture of it the last one stays. It may be a file, too.
+    public func setStyle(_ style: URL) {
+        self.style = style
+        if opened { painter.restyle(style) }
+    }
+
+    /// Changes the style, once it is there: `["do": "set_property", "layer": "water", "key": "fill-color", "value": "#48c"]`.
+    /// `done` hears what is wrong, or an empty string.
     public func change(_ what: [String: Any], done: @escaping (String) -> Void = { _ in }) { painter.change(what, done) }
+
+    /// Has `picture` be the icon `name` for the symbols and patterns of the style, as large as in the app. The style has to be
+    /// there.
+    public func addImage(_ name: String, _ picture: UIImage, done: @escaping (String) -> Void = { _ in }) {
+        guard let data = picture.pngData() else { return done("there is nothing in the picture") }
+        painter.image(name, data, picture.scale, done)
+    }
 }

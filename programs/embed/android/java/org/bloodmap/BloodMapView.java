@@ -17,6 +17,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.net.HttpURLConnection;
 import java.util.Arrays;
 import java.util.TreeMap;
 import java.util.function.Consumer;
@@ -64,9 +65,9 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         }
     }
 
-    private final String style;
+    private String style;
     private final JSONObject start = new JSONObject();
-    private final Painter painter = new Painter(this);
+    private final Painter painter = new Painter(this, getContext().getAssets());
     private final Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint words = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix lie = new Matrix();
@@ -85,6 +86,12 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     private Boolean usesGpu;
     private String credit = "";
     private Consumer<JSONArray> onTap;
+    private Runnable onOpen;
+    private Runnable onMove;
+    private Consumer<String> onTrouble;
+    private Consumer<HttpURLConnection> prepare;
+    /** Where to go once the map is open, null if nobody said so. */
+    private double[] early;
     private DoublePredicate step;
     private long began;
     private final TreeMap<Integer, Pin> pins = new TreeMap<>();
@@ -152,14 +159,58 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         usesGpu = uses;
     }
 
+    /**
+     * Has a last look at every connection before it goes out, for instance to add a key with `setRequestProperty`. Before
+     * the view is on screen. It is called on threads of the map's.
+     */
+    public void setPrepare(Consumer<HttpURLConnection> looks) {
+        prepare = looks;
+    }
+
+    /** The style is there, the first or another one. Changes of it are for here. */
+    public void setOnOpen(Runnable hears) {
+        onOpen = hears;
+    }
+
+    /** The view has changed. */
+    public void setOnMove(Runnable hears) {
+        onMove = hears;
+    }
+
+    /** The style cannot be used, and why. */
+    public void setOnTrouble(Consumer<String> hears) {
+        onTrouble = hears;
+    }
+
     /** Hears the features where somebody tapped, topmost first. */
     public void setOnTap(Consumer<JSONArray> hears) {
         onTap = hears;
     }
 
-    /** Changes the style, for instance {"do": "set_property", "layer": "water", "key": "fill-color", "value": "#48c"}. `done` hears what is wrong, or "". */
+    /**
+     * Shows another style where the map is by now. Until there is a picture of it the last one stays. Files that come with
+     * the app begin with file:///android_asset/.
+     */
+    public void setStyle(String style) {
+        this.style = style;
+        if (opened) painter.restyle(style);
+    }
+
+    /**
+     * Changes the style, once it is there, for instance {"do": "set_property", "layer": "water", "key": "fill-color",
+     * "value": "#48c"}. `done` hears what is wrong, or "".
+     */
     public void change(JSONObject what, Consumer<String> done) {
         painter.change(what, done);
+    }
+
+    /**
+     * Has `picture` be the icon `name` for the symbols and patterns of the style, as large as in the app. The style has to
+     * be there. `done` hears what is wrong, or "".
+     */
+    public void addImage(String name, Bitmap picture, Consumer<String> done) {
+        double ratio = picture.getDensity() == Bitmap.DENSITY_NONE ? 1 : picture.getDensity() / 160.0;
+        painter.image(name, picture, ratio, done);
     }
 
     /** The same as below for the middle of the lower edge of `view`. */
@@ -243,7 +294,12 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         double height = Math.ceil(h / density);
         if (!opened) {
             opened = true;
-            painter.open(style, start, drawsIdeographs, usesGpu, width, height, density);
+            try {
+                start.put("letters", true).put("eastern", drawsIdeographs);
+            } catch (JSONException e) {
+                throw new IllegalArgumentException(e);
+            }
+            painter.open(style, start, prepare, usesGpu, width, height, density);
             return;
         }
         painter.size(width, height, density);
@@ -257,7 +313,12 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
 
     @Override
     public void opened(double[] first) {
-        cam = first;
+        // Another style changes nothing about where the map is.
+        if (cam == null) cam = first;
+        double[] to = early;
+        early = null;
+        if (to != null) jumpTo(to[0], to[1], to[2], to[3], to[4]);
+        if (onOpen != null) onOpen.run();
     }
 
     @Override
@@ -288,6 +349,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     public void failed(String what) {
         credit = what;
         invalidate();
+        if (onTrouble != null) onTrouble.accept(what);
     }
 
     @Override
@@ -319,6 +381,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         removeCallbacks(rest);
         postDelayed(rest, 90);
         invalidate();
+        if (onMove != null) onMove.run();
     }
 
     private double round() {
@@ -360,20 +423,46 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         return cam == null ? 0 : cam[4];
     }
 
-    /** Turns and tilts the view. */
-    public void turnTo(double bearing, double pitch) {
-        if (cam == null) return;
+    /** Longitude, latitude, zoom, bearing and pitch of the view, null until the map is open. */
+    public double[] camera() {
+        return cam == null ? null : Arrays.copyOf(cam, 5);
+    }
+
+    /** Goes there at once. A map that is not open yet will open there. */
+    public void jumpTo(double longitude, double latitude, double zoom, double bearing, double pitch) {
+        double[] to = {longitude, latitude, zoom, bearing, pitch};
+        if (cam == null) {
+            early = to;
+            return;
+        }
+        step = null;
+        double[] c = cam.clone();
+        System.arraycopy(to, 0, c, 0, 5);
+        aim(c);
+    }
+
+    /** Glides there in so many seconds, or goes at once if the map is not open yet. */
+    public void easeTo(double longitude, double latitude, double zoom, double bearing, double pitch, double seconds) {
+        if (cam == null) {
+            jumpTo(longitude, latitude, zoom, bearing, pitch);
+            return;
+        }
         double[] from = cam.clone();
-        double by = (bearing - from[3] + 540) % 360 - 180;
+        double[] to = {longitude, latitude, zoom, from[3] + (bearing - from[3] + 540) % 360 - 180, pitch};
         run(t -> {
-            double k = Math.min(t / 0.4, 1);
+            double k = Math.min(t / Math.max(seconds, 0.001), 1);
             double s = k * k * (3 - 2 * k);
             double[] c = cam.clone();
-            c[3] = (from[3] + by * s + 360) % 360;
-            c[4] = from[4] + (pitch - from[4]) * s;
+            for (int i = 0; i < 5; i++) c[i] = from[i] + (to[i] - from[i]) * s;
+            c[3] = (c[3] + 360) % 360;
             aim(c);
             return k < 1;
         });
+    }
+
+    /** Turns and tilts the view. */
+    public void turnTo(double bearing, double pitch) {
+        if (cam != null) easeTo(cam[0], cam[1], cam[2], bearing, pitch, 0.4);
     }
 
     /** Let go in full swing, the map flies on for a while. */

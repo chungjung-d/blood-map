@@ -26,6 +26,10 @@ sleep 75
 "$adb" shell am start -W -S --es at 100.501,13.756 org.bloodmap.example/.MainActivity
 sleep 60
 "$adb" exec-out screencap -p >android-bangkok.png
+# Another style after ten seconds, which comes with the app.
+"$adb" shell am start -W -S --ez own true org.bloodmap.example/.MainActivity
+sleep 30
+"$adb" exec-out screencap -p >android-own.png
 "$adb" logcat -d -t 400 >android-log.txt
 "$adb" logcat -d -s blood-map >android-map.txt
 "$adb" logcat -d -b crash >android-crash.txt

@@ -23,6 +23,7 @@ final class Core {
     static native byte[] state(long map);
     static native byte[] find(long map, double x, double y);
     static native byte[] change(long map, byte[] what);
+    static native byte[] image(long map, byte[] name, byte[] picture, byte[] options);
     static native void draw(long map, double now, int margin, ByteBuffer pixels, int size);
 
     /** A context of OpenGL ES for the thread that calls, 0 if there is none. */

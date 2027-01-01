@@ -1,5 +1,6 @@
 package org.bloodmap;
 
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
 import android.os.Handler;
@@ -57,6 +58,8 @@ final class Painter {
     /** Pixels drawn beyond every edge of the view while it moves, for the view to move the picture by. */
     private static final double MARGIN = 64;
     private static final int AT_ONCE = 16;
+    /** How addresses of files begin that come with the app. */
+    private static final String ASSETS = "file:///android_asset/";
     /** Milliseconds after which a picture counts as slow, and is drawn with fewer pixels while the map turns. */
     private static final long SLOW = 45;
     /** If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to
@@ -79,10 +82,18 @@ final class Painter {
     /** Those that are not drawn yet. */
     private final ArrayDeque<String> letters = new ArrayDeque<>();
     private final Listener listener;
+    private final AssetManager assets;
     private final long started = SystemClock.uptimeMillis();
     private final Runnable turn = this::turn;
 
     private long map;
+    /** Whether its style is there, and how many maps there were before it. */
+    private boolean open;
+    private int past;
+    private JSONObject options;
+    /** Whether the graphics card was asked for, and what has a last look at what is fetched. */
+    private Boolean gpu;
+    private Consumer<HttpURLConnection> prepare;
     private double width;
     private double height;
     private double scale;
@@ -109,8 +120,9 @@ final class Painter {
     private int[] pins = {};
     private double[] places = {};
 
-    Painter(Listener listener) {
+    Painter(Listener listener, AssetManager assets) {
         this.listener = listener;
+        this.assets = assets;
         thread.start();
         work = new Handler(thread.getLooper());
     }
@@ -123,17 +135,50 @@ final class Painter {
         return new String(b, StandardCharsets.UTF_8);
     }
 
-    void open(String style, JSONObject options, boolean eastern, Boolean gpu, double width, double height, double scale) {
+    void open(String style, JSONObject options, Consumer<HttpURLConnection> prepare, Boolean gpu, double width, double height, double scale) {
         work.post(() -> {
-            if (!Boolean.FALSE.equals(gpu)) card = Card.open(gpu != null);
+            this.options = options;
+            this.prepare = prepare;
+            this.gpu = gpu;
+            hire();
             Log.i("blood-map", card == null ? "all cores draw" : "the graphics card draws");
-            try {
-                options.put("scale", scale).put("letters", true).put("eastern", eastern);
-            } catch (JSONException e) {
-                throw new IllegalArgumentException(e);
+            this.width = width;
+            this.height = height;
+            this.scale = scale;
+            begin(style);
+        });
+    }
+
+    private void hire() {
+        if (!Boolean.FALSE.equals(gpu)) card = Card.open(gpu != null);
+    }
+
+    private void begin(String style) {
+        try {
+            options.put("scale", scale);
+            if (cam != null) options.put("center", new JSONArray().put(cam[0]).put(cam[1])).put("zoom", cam[2]).put("bearing", cam[3]).put("pitch", cam[4]).put("roll", cam[5]);
+        } catch (JSONException e) {
+            throw new IllegalArgumentException(e);
+        }
+        map = Core.open(bytes(style), bytes(options.toString()));
+        resize(width, height, scale);
+    }
+
+    /** Has another style where the map is by now. */
+    void restyle(String style) {
+        work.post(() -> {
+            Core.free(map);
+            // What the card has is of the other map.
+            if (card != null) {
+                card.close();
+                card = null;
+                hire();
             }
-            map = Core.open(bytes(style), bytes(options.toString()));
-            resize(width, height, scale);
+            open = false;
+            past++;
+            waiting.clear();
+            letters.clear();
+            begin(style);
         });
     }
 
@@ -163,6 +208,17 @@ final class Painter {
     void change(JSONObject what, Consumer<String> done) {
         work.post(() -> {
             String wrong = text(Core.change(map, bytes(what.toString())));
+            dirty = true;
+            soon();
+            main.post(() -> done.accept(wrong));
+        });
+    }
+
+    void image(String name, Bitmap picture, double ratio, Consumer<String> done) {
+        work.post(() -> {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            picture.compress(Bitmap.CompressFormat.PNG, 100, out);
+            String wrong = text(Core.image(map, bytes(name), out.toByteArray(), bytes("{\"pixelRatio\": " + ratio + "}")));
             dirty = true;
             soon();
             main.post(() -> done.accept(wrong));
@@ -225,21 +281,21 @@ final class Painter {
             // The view may have moved on.
             if (!Core.wants(map, bytes(url))) continue;
             flying++;
+            int mine = past;
             net.execute(() -> {
                 int status = 0;
                 byte[] body = new byte[0];
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(15_000);
-                    c.setReadTimeout(30_000);
-                    status = c.getResponseCode();
-                    if (status / 100 == 2) {
-                        try (InputStream in = c.getInputStream()) {
-                            ByteArrayOutputStream out = new ByteArrayOutputStream();
-                            byte[] part = new byte[16_384];
-                            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
-                            body = out.toByteArray();
-                        }
+                    if (url.startsWith(ASSETS)) {
+                        body = all(assets.open(url.substring(ASSETS.length())));
+                        status = 200;
+                    } else {
+                        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                        c.setConnectTimeout(15_000);
+                        c.setReadTimeout(30_000);
+                        if (prepare != null) prepare.accept(c);
+                        status = c.getResponseCode();
+                        if (status / 100 == 2) body = all(c.getInputStream());
                     }
                 } catch (IOException | ClassCastException e) {
                     status = 0;
@@ -248,11 +304,20 @@ final class Painter {
                 byte[] got = body;
                 work.post(() -> {
                     flying--;
-                    Core.give(map, bytes(url), got, said);
+                    if (mine == past) Core.give(map, bytes(url), got, said);
                     fetch();
                     soon();
                 });
             });
+        }
+    }
+
+    private static byte[] all(InputStream from) throws IOException {
+        try (InputStream in = from) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] part = new byte[16_384];
+            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+            return out.toByteArray();
         }
     }
 
@@ -293,13 +358,14 @@ final class Painter {
         } catch (JSONException e) {
             return;
         }
-        if (cam == null) {
+        if (!open) {
             if (!state.optBoolean("open")) {
                 String what = state.optString("trouble");
                 if (!what.isEmpty()) main.post(() -> listener.failed(what));
                 return;
             }
-            double[] first = {state.optDouble("lng"), state.optDouble("lat"), state.optDouble("zoom"), state.optDouble("bearing"), state.optDouble("pitch"), state.optDouble("roll"), width, height};
+            open = true;
+            double[] first = cam != null ? cam : new double[] {state.optDouble("lng"), state.optDouble("lat"), state.optDouble("zoom"), state.optDouble("bearing"), state.optDouble("pitch"), state.optDouble("roll"), width, height};
             cam = first;
             dirty = true;
             main.post(() -> listener.opened(first.clone()));
