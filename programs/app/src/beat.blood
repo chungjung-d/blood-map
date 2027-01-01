@@ -1,0 +1,83 @@
+/// When the screen gets its next picture. It shows one at a time: more than that wait in line, each later than it has to
+/// be, and when the line is full the window waits as well, a whole second if nobody can see it.
+namespace bloodmap.app
+
+pub struct Beat {
+    /// Whether the system was asked to say when the screen is ready, and whether it ever did.
+    lit: bool
+    heard: bool
+    /// Whether the screen is ready for the next picture.
+    ready: bool
+    /// The line is full: it gets shorter when the screen goes without once.
+    full: bool
+    /// When it got the last one, in milliseconds, and how long to wait if the system stays silent.
+    last: f64
+    patience: f64
+}
+
+/// Milliseconds between pictures where the system does not say when to draw.
+const STEP: f64 = 8.0
+/// How long it may stay silent at first and at most. It does while the window is hidden.
+const SILENCE: f64 = 100.0
+const LONG_SILENCE: f64 = 1000.0
+/// Handing over a picture takes longer than this only if it has to wait for one of those in line.
+const WAIT: f64 = 3.0
+/// How long to go on listening once nothing moves any more.
+pub const LINGER: f64 = 200.0
+
+pub fn Beat.new() -> Beat { Beat { lit: false, heard: false, ready: true, full: false, last: -1.0e9, patience: SILENCE } }
+
+/// The system says that the screen is ready.
+pub fn Beat.tick(mut b: Beat) {
+    b.heard = true
+    b.ready = !b.full
+    b.full = false
+    b.patience = SILENCE
+}
+
+/// Whether a picture may go out at `now`.
+pub fn Beat.is_due(b: Beat, now: f64) -> bool {
+    if !b.lit || b.ready { return true }
+    now - b.last >= (if b.heard { b.patience } else { STEP })
+}
+
+/// A picture went out at `now`, which took `took` milliseconds. `lit` is whether more are likely to follow.
+pub fn Beat.sent(mut b: Beat, now: f64, took: f64, lit: bool) {
+    // Nobody seems to be looking: there is less and less of a hurry.
+    if b.lit && b.heard && !b.ready { b.patience = std.f64.min(b.patience * 2.0, LONG_SILENCE) }
+    b.last = now
+    b.lit = lit
+    b.ready = false
+    b.full = took > WAIT
+}
+
+/// Whether the system is still asked to say when the screen is ready.
+pub fn Beat.is_lit(b: Beat) -> bool { b.lit }
+
+test "one picture for every time the screen is ready" {
+    let b = Beat.new()
+    assert b.is_due(0.0)
+    b.sent(0.0, 1.0, true)
+    // Until the system is heard from the clock has to do.
+    assert !b.is_due(4.0) && b.is_due(8.0)
+    b.tick()
+    assert b.is_due(8.1)
+    b.sent(8.1, 1.0, true)
+    assert !b.is_due(20.0) && b.is_due(108.2)
+    // Hidden: the line is given more and more time to move.
+    b.sent(108.2, 1.0, true)
+    assert !b.is_due(300.0) && b.is_due(308.3)
+    b.sent(308.3, 1.0, true)
+    assert !b.is_due(700.0)
+    b.tick()
+    assert b.is_due(700.0)
+    // One that had to wait: the next one is left out.
+    b.sent(700.0, 8.0, true)
+    b.tick()
+    assert !b.is_due(708.0)
+    b.tick()
+    assert b.is_due(716.0)
+    // Nothing moves any more: what comes next goes out at once.
+    b.sent(716.0, 1.0, false)
+    assert b.is_due(716.1)
+}
