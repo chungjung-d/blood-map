@@ -1,10 +1,12 @@
 package org.bloodmap;
 
 import android.graphics.Bitmap;
+import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -28,6 +30,8 @@ final class Painter {
     /** A picture of the map, and what it shows. */
     static final class Shot {
         Bitmap picture;
+        /** What the picture is on, if the graphics card drew it. */
+        HardwareBuffer buffer;
         double[] cam;
         double margin;
         double scale;
@@ -89,6 +93,8 @@ final class Painter {
     private final ArrayDeque<Long> costs = new ArrayDeque<>();
     private boolean quick;
     private int flying;
+    /** Null without a graphics card. */
+    private Card card;
     private ByteBuffer pixels;
 
     Painter(Listener listener) {
@@ -105,8 +111,10 @@ final class Painter {
         return new String(b, StandardCharsets.UTF_8);
     }
 
-    void open(String style, JSONObject options, boolean eastern, double width, double height, double scale) {
+    void open(String style, JSONObject options, boolean eastern, Boolean gpu, double width, double height, double scale) {
         work.post(() -> {
+            if (!Boolean.FALSE.equals(gpu)) card = Card.open(gpu != null);
+            Log.i("blood-map", card == null ? "all cores draw" : "the graphics card draws");
             try {
                 options.put("scale", scale).put("letters", true).put("eastern", eastern);
             } catch (JSONException e) {
@@ -162,11 +170,23 @@ final class Painter {
         });
     }
 
+    /** `shot` is not on the screen any more. */
+    void done(Shot shot) {
+        if (shot.buffer == null) return;
+        shot.picture.recycle();
+        work.post(() -> {
+            if (card != null) card.done(shot.buffer);
+            else shot.buffer.close();
+        });
+    }
+
     void close() {
         net.shutdownNow();
         work.post(() -> {
             work.removeCallbacksAndMessages(null);
             Core.free(map);
+            if (card != null) card.close();
+            card = null;
             thread.quit();
         });
     }
@@ -268,7 +288,7 @@ final class Painter {
         boolean still = !moving && !more;
         boolean animated = state.optBoolean("moving");
         boolean same = last != null && Arrays.equals(last.cam, view);
-        boolean full = same && last.margin == 0 && last.scale == scale;
+        boolean full = same && (card != null || last.margin == 0) && last.scale == scale;
         int lacking = state.optInt("waiting");
         long rest = more || lacking > 0 ? drawn + cost * PATIENCE - SystemClock.uptimeMillis() : 0;
         if (dirty || animated || !same || (still && !full) || (news && rest <= 0)) draw(view, still, state);
@@ -290,26 +310,41 @@ final class Painter {
     }
 
     private void draw(double[] view, boolean still, JSONObject state) {
-        double margin = still ? 0 : MARGIN;
+        // For a card, pictures of another size are more work than the pixels that nobody sees.
+        double margin = still && card == null ? 0 : MARGIN;
         boolean pans = last == null || (last.cam[2] == view[2] && last.cam[3] == view[3] && last.cam[4] == view[4]);
         double fine = still || pans || cost < SLOW ? scale : Math.max(1, scale / 2);
         if (fine != scale) Core.size(map, (int) width, (int) height, fine);
         int w = (int) Math.round((width + margin * 2) * fine);
         int h = (int) Math.round((height + margin * 2) * fine);
-        int size = w * h * 4;
-        if (pixels == null || pixels.capacity() < size) pixels = ByteBuffer.allocateDirect(size);
         long start = SystemClock.uptimeMillis();
-        Core.draw(map, now(), (int) margin, pixels, size);
+        Shot shot = new Shot();
+        if (card != null) {
+            shot.buffer = card.draw(map, now(), (int) margin, w, h);
+            if (shot.buffer != null) shot.picture = Card.show(shot.buffer);
+            if (shot.picture == null) {
+                Log.w("blood-map", "the graphics card failed; all cores draw");
+                if (shot.buffer != null) shot.buffer.close();
+                shot.buffer = null;
+                card.close();
+                card = null;
+                Core.forget(map);
+            }
+        }
+        if (card == null) {
+            int size = w * h * 4;
+            if (pixels == null || pixels.capacity() < size) pixels = ByteBuffer.allocateDirect(size);
+            Core.draw(map, now(), (int) margin, pixels, size);
+            shot.picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            pixels.rewind();
+            pixels.limit(size);
+            shot.picture.copyPixelsFromBuffer(pixels);
+            pixels.clear();
+        }
         if (fine == scale) spend(SystemClock.uptimeMillis() - start);
         else Core.size(map, (int) width, (int) height, scale);
         dirty = news = false;
         drawn = SystemClock.uptimeMillis();
-        Shot shot = new Shot();
-        shot.picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        pixels.rewind();
-        pixels.limit(size);
-        shot.picture.copyPixelsFromBuffer(pixels);
-        pixels.clear();
         shot.cam = view;
         shot.margin = margin;
         shot.scale = fine;

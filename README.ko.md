@@ -27,8 +27,8 @@
 <a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="여섯 가지 스타일로 나눠 그린 맨해튼" width="100%"></a>
 
 - **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
-- **GPU로도 CPU로도 그립니다.** 웹 페이지와 맥의 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가 나눠
-  그립니다.
+- **GPU로도 CPU로도 그립니다.** 웹 페이지와 폰 앱, 맥의 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가
+  나눠 그립니다.
 - **여러 곳에서 돕니다.** 웹 페이지, macOS, Linux, Windows의 창과 그림 파일, 아이폰과 안드로이드 앱에서 쓸 수 있습니다.
 - **모두 직접 만들었습니다.** MapLibre를 쓰거나 감싸거나 옮긴 것이 아닙니다. 타일 해석, 표현식, 라벨 배치, 지형, 지구본,
   래스터라이저가 모두 이 저장소에 있습니다.
@@ -206,8 +206,8 @@ mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#ge
 - WebM의 VP8이 아닌 비디오와 비디오의 소리
 - 잘못된 스타일 거부. 표현식의 타입 오류까지 무엇이 틀렸는지 `Engine.notes`에 알려 주되, 그릴 수 있는 만큼은
   그립니다.
-- 어디서나 GPU로 그리기. 웹과 맥의 창에서는 평면 지도와 지구본, 지형을 GPU로 그리고, 드문 속성 몇 가지만 CPU로 그려서
-  얹습니다. 폰 앱과 Linux, Windows의 창, PNG는 아직 CPU로만 그립니다.
+- 어디서나 GPU로 그리기. 웹과 폰 앱, 맥의 창에서는 평면 지도와 지구본, 지형을 GPU로 그리고, 드문 속성 몇 가지만 CPU로
+  그려서 얹습니다. Linux와 Windows의 창, PNG는 아직 CPU로만 그립니다.
 
 ### 공식 테스트와 비교
 
@@ -236,7 +236,8 @@ MapLibre는 타일 경계에서 점선을 새로 시작하지만 여기서는 �
 [`programs/embed`](programs/embed)는 같은 지도를 다른 언어에서 부를 수 있게 만든 라이브러리이고, 웹, iOS,
 안드로이드용 뷰가 함께 있습니다. 그리기는 별도 스레드에서 하고, 새 그림이 나올 때까지는 마지막 그림을 옮기고
 돌리고 기울여서 손가락을 따라갑니다. 그러면 건물이 휘어 보이는 곳에서는, 새 그림이 빨리 나오는 한 그대로 둡니다.
-웹에서는 GPU가 있으면 WebGL 2로 그리고, 없으면 CPU로 워커 여러 개가 나눠 그립니다. 서버에 특별한 헤더를 설정할 필요는 없습니다.
+웹에서는 WebGL 2로, 앱에서는 OpenGL ES 3으로 GPU를 쓰고(안드로이드는 10부터), GPU가 없으면 스레드 여러 개가 나눠 그립니다.
+웹 서버에 특별한 헤더를 설정할 필요는 없습니다.
 
 Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
 [`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.

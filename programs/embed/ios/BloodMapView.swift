@@ -4,7 +4,13 @@
 //     map.start = .init(center: (126.978, 37.5665), zoom: 14)
 //
 // The map is drawn on a queue of its own. Until a new picture is there, the view moves, turns and tilts the last one.
+import CoreVideo
+import IOSurface
+import OpenGLES
+import OSLog
 import UIKit
+
+private let journal = Logger(subsystem: "org.bloodmap", category: "map")
 
 /// Calls into the library, with Swift's types.
 enum Core {
@@ -37,9 +43,118 @@ enum Core {
     }
 }
 
+private struct Trouble: Error { var what: String }
+
+/// What the library said last, `n` bytes.
+private func said(_ map: UInt64, _ n: UInt32) -> String {
+    var bytes = [UInt8](repeating: 0, count: Int(n))
+    map_answer(map, &bytes, bytes.count)
+    return String(decoding: bytes, as: UTF8.self)
+}
+
+/// Draws with the graphics card, on surfaces that the system shows without a copy. Only one queue may use it.
+private final class Card {
+    private struct Pane {
+        var surface: IOSurface
+        /// Keeps what the card knows of the surface.
+        var texture: CVOpenGLESTexture?
+        var name: GLuint = 0
+        var frame: GLuint = 0
+    }
+
+    private static let waste = UInt64(UInt(bitPattern: unsafeBitCast(glInvalidateFramebuffer as @convention(c) (GLenum, GLsizei, UnsafePointer<GLenum>?) -> Void, to: UnsafeRawPointer.self)))
+    private let context: EAGLContext
+    private let cache: CVOpenGLESTextureCache
+    private var panes: [Pane] = []
+
+    init?() {
+        var cache: CVOpenGLESTextureCache?
+        guard let context = EAGLContext(api: .openGLES3), CVOpenGLESTextureCacheCreate(nil, nil, context, nil, &cache) == kCVReturnSuccess, let cache else { return nil }
+        (self.context, self.cache) = (context, cache)
+    }
+
+    /// A picture of `map` that is in use until whoever shows it says otherwise.
+    func draw(_ map: UInt64, _ now: Double, _ margin: Double, _ w: Int, _ h: Int) throws -> IOSurface {
+        // The app may have a context of its own.
+        let before = EAGLContext.current()
+        guard EAGLContext.setCurrent(context) else { throw Trouble(what: "the context cannot be used") }
+        defer { EAGLContext.setCurrent(before) }
+        let pane = try pane(w, h)
+        let n = map_paint(map, now, UInt32(margin), pane.frame, Self.waste)
+        if n > 0 { throw Trouble(what: said(map, n)) }
+        // Whoever shows the picture does not know when the card is done with it.
+        glFinish()
+        #if targetEnvironment(simulator)
+        copy(pane)
+        #endif
+        let error = glGetError()
+        if error != GL_NO_ERROR { throw Trouble(what: "OpenGL says \(error)") }
+        pane.surface.incrementUseCount()
+        return pane.surface
+    }
+
+    /// One that is not on the screen.
+    private func pane(_ w: Int, _ h: Int) throws -> Pane {
+        panes.removeAll { p in
+            if p.surface.isInUse || (p.surface.width == w && p.surface.height == h) { return false }
+            drop(p)
+            return true
+        }
+        CVOpenGLESTextureCacheFlush(cache, 0)
+        if let free = panes.first(where: { !$0.surface.isInUse && $0.surface.width == w && $0.surface.height == h }) { return free }
+        var buffer: CVPixelBuffer?
+        let wishes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary, kCVPixelBufferOpenGLESCompatibilityKey: true] as CFDictionary
+        let made = CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, wishes, &buffer)
+        guard let buffer, let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { throw Trouble(what: "no surface (\(made))") }
+        var new = Pane(surface: surface as IOSurface)
+        #if targetEnvironment(simulator)
+        // There the card cannot draw on what the system shows.
+        glGenTextures(1, &new.name)
+        glActiveTexture(GLenum(GL_TEXTURE0))
+        glBindTexture(GLenum(GL_TEXTURE_2D), new.name)
+        glTexStorage2D(GLenum(GL_TEXTURE_2D), 1, GLenum(GL_RGBA8), GLsizei(w), GLsizei(h))
+        #else
+        let status = CVOpenGLESTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, GLenum(GL_TEXTURE_2D), GL_RGBA, GLsizei(w), GLsizei(h), GLenum(GL_BGRA_EXT), GLenum(GL_UNSIGNED_BYTE), 0, &new.texture)
+        guard let texture = new.texture else { throw Trouble(what: "the surface cannot be drawn on (\(status))") }
+        new.name = CVOpenGLESTextureGetName(texture)
+        #endif
+        // The buffer counts as a use as long as it is there. Only those who show it shall count.
+        new.surface.decrementUseCount()
+        glGenFramebuffers(1, &new.frame)
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), new.frame)
+        glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_2D), new.name, 0)
+        guard glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER)) == GLenum(GL_FRAMEBUFFER_COMPLETE) else {
+            drop(new)
+            throw Trouble(what: "the surface is not complete")
+        }
+        panes.append(new)
+        return new
+    }
+
+    private func drop(_ pane: Pane) {
+        var pane = pane
+        pane.surface.incrementUseCount()
+        glDeleteFramebuffers(1, &pane.frame)
+        if pane.texture == nil { glDeleteTextures(1, &pane.name) }
+    }
+
+    #if targetEnvironment(simulator)
+    private func copy(_ pane: Pane) {
+        let to = pane.surface
+        to.lock(options: [], seed: nil)
+        glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), pane.frame)
+        glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), GLint(to.bytesPerRow / 4))
+        glReadPixels(0, 0, GLsizei(to.width), GLsizei(to.height), GLenum(GL_BGRA_EXT), GLenum(GL_UNSIGNED_BYTE), to.baseAddress)
+        glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), 0)
+        to.unlock(options: [], seed: nil)
+    }
+    #endif
+}
+
 /// A picture of the map, and what it shows.
 private struct Shot {
-    var image: CGImage
+    /// A `CGImage`, or the `IOSurface` that the graphics card drew on.
+    var image: Any
     var cam: [Double]
     var margin: Double
     var round: Double
@@ -74,12 +189,21 @@ private final class Painter {
     private var quick = false
     private var waiting: [String] = []
     private var flying = 0
+    private var card: Card?
+    /// In the background nothing may use the graphics card, and nobody would see it.
+    private var asleep = false
     private let pen = Pen()
     /// Those that are not drawn yet.
     private var letters: [String] = []
     private var queued = false
     private let started = CACurrentMediaTime()
 
+    /// In the simulator the processor plays the graphics card, and takes far longer than all cores do without.
+    #if targetEnvironment(simulator)
+    private static let hasCard = false
+    #else
+    private static let hasCard = true
+    #endif
     private static let margin = 64.0
     private static let atOnce = 16
     private static let slow = 0.045
@@ -94,9 +218,11 @@ private final class Painter {
 
     deinit { map_free(map) }
 
-    func open(_ style: URL, _ start: BloodMapView.Start, _ eastern: Bool, _ size: (Double, Double, Double)) {
+    func open(_ style: URL, _ start: BloodMapView.Start, _ eastern: Bool, _ gpu: Bool?, _ size: (Double, Double, Double)) {
         queue.async { [self] in
             self.size = size
+            card = gpu ?? Self.hasCard ? Card() : nil
+            journal.notice("\(self.card == nil ? "all cores draw" : "the graphics card draws")")
             var options: [String: Any] = ["scale": size.2, "letters": true, "eastern": eastern]
             if let c = start.center { options["center"] = [c.longitude, c.latitude] }
             if let z = start.zoom { options["zoom"] = z }
@@ -115,6 +241,16 @@ private final class Painter {
             size = new
             dirty = true
             resize()
+            soon()
+        }
+    }
+
+    /// Returns when nothing is drawn any more.
+    func sleep() { queue.sync { asleep = true } }
+
+    func wake() {
+        queue.async { [self] in
+            asleep = false
             soon()
         }
     }
@@ -148,11 +284,7 @@ private final class Painter {
 
     private func resize(_ scale: Double? = nil) { map_size(map, UInt32(size.width), UInt32(size.height), scale ?? size.scale) }
 
-    private func answer(_ n: UInt32) -> String {
-        var bytes = [UInt8](repeating: 0, count: Int(n))
-        map_answer(map, &bytes, bytes.count)
-        return String(decoding: bytes, as: UTF8.self)
-    }
+    private func answer(_ n: UInt32) -> String { said(map, n) }
 
     private var now: Double { (CACurrentMediaTime() - started) * 1000 }
 
@@ -192,6 +324,7 @@ private final class Painter {
     }
 
     private func turn() {
+        if asleep { return }
         if let cam { map_look(map, cam[0], cam[1], cam[2], cam[3], cam[4], cam[5]) }
         // Work what came into the map, but let others be heard now and then.
         let start = CACurrentMediaTime()
@@ -226,7 +359,7 @@ private final class Painter {
         let view = Array(cam[0..<6]) + [size.width, size.height]
         let still = !moving && !more
         let animated = state["moving"] as? Bool ?? false
-        let full = seen.map { $0.cam == view && $0.scale == size.scale && $0.margin == 0 } ?? false
+        let full = seen.map { $0.cam == view && $0.scale == size.scale && (card != nil || $0.margin == 0) } ?? false
         let lacking = state["waiting"] as? Int ?? 0
         let rest = more || lacking > 0 ? drawn + cost * Self.patience - CACurrentMediaTime() : 0
         if dirty || animated || seen?.cam != view || (still && !full) || (news && rest <= 0) { draw(view, still, state) }
@@ -239,15 +372,21 @@ private final class Painter {
     }
 
     private func draw(_ view: [Double], _ still: Bool, _ state: [String: Any]) {
-        let margin = still ? 0 : Self.margin
+        // For a card, pictures of another size are more work than the pixels that nobody sees.
+        let margin = still && card == nil ? 0 : Self.margin
         // A picture that takes long is drawn with fewer pixels while the map turns or changes its size.
         let pans = seen.map { $0.cam[2..<6] == view[2..<6] } ?? true
         let scale = still || pans || cost < Self.slow ? size.scale : max(1, size.scale / 2)
         resize(scale)
         let (w, h) = (Int(((size.width + margin * 2) * scale).rounded()), Int(((size.height + margin * 2) * scale).rounded()))
         let start = CACurrentMediaTime()
-        var pixels = Data(count: w * h * 4)
-        pixels.withUnsafeMutableBytes { map_draw(map, now, UInt32(margin), $0.bindMemory(to: UInt8.self).baseAddress!, w * h * 4) }
+        var image: Any?
+        do { image = try card?.draw(map, now, margin, w, h) } catch {
+            journal.error("the graphics card failed; all cores draw: \((error as? Trouble)?.what ?? "", privacy: .public)")
+            card = nil
+            map_forget(map)
+        }
+        image = image ?? plain(margin, w, h)
         if scale == size.scale {
             cost = CACurrentMediaTime() - start
             costs = costs.suffix(4) + [cost]
@@ -258,12 +397,18 @@ private final class Painter {
         news = false
         drawn = CACurrentMediaTime()
         seen = (view, scale, margin)
-        guard let from = CGDataProvider(data: pixels as CFData),
-              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { return }
+        guard let image else { return }
         let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0)
         DispatchQueue.main.async { [drew] in drew?(shot) }
+    }
+
+    /// The map as all cores draw it.
+    private func plain(_ margin: Double, _ w: Int, _ h: Int) -> CGImage? {
+        var pixels = Data(count: w * h * 4)
+        pixels.withUnsafeMutableBytes { map_draw(map, now, UInt32(margin), $0.bindMemory(to: UInt8.self).baseAddress!, w * h * 4) }
+        guard let from = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 
@@ -283,6 +428,9 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     /// Whether the phone's fonts draw what China, Japan and Korea write, which is a lot to load. Before the view is on
     /// screen. Scripts whose letters a font has to put together are always drawn with them.
     public var drawsIdeographs = true
+    /// Whether the graphics card draws, with OpenGL ES, or all cores do. Before the view is on screen. Without this the
+    /// card does, but in the simulator.
+    public var usesGPU: Bool?
     /// Somebody tapped: the point, and the features there, topmost first.
     public var onTap: ((CGPoint, [[String: Any]]) -> Void)?
     /// The style cannot be used.
@@ -313,6 +461,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         isMultipleTouchEnabled = true
         accessibilityLabel = "Map"
         picture.anchorPoint = .zero
+        picture.isOpaque = true
         layer.addSublayer(picture)
         credit.font = .systemFont(ofSize: 10)
         credit.textColor = .darkGray
@@ -325,6 +474,9 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
             self?.setNeedsLayout()
             self?.onTrouble?($0)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(leaves), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(returns), name: UIApplication.willEnterForegroundNotification, object: nil)
+        if UIApplication.shared.applicationState == .background { painter.sleep() }
         for g in [UIPanGestureRecognizer(target: self, action: #selector(panned)), UIPinchGestureRecognizer(target: self, action: #selector(pinched)), UIRotationGestureRecognizer(target: self, action: #selector(turned))] {
             g.delegate = self
             addGestureRecognizer(g)
@@ -343,6 +495,10 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not there: make it with init(style:)") }
 
+    @objc private func leaves() { painter.sleep() }
+
+    @objc private func returns() { painter.wake() }
+
     override public func layoutSubviews() {
         super.layoutSubviews()
         let fits = credit.sizeThatFits(bounds.size)
@@ -352,7 +508,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         let size = (Double(bounds.width.rounded(.up)), Double(bounds.height.rounded(.up)), Double(window?.screen.scale ?? UIScreen.main.scale))
         if !opened {
             opened = true
-            painter.open(style, start, drawsIdeographs, size)
+            painter.open(style, start, drawsIdeographs, usesGPU, size)
         } else if let c = cam, c[6] != size.0 || c[7] != size.1 {
             painter.resize(size)
             aim(Array(c[0..<6]) + [size.0, size.1])
@@ -360,6 +516,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func show(_ shot: Shot) {
+        let old = seen
         seen = shot
         behind = shot.cam == cam ? nil : shot.when
         CATransaction.begin()
@@ -369,6 +526,8 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         picture.frame = CGRect(x: 0, y: 0, width: shot.cam[6] + shot.margin * 2, height: shot.cam[7] + shot.margin * 2)
         place()
         CATransaction.commit()
+        // The system counts for itself as long as it shows a surface.
+        (old?.image as? IOSurface)?.decrementUseCount()
         if credit.text != shot.credit {
             credit.text = shot.credit
             setNeedsLayout()

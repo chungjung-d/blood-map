@@ -65,7 +65,7 @@ priv fn towers() -> str {
 priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
 
 /// Pictures go to files that are named after `out`. There is one of `cards` if they are to be drawn with that as well.
-priv struct Album { out: str, cards: Vec<bloodmap.gl.Painter> }
+priv struct Album { out: str, cards: Vec<bloodmap.gl.Stage> }
 
 priv fn Album.save(mut a: Album, mut e: bloodmap.host.Engine, cam: bloodmap.scene.Camera, number: u64) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, image.Error, bloodmap.gl.Trouble } {
     let frame = e.render(cam)
@@ -96,7 +96,7 @@ priv fn apart(a: u32, b: u32) -> bool {
 
 priv fn run(d: Demo) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, std.sys.Fs, std.sys.Stdio } fails { bloodmap.gl.Trouble, std.json.Bad, bloodmap.style.Error, bloodmap.host.LoadError, bloodmap.host.ControlError, std.sys.IoError, image.Error } {
     let album = Album { out: d.out.clone(), cards: [] }
-    if d.gpu { album.cards.push(bloodmap.gl.Painter.new(false)?) }
+    if d.gpu { album.cards.push(bloodmap.gl.Stage.new(4, false)?) }
     let e = bloodmap.host.Engine.around("", bloodmap.style.read(std.bytes.of_str(STYLE))?)
     let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.55, zoom: 11.0, width: 800, height: 600, scale: 2.0 }
 

@@ -16,15 +16,20 @@ until [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do slee
 "$adb" install "$1"
 "$adb" shell ping -c 2 tiles.openfreemap.org || true
 "$adb" logcat -c
-"$adb" shell am start -W org.bloodmap.example/.MainActivity
+"$adb" shell am start -W --ez gpu true org.bloodmap.example/.MainActivity
 sleep 60
 "$adb" exec-out screencap -p >android-flat.png
-"$adb" shell am start -W -S --ez tilted true org.bloodmap.example/.MainActivity
-sleep 45
+"$adb" shell am start -W -S --ez gpu true --ez tilted true org.bloodmap.example/.MainActivity
+sleep 75
 "$adb" exec-out screencap -p >android-tilted.png
-# Here the phone's fonts have to put letters together.
+# Here the phone's fonts have to put letters together, and the view says itself what draws.
 "$adb" shell am start -W -S --es at 100.501,13.756 org.bloodmap.example/.MainActivity
-sleep 30
+sleep 60
 "$adb" exec-out screencap -p >android-bangkok.png
 "$adb" logcat -d -t 400 >android-log.txt
+"$adb" logcat -d -s blood-map >android-map.txt
+"$adb" logcat -d -b crash >android-crash.txt
 "$adb" emu kill
+# Nothing may have gone down, and the graphics card has to have drawn where it was asked to.
+if grep org.bloodmap android-crash.txt; then exit 1; fi
+if [ "$(grep -c "the graphics card draws" android-map.txt)" != 2 ] || grep "failed" android-map.txt; then exit 1; fi

@@ -420,7 +420,8 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     out.ink(if ramped { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: opacity.fixed } } else { faded(tint.fixed, opacity.fixed) })
     out.four(width.fixed, gap.fixed, offset.fixed, blur.fixed)
     out.four(match props.text("line-cap", "butt", 0, w.nowhere) {
-        "square" => 1.0
+        // Dashes stay as long as they are asked to be.
+        "square" if dash.is_empty() => 1.0
         "round" => 2.0
         _ => 0.0
     }, match props.text("line-join", "miter", 0, w.nowhere) {

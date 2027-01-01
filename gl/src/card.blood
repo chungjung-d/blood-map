@@ -53,10 +53,10 @@ struct Thing {
 @derive(Copy)
 struct Sheet { texture: u32, frame: u32 }
 
-/// Something to draw on with several samples to a pixel, and the picture that what was drawn is put together in. `under`
+/// Something to draw on with so many samples to a pixel, and the picture that what was drawn is put together in. `under`
 /// is for what was there before.
 @derive(Copy)
-struct Surface { width: i32, height: i32, frame: u32, color: u32, depth: u32, drawn: Sheet, under: Option<Sheet>, last: u64 }
+struct Surface { width: i32, height: i32, frame: u32, color: u32, depth: u32, drawn: Sheet, under: Option<Sheet>, samples: i32, last: u64 }
 
 /// A program, and where its numbers go.
 @derive(Copy)
@@ -83,12 +83,20 @@ pub struct Card {
     /// A shape with no points, for programs that know theirs, and a picture of one pixel, for slots that nothing is in.
     empty: u32
     blank: u32
+    /// How many samples there are to a pixel, and how many there may be.
     samples: i32
+    most: i32
     /// How many times sharper pictures seen at an angle may get, 0 if the card cannot.
     sharp: i32
     /// How many pictures there were.
     turns: u64
 }
+
+/// How many samples to a pixel are enough on a fine screen, whose pixels are small.
+const ENOUGH: i32 = 2
+
+/// Gets ready for a screen with `scale` pixels to a CSS pixel.
+fn Card.suit(mut c: Card, scale: f64) { c.samples = if scale >= 2.0 { std.num.min(c.most, ENOUGH) } else { c.most } }
 
 /// A card for the context that is current. With `es` that is one of OpenGL ES. `samples` is how many there should be to a
 /// pixel, 0 for hard edges.
@@ -113,8 +121,10 @@ pub fn Card.new(es: bool, samples: i32) -> Card needs { Gl } {
     let _ = Gl.get_error()
     let sharp: [i32; 1] = [0]
     Gl.get_integers(MOST_ANISOTROPY, mut sharp)
+    // Some tell how far they would go, and then do not.
+    if sharp[0] > 0 { Gl.texture_set(TEXTURE_2D, ANISOTROPY, 1) }
     if Gl.get_error() != 0 { sharp[0] = 0 }
-    Card { sources, programs, things: Map.new(), surfaces: Map.new(), empty, blank, samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
+    Card { sources, programs, things: Map.new(), surfaces: Map.new(), empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
 }
 
 fn log_of(text: [u8], size: i32) -> str { std.text.from_utf8_lossy(text[0..std.num.clamp(size, 0, text.len().to_i32()).to_u64()]) }
@@ -266,16 +276,16 @@ fn Card.drop(mut c: Card, id: u32) needs { Gl } {
 /// Something to draw picture `key` on, which is made if it is not there. Only the pictures that are not drawn aside have
 /// a depth.
 fn Card.surface(mut c: Card, key: u64, width: i32, height: i32) -> Surface needs { Gl } fails { Trouble } {
+    let aside = key >= ASIDE
+    let samples = if aside && width.to_i64() * height.to_i64() > FINE { std.num.min(c.samples, ENOUGH) } else { c.samples }
     if c.surfaces.get_cloned(key) is .Some(s) {
-        if s.width == width && s.height == height {
+        if s.width == width && s.height == height && s.samples == samples {
             c.surfaces.insert(key, Surface { last: c.turns, ..s })
             return s
         }
         c.forget(key)
     }
-    let aside = key >= ASIDE
-    let samples = if aside && width.to_i64() * height.to_i64() > FINE { std.num.min(c.samples, 2) } else { c.samples }
-    let s = Surface { width, height, frame: 0, color: 0, depth: 0, drawn: Sheet { texture: 0, frame: 0 }, under: .None, last: c.turns }
+    let s = Surface { width, height, frame: 0, color: 0, depth: 0, drawn: Sheet { texture: 0, frame: 0 }, under: .None, samples, last: c.turns }
     Gl.gen_stores(1, mut s.color)
     Gl.bind_store(STORE, s.color)
     Gl.store_samples(STORE, samples, RGBA8, width, height)

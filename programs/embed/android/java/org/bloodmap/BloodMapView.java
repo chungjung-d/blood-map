@@ -1,6 +1,7 @@
 package org.bloodmap;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -48,6 +49,8 @@ public final class BloodMapView extends View implements Painter.Listener {
     private static final long LATE = 100;
     private boolean opened;
     private boolean drawsIdeographs = true;
+    /** Null is for the view to say. */
+    private Boolean usesGpu;
     private String credit = "";
     private Consumer<JSONArray> onTap;
     private DoublePredicate step;
@@ -104,6 +107,14 @@ public final class BloodMapView extends View implements Painter.Listener {
         drawsIdeographs = draws;
     }
 
+    /**
+     * Whether the graphics card draws, which takes Android 10, or all cores do. Before the view is on screen. Without
+     * this the card does, unless it is an emulator's that the processor plays.
+     */
+    public void setUsesGpu(boolean uses) {
+        usesGpu = uses;
+    }
+
     /** Hears the features where somebody tapped, topmost first. */
     public void setOnTap(Consumer<JSONArray> hears) {
         onTap = hears;
@@ -128,7 +139,7 @@ public final class BloodMapView extends View implements Painter.Listener {
         double height = Math.ceil(h / density);
         if (!opened) {
             opened = true;
-            painter.open(style, start, drawsIdeographs, width, height, density);
+            painter.open(style, start, drawsIdeographs, usesGpu, width, height, density);
             return;
         }
         painter.size(width, height, density);
@@ -147,7 +158,10 @@ public final class BloodMapView extends View implements Painter.Listener {
 
     @Override
     public void drew(Painter.Shot shot) {
+        Painter.Shot old = seen;
         seen = shot;
+        // The system may be at the picture before the last one still.
+        if (old != null && old.buffer != null) postOnAnimation(() -> postOnAnimation(() -> postOnAnimation(() -> painter.done(old))));
         behind = Arrays.equals(shot.cam, cam) ? 0 : shot.when;
         credit = shot.credit;
         invalidate();
@@ -170,7 +184,9 @@ public final class BloodMapView extends View implements Painter.Listener {
             float[] v = new float[9];
             for (int i = 0; i < 9; i++) v[i] = (float) (m[i] / m[8] * (i % 3 < 2 ? 1 / seen.scale : 1) * (i < 6 ? density : 1));
             lie.setValues(v);
-            canvas.drawBitmap(seen.picture, lie, smooth);
+            // For a picture of the whole app nobody may have asked the card.
+            Bitmap shown = seen.buffer != null && !canvas.isHardwareAccelerated() ? seen.picture.copy(Bitmap.Config.ARGB_8888, false) : seen.picture;
+            canvas.drawBitmap(shown, lie, smooth);
         }
         float wide = words.measureText(credit);
         float pad = (float) (3 * density);

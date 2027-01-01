@@ -246,7 +246,7 @@ void main() {
         if (S[3].x > 1.5 && best < 0.0) {
             float r = length(vec2(best / page, off));
             full = min(full, cover(r, size.x, max(across, ahead)));
-        } else full *= clamp((best + (S[3].x == 1.0 ? size.x * page : 0.0)) / (ahead * page) + 0.5, 0.0, 1.0);
+        } else full *= clamp(best / (ahead * page) + 0.5, 0.0, 1.0);
         // Too fine to tell apart they are as faint as they are sparse.
         float fine = smoothstep(0.35, 0.6, ahead * page / S[4].y);
         if (fine > 0.0) full = mix(full, whole * S[4].z, fine);

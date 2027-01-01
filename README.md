@@ -27,8 +27,8 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 <a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="Manhattan in six styles, one next to the other" width="100%"></a>
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
-- **On the GPU or the CPU.** Web pages, and the window on a Mac, draw with the graphics card where there is one.
-  Everywhere else several threads share the work.
+- **On the GPU or the CPU.** Web pages, the apps, and the window on a Mac draw with the graphics card where there is
+  one. Everywhere else several threads share the work.
 - **In many places.** Web pages, a window or a picture on macOS, Linux and Windows, and apps for iPhones and Android.
 - **All of it is here.** It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and
   rasterizer are its own.
@@ -214,8 +214,8 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Drawing on a GPU everywhere. In web pages and in the window on a Mac it draws flat maps, globes and terrain, and only a
-  few rare properties are painted on the CPU and shown by it. The phone apps, the window on Linux and Windows and the
+- Drawing on a GPU everywhere. In web pages, in the apps and in the window on a Mac it draws flat maps, globes and
+  terrain, and only a few rare properties are painted on the CPU and shown by it. The window on Linux and Windows and the
   pictures do without it for now.
 
 ### Compared with the reference
@@ -290,8 +290,8 @@ responsive, `Engine.wants` says what a view still lacks and `Engine.accept` take
 [`programs/embed`](programs/embed) is the same map as a library for other languages, with a view for each place it
 goes to. All of them draw on a thread of their own. Until the next picture is there they move, turn and tilt the last
 one, or leave it as it is where that would bend buildings and the next is not far.
-Web pages use the graphics card through WebGL 2 where there is one. Where there is none, several threads draw the map
-together; that takes no special headers from the server.
+Web pages use the graphics card through WebGL 2, the apps through OpenGL ES 3; on Android that takes version 10. Where
+there is none several threads draw the map together, which takes no special headers from a web server.
 
 ```swift
 let map = BloodMapView(style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
@@ -330,7 +330,7 @@ tile ──┘      │                   (soft.Cpu)
 | `bloodmap.gfx` | the list of drawing commands, and the service that draws one |
 | `bloodmap.soft` | the renderer that comes with it: bands of rows on all cores, exact area coverage |
 | `bloodmap.card` | what a graphics card is told instead: which shapes to keep, and in a few hundred numbers how to draw them |
-| `bloodmap.gl` | carries that out with OpenGL. `programs/embed/web/gl.mjs` does the same with WebGL |
+| `bloodmap.gl` | carries that out with OpenGL, or OpenGL ES on phones. `programs/embed/web/gl.mjs` does the same with WebGL |
 | `bloodmap.host` | the engine around it: loading, caching, changing a map while it runs |
 | `bloodmap.web` | bytes over HTTP |
 

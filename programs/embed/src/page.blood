@@ -28,6 +28,8 @@ pub struct Page {
     /// What a graphics card was told to keep and to draw, if there is one.
     stock: bloodmap.scene.Stock
     orders: bloodmap.card.Orders
+    /// Who draws with a card that needs nobody else to be told.
+    cards: Vec<bloodmap.gl.Painter>
     /// What others that draw it have been sent, and the last of that.
     sent: bloodmap.gfx.Sent
     mail: Vec<u32>
@@ -87,6 +89,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         list: bloodmap.gfx.List.new(0, 0)
         stock: bloodmap.scene.Stock.new()
         orders: bloodmap.card.Orders.new()
+        cards: []
         sent: bloodmap.gfx.Sent.new()
         mail: []
         trouble: ""
@@ -258,8 +261,7 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
-    let (r, g, b) = beyond(e.world.roundness(cam))
-    e.world.order(cam, bloodmap.color.Rgba { r: r.to_f64() / 255.0, g: g.to_f64() / 255.0, b: b.to_f64() / 255.0, a: 1.0 }, mut p.stock, mut p.orders)
+    e.world.order(cam, paper(e.world.roundness(cam)), mut p.stock, mut p.orders)
     // What the card cannot draw is drawn here.
     for (id, list) in move std.mem.take(mut p.orders.rest) {
         let f = bloodmap.soft.picture(list, e.world.assets)
@@ -269,10 +271,31 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
     p.engine = .Some(move e)
 }
 
+/// The same as `draw` with the context of OpenGL ES that is current, into its frame `into`. The answer is empty, or what is wrong.
+/// `waste` is that of `bloodmap.gl.Painter.draw`.
+pub fn Page.paint(mut p: Page, now: f64, margin: u64, into: u32, waste: [u32] -> ()) -> str needs { std.tasks.Tasks, bloodmap.gl.Gl } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return "there is no map" }
+    let cam = p.cam.grown(margin)
+    e.trim(cam)
+    e.tick(now + 1.0)
+    e.world.rehearse(cam)
+    if p.cards.is_empty() { p.cards.push(bloodmap.gl.Painter.new(true, 4)) }
+    let wrong = ""
+    p.cards[0].draw(e.world, cam, paper(e.world.roundness(cam)), waste) catch { t => wrong = t.what }
+    if wrong.is_empty() { p.cards[0].show(into, true) }
+    p.engine = .Some(move e)
+    wrong
+}
+
 /// The colour around the map: paper around a flat one, the dark of space around a globe.
 priv fn beyond(roundness: f64) -> (u8, u8, u8) {
     let t = std.f64.clamp(roundness, 0.0, 1.0)
     ((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8())
+}
+
+priv fn paper(roundness: f64) -> bloodmap.color.Rgba {
+    let (r, g, b) = beyond(roundness)
+    bloodmap.color.Rgba { r: r.to_f64() / 255.0, g: g.to_f64() / 255.0, b: b.to_f64() / 255.0, a: 1.0 }
 }
 
 /// How a map is doing.

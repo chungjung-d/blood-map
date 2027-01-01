@@ -12,8 +12,9 @@ clang=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-andr
 rm -rf "$out/classes" "$out/apk"
 mkdir -p "$out/classes" "$out/apk/lib/arm64-v8a"
 cd "$here/../../.."
-blood build --release bloodmap.embed --target android-arm64 --emit cdylib --emit-header "$out/bloodmap.h" -o "$out/apk/lib/arm64-v8a/libbloodmap.so"
-"$clang" -O2 -shared -fPIC -Wl,-z,max-page-size=16384 -I"$out" "$here/jni.c" -L"$out/apk/lib/arm64-v8a" -lbloodmap -o "$out/apk/lib/arm64-v8a/libbloodmap_jni.so"
+blood build --release bloodmap.embed --target android-arm64 --emit staticlib --emit-header "$out/bloodmap.h" -o "$out/libbloodmap.a"
+"$clang" -O2 -shared -fPIC -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--wrap=getauxval -I"$out" "$here/jni.c" "$out/libbloodmap.a" \
+  -lGLESv3 -lEGL -landroid -llog -lm -ldl -o "$out/apk/lib/arm64-v8a/libbloodmap_jni.so"
 javac -Xlint:-options -source 11 -target 11 -classpath "$platform" -d "$out/classes" $(find "$here/java" -name '*.java')
 "$tools/d8" --release --min-api 28 --lib "$platform" --output "$out/apk" $(find "$out/classes" -name '*.class')
 "$tools/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" -o "$out/plain.apk"
