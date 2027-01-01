@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: [programs/embed/**, .github/**]
+    paths: [programs/app/**, programs/embed/**, .github/**]
   workflow_dispatch:
 
 permissions:
