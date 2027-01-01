@@ -21,8 +21,9 @@ const FILES = {
   }),
   '/land.json': JSON.stringify({ type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } }),
 }
-const server = createServer(async ({ url }, res) => {
-  const body = FILES[url] ?? (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
+const server = createServer(async ({ url, headers }, res) => {
+  const kept = url === '/kept/land.json' && headers['x-key'] === 'a' && FILES['/land.json']
+  const body = kept || FILES[url] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
   res.writeHead(body ? 200 : 404, { 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
 })
 await new Promise(done => server.listen(0, done))
@@ -133,9 +134,59 @@ async function tries(page, gpu) {
 
   const used = await page.evaluate(() => window.used)
   assert.ok(used.busy > 0 && (gpu || !used.gpu))
+
+  // Another style, one of the page's own this time, with an icon of its own, where the map is by now.
+  await page.evaluate(async () => {
+    map.jumpTo({ center: [45, 0], zoom: 1 })
+    window.opened = 0
+    map.addEventListener('open', async () => {
+      window.opened++
+      const ink = Object.assign(document.createElement('canvas'), { width: 40, height: 40 })
+      const pen = ink.getContext('2d')
+      pen.fillStyle = '#ffff00'
+      pen.fillRect(0, 0, 40, 40)
+      await map.addImage('box', await new Promise(done => ink.toBlob(done)))
+    })
+    map.setStyle({
+      version: 8, center: [0, 0], zoom: 5,
+      sources: { land: { type: 'geojson', data: 'land.json' }, here: { type: 'geojson', data: { type: 'Point', coordinates: [45, 0] } } },
+      layers: [
+        { id: 'sea', type: 'background', paint: { 'background-color': '#ffffff' } },
+        { id: 'land', type: 'fill', source: 'land', paint: { 'fill-color': '#00ffff' } },
+        { id: 'box', type: 'symbol', source: 'here', layout: { 'icon-image': 'box' } },
+      ],
+    })
+    // That waits for the style.
+    await map.change({ do: 'set_property', layer: 'sea', key: 'background-color', value: '#808080' })
+  })
+  assert.deepEqual((await view()).center, [45, 0])
+  close(await colour(200, 150), [255, 255, 0], 40)
+  close(await colour(260, 150), [0, 255, 255], 40)
+  close(await colour(20, 150), [128, 128, 128], 40)
+  assert.equal(await page.evaluate(() => window.opened), 1)
+  assert.match(await page.evaluate(() => map.addImage('no', new Uint8Array(9)).catch(e => e.message)), /no/)
   await page.evaluate(() => map.remove())
   assert.equal(await page.evaluate(() => document.querySelector('#map').children.length), 0)
   return `${used.gpu ? 'a graphics card' : 'the processor'} draws, ${used.threads} threads`
+}
+
+/** A page that says what is fetched, for a server that wants a key. */
+async function keys(page) {
+  await page.goto(home)
+  const asked = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const asked = []
+    const request = url => {
+      asked.push(new URL(url).pathname)
+      return url.endsWith('land.json') ? { url: 'kept/land.json', headers: { 'x-key': 'a' } } : undefined
+    }
+    window.map = new BloodMap(document.querySelector('#map'), { style: 'style.json', request })
+    await map.ready
+    await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || done()))
+    return asked
+  })
+  assert.deepEqual(asked, ['/style.json', '/land.json'])
+  assert.equal(await page.evaluate(() => map.featuresAt(300, 150).then(all => all.length)), 1)
 }
 
 /** Two fingers, as Chrome lets one send them. */
@@ -174,6 +225,7 @@ for (const name of process.argv.slice(2)) {
     assert.deepEqual(wrong, [])
     await page.close()
   }
+  await keys(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }
