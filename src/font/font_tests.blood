@@ -1,0 +1,102 @@
+/// Fonts for tests, small enough to have here.
+namespace bloodmap.font
+
+/// A square of half an em as the letter A, and the same one 100 units to the right and 250 up as B: as WOFF, and as
+/// WOFF 2 with outlines written the other way.
+const SQUARES: [str; 6] = [
+    "d09GRgABAAAAAAI0AAoAAAAAAlgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAABaAAAACQAAABgQThB3mNtYXAAAAGYAAAALAAAADQADACVZ2x5ZgAAAcwAAAAqAAAAKindNi9oZWFkAAAA9A"
+    "AAADYAAAA2MCjL4GhoZWEAAAEsAAAAHwAAACQFegJcaG10eAAAAYwAAAAMAAAADAcIAGRsb2NhAAABxAAAAAgAAAAIAAwAFW1heHAAAAFMAAAAGgAAACAABwALbmFtZQAAAfgAAAAtAAAAPACZXMhw"
+    "b3N0AAACKAAAAAwAAAAgAAMAAAABAAAAAQAAVKFUh18PPPUAAwPoAAAAAOddRAkAAAAA511ECQAAAAACWALuAAAAAwACAAAAAAAAeJxjYGRgYFb4b8HAwLSHgYEhhSmCASiCApgBSkkC3AB4nGNgZG"
+    "BgYGZgYWAEYyYGZMDIwAgAAZgAEwAAeJxjYGaKYJzAwMrAwkAYMCJz7IEASDkyOOFUr8DAAACMsAKYAfQAAAJYAAACvABkeJxjYGBgYmBgYAZiESDJCKZZGBSANAsQgvhO//8DScf///8fAPMZAFKo"
+    "Bp4AAAAAAAwAFQABAAAAAAH0AfQAAwAAMREhEQH0AfT+DP//AGQA+gJYAu4ABwABAGQA+gAAeJxjYGBgYTBjYGQAAUYwDWEzgXnMDIwsnECaCQghbBCLJSSIIYQhCAAWLwG+AAAAeJxjYGbACwAAfQ"
+    "AE"
+]
+const SQUARES_2: [str; 3] = [
+    "d09GMgABAAAAAAEEAAoAAAAAAlgAAAC8AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAosSAE2AiQDDAsIAAQgBTwHIBu9AQCeBbk5uTohpnkV/S7x/Pf3vmufc1PL+BOKdqB06ywRr2bJ+KfU5s"
+    "GCdJf/9TjVdecB16pEjDjTS3SKDrAxNjxugxp1XSdzBhlgX4VDR56ZQKGxqwW7hgnDEBz9w+G//3cB0GAewcAcFrEKyL+RXiuz2YwF8ehrgkdfdV0LwsnT2ZsNXuz+hA8nS+3/AlqB0JOoZzyWAgDo"
+    "zKhr6tmjoA0xRAGACIY9AREElIiWsSRKbVT4OD917lQDAAA="
+]
+
+/// A circle half an em across as the letter A, as a PostScript program.
+const CIRCLE: [str; 3] = [
+    "d09GMk9UVE8AAAEgAAkAAAAAAkwAAADbAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAADVQGYAA0ATYCJAMIBAYFPAcgG6sBGC4LzENLztuWMG9oU8tUWOPi6ENE0H6/2XuHajTvJA9NtHlrHjKZ2IkeP9"
+    "Lo+/0B+n2C4/gq7z/2O4KoC1kTIHggKuB/0MHxiC5w1DCGQCGwOMCgFsDAwQRTokaScijJwM3N33+3PQ/cvAwPMKMkdfXv/r8vjf8G1YRGbeKmcNFE/ZqykEdtqhSwlYUdO/qmQEGDUY1gVDWFqgp2"
+    "/msJfIWnRzgbWP92zRu8ZheL0srRKCA0U/9STnGdlgAASlqUU9iloFoTEEFAEdFI7RJFOaXUw32HFmwAAAAA"
+]
+
+/// What it takes to write हिन्दी, out of Noto Sans Devanagari (Copyright 2022 The Noto Project Authors, SIL Open Font
+/// License 1.1).
+const HINDI: [str; 20] = [
+    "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"
+]
+
+priv fn font(parts: [str]) -> Vec<u8> fails { std.Malformed } { unpacked(std.enc.base64_decode_vec(std.bytes.of_str(std.text.join([p.clone() for p in parts], "")), .Standard)?) }
+
+priv fn shape_of(bytes: [u8], t: str) -> Drawn fails { std.Malformed } {
+    let got = groups(bytes, 0, .None, [t.clone()])
+    got[0].clone() ?? { fail std.Malformed { at: 0 } }
+}
+
+test "web fonts become fonts" {
+    for bytes in [font(SQUARES)?, font(SQUARES_2)?] {
+        let a = shape_of(bytes, "A")?
+        let b = shape_of(bytes, "B")?
+        // 12 pixels to half an em, and B begins 2.4 to the right and 6 up.
+        assert a.w == 12 && a.h == 12 && a.left == 0 && std.f64.abs(a.advance - 14.4) < 0.001
+        assert b.left == 2 && b.top == a.top + 6 && std.f64.abs(b.advance - 16.8) < 0.001
+        assert groups(bytes, 0, .None, ["C"])[0].is_none()
+    }
+}
+
+test "outlines that are programs" {
+    let d = shape_of(font(CIRCLE)?, "A")?
+    assert d.w == 12 && d.h == 12
+    // The middle is inside, and the corners are not.
+    assert d.dist[9 * 18 + 9] == 255 && d.dist[4 * 18 + 4] < 191 && d.dist[9 * 18 + 2] < 191 && d.dist[9 * 18 + 4] > 191
+}
+
+test "the letters of a syllable find their places" {
+    let bytes = font(HINDI)?
+    let face = text.font.Face.from_bytes(bytes)?
+    let word: [u32; 6] = [0x939, 0x93f, 0x928, 0x94d, 0x926, 0x940]
+    let parts = bloodmap.script.pieces(word)
+    assert parts.len() == 2 && parts[0].to == 2
+    let .Some(script) = parts[0].script else { fail std.Malformed { at: 0 } }
+    let setter = Setter.new(face, Tables.of(face), script)
+    // The sign for i goes in front of its letter, and the first of two consonants loses its stem.
+    assert shown(setter.set(word[0..2], script, false) ?? []) == [(13, 0, 0, 259), (5, 0, 0, 531)]
+    assert shown(setter.set(word[2..6], script, true) ?? []) == [(7, 0, 0, 309), (3, 0, 0, 531), (2, 0, 0, 259)]
+    assert setter.set([0x915], script, false).is_none()
+}
+
+/// The glyphs of a run, with how far each is moved and how wide it is.
+priv fn shown(run: Vec<Letter>) -> Vec<(u32, i64, i64, i64)> { [(l.id, l.x, l.y, l.advance) for l in run] }
+
+test "damaged fonts are no fonts" {
+    let whole = std.enc.base64_decode_vec(std.bytes.of_str(std.text.join([p.clone() for p in HINDI], "")), .Standard)?
+    for i in 0..40u64 {
+        let bytes = whole.clone()
+        bytes[40 + i * 37 % (whole.len() - 40)] = (i * 91 % 256).to_u8()
+        if i % 2 == 0 { bytes.truncate(whole.len() * i / 40) }
+        let _ = groups(unpacked(move bytes), 0, bloodmap.script.script_of(0x939), ["हि", "न्दी"])
+    }
+}

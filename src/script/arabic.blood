@@ -30,7 +30,7 @@ const SHAPES: [(u32, u32, bool); 80] = [
 
 const LAM: u32 = 0x644
 const TATWEEL: u32 = 0x640
-const JOINER: u32 = 0x200d
+const ZWJ: u32 = 0x200d
 /// Marks a lam and an alef that became one.
 const WITH_LAM: u32 = 0x10000
 
@@ -49,7 +49,7 @@ priv fn shapes_of(c: u32) -> Option<(u32, bool)> {
 
 /// Whether `c` reaches out to the letter after it, and to the one before.
 priv fn joins(c: u32) -> (bool, bool) {
-    if c == TATWEEL || c == JOINER { return (true, true) }
+    if c == TATWEEL || c == ZWJ { return (true, true) }
     if shapes_of(c) is .Some((_, all)) { (all, true) } else { (false, false) }
 }
 

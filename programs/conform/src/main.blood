@@ -24,7 +24,9 @@ priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
         let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
         for u0 in urls {
             let u = u0.replace("http://localhost:2900/", "local://")
-            let path = if u.starts_with("local://") { "$root/${u[8..]}".replace("%20", " ").replace("%2C", ",") } else { u.clone() }
+            // What comes after a question mark is for a server.
+            let end = u.find("?") ?? u.len()
+            let path = if u.starts_with("local://") { "$root/${u[8..end]}".replace("%20", " ").replace("%2C", ",") } else { u.clone() }
             let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
             match move got {
                 .Some(b) => out.push(.Ok(move b))
