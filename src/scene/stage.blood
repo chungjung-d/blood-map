@@ -42,6 +42,32 @@ priv fn Land.tile(l: Land, p: bloodmap.tile.Pt) -> Option<(u64, f64, f64)> {
     .None
 }
 
+/// A piece of a tile, and the heights for it, if there are any: their slot, and its corner and side as shares of theirs.
+@derive(Copy)
+struct Shard { tile: TileId, heights: Option<(u64, f64, f64, f64)> }
+
+/// Cuts `t` into pieces that have one tile of heights each, the one that is known best there.
+fn Land.shards(l: Land, t: TileId, mut out: Vec<Shard>) {
+    let (x, y) = (t.column(), t.y.to_u64())
+    for key in l.found.keys() {
+        let (z, u, v) = (key >> 58, (key >> 29) & 0x1fff_ffff, key & 0x1fff_ffff)
+        if z > t.z && u >> (z - t.z) == x && v >> (z - t.z) == y {
+            for q in t.quarters() { l.shards(q, mut out) }
+            return
+        }
+    }
+    for z in l.levels {
+        if z > t.z { continue }
+        let by = t.z - z
+        if l.found.get_cloned(packed_id(z, x >> by, y >> by)) is .Some(at) {
+            let k = 1.0 / std.f64.exp2(by.to_f64())
+            out.push(Shard { tile: t, heights: .Some((at, (x - ((x >> by) << by)).to_f64() * k, (y - ((y >> by) << by)).to_f64() * k, k)) })
+            return
+        }
+    }
+    out.push(Shard { tile: t, heights: .None })
+}
+
 @derive(Copy)
 priv struct V3 { x: f64, y: f64, z: f64 }
 
@@ -80,6 +106,7 @@ pub struct Ball {
     /// Where the camera is from the middle of the ball, in radii.
     priv eye: V3
     at: bloodmap.tile.Pt
+    lat: f64
     world: f64
 }
 
@@ -101,7 +128,7 @@ pub fn Ball.new(cam: Camera, round: f64) -> Ball {
     let m = bloodmap.gfx.Mat3 { a: by_e.x, b: by_s.x, c: by_u.x, d: by_e.y, e: by_s.y, f: by_u.y, g: by_e.z, h: by_s.z, i: by_u.z }.inverse()
     let c = V3 { x: -(m.a * middle.x + m.b * middle.y + m.c * middle.z), y: -(m.d * middle.x + m.e * middle.y + m.f * middle.z), z: -(m.g * middle.x + m.h * middle.y + m.i * middle.z) }
     let eye = plus(plus(times(e, c.x / long), times(s, c.y / long)), times(u, c.z + radius))
-    Ball { radius, round, e: times(e, 1.0 / long), s: times(s, 1.0 / long), u, middle, by_e, by_s, by_u, eye: times(eye, 1.0 / radius), at, world: ws }
+    Ball { radius, round, e: times(e, 1.0 / long), s: times(s, 1.0 / long), u, middle, by_e, by_s, by_u, eye: times(eye, 1.0 / radius), at, lat: cam.lat, world: ws }
 }
 
 /// The projection of `(e, s, u)` CSS pixels east, south and up of the centre.
@@ -211,6 +238,14 @@ priv fn Ball.turned(b: Ball, d: V3) -> V3 { plus(plus(times(b.e, d.x), times(b.s
 priv fn Ball.cap(b: Ball) -> (f64, V3) {
     let far = std.f64.sqrt(dot(b.eye, b.eye))
     (std.f64.acos(std.f64.clamp(1.0 / far, -1.0, 1.0)), times(b.eye, 1.0 / far))
+}
+
+/// The same ground for a graphics card, before anything is known about what lies on it.
+pub fn Ball.ground(b: Ball) -> bloodmap.card.Ground {
+    bloodmap.card.Ground {
+        middle: b.middle.parts(), east: b.by_e.parts(), south: b.by_s.parts(), up: b.by_u.parts(), round: b.round, radius: b.radius, world: b.world, row: b.at.y, lat: b.lat
+        metre: 0.0, base: 0.0, cloth: bloodmap.gfx.IDENTITY, width: 1.0, height: 1.0, plots: []
+    }
 }
 
 /// Where world position `p` is as seen from the middle of the ball: a vector of length 1.
@@ -712,6 +747,29 @@ test "a ball touches the map at the centre, and falls away from it" {
     assert close(u, r, 1.0e-4) && close(v, s, 1.0e-4)
     // The other side of the world is out of sight.
     assert b.faces(p) && !b.faces(bloodmap.tile.place(cam.chart, cam.lng + 180.0, -cam.lat))
+}
+
+test "a graphics card bends the map into the same ball" {
+    let cam = Camera { lng: 126.978, lat: 37.5665, zoom: 2.0, bearing: 20.0, pitch: 40.0, width: 800, height: 600, scale: 2.0 }
+    let b = Ball.new(cam, 1.0)
+    let g = b.ground()
+    for (lng, lat) in [(126.978f64, 37.5665f64), (100.0, 60.0), (150.0, -10.0)] {
+        // What its shader works out from the centre: how far a place is to the east, to the south and up.
+        let (c, k) = (cam.lat * std.f64.PI / 180.0, std.f64.PI / 180.0)
+        let (by, to) = ((lng - cam.lng) * k, lat * k)
+        let east = std.f64.cos(to) * std.f64.sin(by)
+        let south = std.f64.sin(c) * std.f64.cos(to) * std.f64.cos(by) - std.f64.cos(c) * std.f64.sin(to)
+        let up = std.f64.sin(c) * std.f64.sin(to) + std.f64.cos(c) * std.f64.cos(to) * std.f64.cos(by) - 1.0
+        let (x, y, w) = g.middle
+        for (d, far) in [(g.east, east * g.radius), (g.south, south * g.radius), (g.up, up * g.radius)] {
+            x += d.0 * far
+            y += d.1 * far
+            w += d.2 * far
+        }
+        let p = bloodmap.tile.place(cam.chart, lng, lat)
+        let (u, v) = b.near(p, 0.0).apply(p.x, p.y)
+        assert close(x / w, u, 1.0e-6) && close(y / w, v, 1.0e-6)
+    }
 }
 
 test "the ball under a pixel is where that pixel shows it" {

@@ -1,0 +1,426 @@
+/// Ground that is not level: a mesh that the card bends into hills or a globe by itself, and what is laid over it.
+///
+/// Flat layers are drawn as one picture first, from right above or nearly so, which the mesh then shows; see
+/// `bloodmap.scene.Drape`. Positions on the mesh count from the centre of the view, in CSS pixels of a level map.
+namespace bloodmap.card
+
+/// A square piece of the ground.
+@derive(Copy)
+pub struct Plot {
+    /// Its corner in the north-west, and how long its sides are.
+    pub x: f64
+    pub y: f64
+    pub side: f64
+    /// How many cells go to a side.
+    pub cells: u64
+    /// How far its hems hang down, which close gaps to neighbours that are larger or smaller.
+    pub hem: f64
+    /// The number of its heights from `Press.heights`, 0 for none, and the corner and the side of it among the samples
+    /// of these, of which there are `samples` to a side.
+    pub heights: u32 = 0
+    pub u: f64 = 0.0
+    pub v: f64 = 0.0
+    pub span: f64 = 0.0
+    pub samples: u64 = 0
+    /// Whether the ground goes on from it to a pole of a globe.
+    pub north: bool = false
+    pub south: bool = false
+}
+
+/// The ground of one picture.
+pub struct Ground {
+    /// Where the centre of the view is on the screen in pixels, times its distance, and that distance; then what a CSS
+    /// pixel to the east, to the south and up adds.
+    pub middle: (f64, f64, f64)
+    pub east: (f64, f64, f64)
+    pub south: (f64, f64, f64)
+    pub up: (f64, f64, f64)
+    /// How round it is, 1 for a ball, and the radius of that.
+    pub round: f64
+    pub radius: f64
+    /// How wide the world is, where the centre is on its way from the north to the south, 0 to 1, and its latitude, which
+    /// that does not say right at the poles.
+    pub world: f64
+    pub row: f64
+    pub lat: f64
+    /// How much a metre of the heights is, and how high the ground is at the centre.
+    pub metre: f64
+    pub base: f64
+    /// Positions to pixels of the picture laid over it, and how large that is.
+    pub cloth: bloodmap.gfx.Mat3
+    pub width: f64
+    pub height: f64
+    pub plots: Vec<Plot>
+}
+
+/// How the mesh of plots with the same number of cells is kept: where the corners of its hems begin, and those of its way
+/// to the north pole and to the other one.
+@derive(Copy)
+struct Mesh { id: u32, hems: u32, north: u32, south: u32, end: u32 }
+
+/// What `Press` knows about the ground of a picture.
+struct Laid { set: u32, parts: Vec<(Mesh, u32, Plot)> }
+
+/// The number of the picture that is laid over the ground.
+const CLOTH: u32 = 5
+
+/// How many rows of cells go on to a pole.
+const ROWS_TO_POLE: u32 = 6
+
+/// Adds a corner: how far across and down it is, 0 to 1. Those of hems have 16 added, those on the way to a pole 32, and
+/// for them the other number says which row they are in.
+priv fn Load.corner(mut l: Load, x: f64, y: f64) {
+    l.floats.push(x.to_f32())
+    l.floats.push(y.to_f32())
+}
+
+/// A row of `n` cells between the corners from `a` and those from `b` on, where the former are `by` apart.
+priv fn Load.cells(mut l: Load, n: u32, a: u32, b: u32, by: u32) {
+    for i in 0..n {
+        let (nw, ne, sw, se) = (a + i * by, a + (i + 1) * by, b + i, b + i + 1)
+        for c in [nw, se, ne, nw, sw, se] { l.index.push(c) }
+    }
+}
+
+priv fn mesh_load(id: u32, side: u64) -> (Load, Mesh) {
+    let out = Load { id, layout: LAYOUT_POINTS }
+    let n = side.to_u32()
+    let row = n + 1
+    let k = 1.0 / side.to_f64()
+    for j in 0..row { for i in 0..row { out.corner(i.to_f64() * k, j.to_f64() * k) } }
+    for j in 0..n { out.cells(n, j * row, (j + 1) * row, 1) }
+    let hems = out.index.len().to_u32()
+    // Along the top, the bottom, the left and the right.
+    for (x, y, from, by) in [(0.0f64, 0.0f64, 0u32, 1u32), (0.0, 1.0, n * row, 1), (0.0, 0.0, 0, row), (1.0, 0.0, n, row)] {
+        let base = (out.floats.len() / 2).to_u32()
+        for i in 0..row {
+            let t = i.to_f64() * k
+            out.corner(16.0 + x + if by == 1 { t } else { 0.0 }, y + if by == 1 { 0.0 } else { t })
+        }
+        out.cells(n, from, base, by)
+    }
+    let north = out.index.len().to_u32()
+    let first = (out.floats.len() / 2).to_u32()
+    for j in 0..ROWS_TO_POLE + 1 { for i in 0..row { out.corner(32.0 + i.to_f64() * k, j.to_f64()) } }
+    for j in 0..ROWS_TO_POLE { out.cells(n, first + (j + 1) * row, first + j * row, 1) }
+    let south = out.index.len().to_u32()
+    for j in 0..ROWS_TO_POLE { out.cells(n, first + j * row, first + (j + 1) * row, 1) }
+    let end = out.index.len().to_u32()
+    (out, Mesh { id, hems, north, south, end })
+}
+
+/// The card's copy of heights number `at`, `side` of them to a side with a border one wide. `all` gives them.
+pub fn Press.heights(mut p: Press, at: u64, edition: u64, all: () -> Vec<f32>, mut out: Orders) -> u32 {
+    let have = p.levels.get_cloned(at) ?? Copy_ { id: 0, edition: 0 }
+    if have.id > 0 && have.edition == edition { return have.id }
+    let t = Load { id: if have.id > 0 { have.id } else { p.number() }, layout: LAYOUT_TABLE, floats: all() }
+    while t.floats.len() % 4 != 0 { t.floats.push(0.0) }
+    p.levels.insert(at, Copy_ { id: t.id, edition })
+    let id = t.id
+    out.loads.push(move t)
+    id
+}
+
+/// A place on the screen in pixels, times its distance, and that, as the card counts.
+priv fn Press.clipped(p: Press, v: (f64, f64, f64)) -> (f64, f64, f64) { (v.0 * 2.0 / p.width - v.2, v.2 - v.1 * 2.0 / p.height, v.2) }
+
+/// Takes `g` for the ground of this picture from here on. What is not flat is hidden behind it.
+pub fn Press.land(mut p: Press, g: Ground, mut out: Orders) {
+    p.flush(mut out)
+    // The latitude as a distance from the equator on the map. The poles themselves would be infinitely far.
+    let north_up = std.f64.sin(std.f64.clamp(g.lat, -89.99, 89.99) * std.f64.PI / 180.0)
+    let angle = std.f64.ln((1.0 + north_up) / (1.0 - north_up)) / 2.0
+    let (c, e, s, u) = (p.clipped(g.middle), p.clipped(g.east), p.clipped(g.south), p.clipped(g.up))
+    let set = out.here()
+    out.four(p.width, p.height, g.round, g.radius)
+    out.four(c.0, c.1, c.2, angle)
+    out.four(e.0, e.1, e.2, std.f64.TAU / g.world)
+    out.four(s.0, s.1, s.2, std.f64.tanh(angle))
+    out.four(u.0, u.1, u.2, 1.0 / std.f64.cosh(angle))
+    out.four(g.cloth.a, g.cloth.b, g.cloth.c, g.width)
+    out.four(g.cloth.d, g.cloth.e, g.cloth.f, g.height)
+    out.four(g.cloth.g, g.cloth.h, g.cloth.i, g.metre)
+    // Right at the end of the world the picture has half an edge, and smaller copies of it have more of one.
+    let (north, south) = (-g.row * g.world, (1.0 - g.row) * g.world)
+    out.four(north, south, g.base, g.world)
+    out.four(if g.round > 0.0 { std.f64.min(2.0, g.world * 0.002) } else { -1.0e9 }, std.f64.min(24.0, g.world * 0.02), (0.5 - g.row) * std.f64.TAU - angle, 0.0)
+    let laid = Laid { set, parts: [] }
+    for q in g.plots {
+        let mesh = match p.meshes.get_cloned(q.cells) {
+            .Some(m) => m
+            .None => {
+                let (l, m) = mesh_load(p.number(), q.cells)
+                out.loads.push(move l)
+                p.meshes.insert(q.cells, m)
+                m
+            }
+        }
+        let own = out.here()
+        out.four(q.x, q.y, q.side, q.hem)
+        out.four(q.u, q.v, q.span, if q.heights > 0 { (q.samples + 2).to_f64() } else { 0.0 })
+        fill_up(own, mut out)
+        laid.parts.push((mesh, own, q))
+        // The way to the other pole needs numbers of its own.
+        if q.south {
+            let at = own.to_u64()
+            for i in 0..OWN * 4 { out.floats.push(if i == 8 { 1.0 } else { out.floats[at + i] }) }
+        }
+    }
+    p.laid = .Some(move laid)
+    p.over_ground(PROGRAM_GROUND, STATE_NEAREST | STATE_DEEP | STATE_UNSEEN, mut out)
+}
+
+/// Draws the ground with `program`.
+priv fn Press.over_ground(p: Press, program: u32, state: u32, mut out: Orders) {
+    let .Some(l) = p.laid else { return }
+    // No pixel is drawn twice, but every one may be again.
+    out.tell([ORDER_STATE, 0, ORDER_USE, program, ORDER_SET, l.set, SET_FOR_GROUND])
+    for front in [true, false] {
+        out.tell([ORDER_STATE, if front { state | STATE_FRONT } else { state }])
+        for (m, own, q) in l.parts {
+            if q.heights > 0 { out.tell([ORDER_BIND, SLOT_TABLE, q.heights]) }
+            if !front {
+                out.tell([ORDER_PART, m.id, m.hems, m.north - m.hems, own])
+                continue
+            }
+            out.tell([ORDER_PART, m.id, 0, m.hems, own])
+            if q.north { out.tell([ORDER_PART, m.id, m.north, m.south - m.north, own]) }
+            if q.south { out.tell([ORDER_PART, m.id, m.south, m.end - m.south, own + OWN.to_u32() * 4]) }
+        }
+    }
+}
+
+const SET_FOR_GROUND: u32 = 10
+
+/// What comes until `spread` is drawn as a picture of that size, which is then laid over the ground.
+pub fn Press.aside(mut p: Press, width: f64, height: f64, mut out: Orders) {
+    p.flush(mut out)
+    p.before = .Some((p.width, p.height))
+    p.width = width
+    p.height = height
+    out.tell([ORDER_ASIDE, CLOTH, width.to_u32(), height.to_u32()])
+}
+
+pub fn Press.spread(mut p: Press, mut out: Orders) {
+    p.flush(mut out)
+    let .Some((width, height)) = p.before else { return }
+    p.before = .None
+    p.width = width
+    p.height = height
+    out.tell([ORDER_BACK, ORDER_BIND, SLOT_PICTURE, CLOTH])
+    p.over_ground(PROGRAM_GROUND, STATE_BLEND | STATE_NEAREST | STATE_ONCE, mut out)
+}
+
+/// Lays haze over the ground: a colour for each 256th of the way from the centre of the view to the horizon.
+pub fn Press.haze(mut p: Press, tints: [bloodmap.color.Rgba], mut out: Orders) {
+    p.flush(mut out)
+    if p.laid.is_none() || tints.all({ c => c.a <= 0.0 }) { return }
+    let inks: Vec<u32> = [bloodmap.gfx.packed(c) for c in tints]
+    let id = p.palette(inks, mut out)
+    out.tell([ORDER_BIND, SLOT_PICTURE, id])
+    p.over_ground(PROGRAM_HAZE, STATE_BLEND | STATE_NEAREST | STATE_ONCE, mut out)
+}
+
+priv fn Orders.three(mut o: Orders, v: (f64, f64, f64), w: f64) { o.four(v.0, v.1, v.2, w) }
+
+/// The air around a ball, and the sky as it is seen from inside of that.
+fn Press.air(mut p: Press, g: bloodmap.gfx.Glow, mut out: Orders) {
+    p.flush(mut out)
+    if g.sky is .Some(d) {
+        p.use(PROGRAM_DOME, STATE_BLEND | STATE_NEAREST, 7, mut out)
+        out.three(g.eye, d.strength)
+        out.three(g.from, d.flat)
+        out.three(g.right, d.fade)
+        out.three(g.down, d.lean)
+        // How far below eye level the ground ends, as the sine of the angle.
+        let far = g.eye.0 * g.eye.0 + g.eye.1 * g.eye.1 + g.eye.2 * g.eye.2
+        out.three(d.level, std.f64.sqrt(std.f64.max(1.0 - 1.0 / far, 0.0)))
+        out.four(d.sky.r, d.sky.g, d.sky.b, 1.0)
+        out.four(d.horizon.r, d.horizon.g, d.horizon.b, 1.0)
+        out.tell([ORDER_BOX, p.whole(mut out)])
+    }
+    if g.strength <= 0.0 { return }
+    p.use(PROGRAM_AIR, STATE_LIGHT, 5, mut out)
+    out.three(g.eye, g.strength)
+    for v in [g.from, g.right, g.down, g.sun] { out.three(v, 0.0) }
+    out.tell([ORDER_BOX, p.whole(mut out)])
+}
+
+// `S[0]` is the size of the picture, how round the ground is, and its radius. `S[1]` to `S[4]` say where the centre of
+// the view is in clip space, and what a pixel to the east, to the south and up adds, each with one more number about the
+// centre: how far from the equator it is on the map, as an angle, that angle for a pixel, and the sine and the cosine of
+// the latitude. `S[5]` to `S[7]` are the rows of a matrix from there to the picture laid over the ground, with the size of
+// that and how high a metre is, `S[8]` where the world ends in the north and in the south, how high the centre is and how
+// wide the world is, and `S[9]` how close to these ends the picture is looked at, that on the way to a pole, and how far
+// from the centre the map has it if it is not on the map.
+// `O[0]` is the corner of the plot, its side and how far its hems hang down, `O[1]` its corner and side among the heights
+// and how many of those go to a row, and `O[2].x` which pole it is the way to.
+priv const GROUND_VERTEX: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform vec4 S[10];
+uniform vec4 O[6];
+uniform sampler2D table;
+layout(location = 0) in vec2 corner;
+out vec3 on_cloth;
+const float POLAR[6] = float[6](0.04, 0.1, 0.2, 0.4, 0.9, 3.0);
+float cell(ivec2 p) { int i = p.y * int(O[1].w) + p.x; return texelFetch(table, ivec2((i >> 2) & 1023, i >> 12), 0)[i & 3]; }
+float height(vec2 p) {
+    vec2 q = clamp(p - 0.5, vec2(-1.0), vec2(O[1].w - 2.001)) + 1.0;
+    ivec2 a = ivec2(q);
+    vec2 k = q - vec2(a);
+    return mix(mix(cell(a), cell(a + ivec2(1, 0)), k.x), mix(cell(a + ivec2(0, 1)), cell(a + ivec2(1, 1)), k.x), k.y);
+}
+// These two stay exact where they are almost 0, which is most of the time.
+float sine(float x) { float q = x * x; return q < 0.5 ? x * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0))) : sin(x); }
+float sine_h(float x) { float q = x * x; return q < 0.5 ? x * (1.0 + q / 6.0 * (1.0 + q / 20.0 * (1.0 + q / 42.0))) : 0.5 * (exp(x) - exp(-x)); }
+void main() {
+    float kind = floor(corner.x / 16.0);
+    vec2 at = vec2(corner.x - kind * 16.0, corner.y);
+    bool south = O[2].x > 0.0;
+    int beyond = 0;
+    if (kind > 1.5) {
+        beyond = int(corner.y);
+        at.y = south ? 1.0 : 0.0;
+    }
+    vec2 p = O[0].xy + at * O[0].z;
+    float up = O[1].w > 0.0 ? height(O[1].xy + at * O[1].z) * S[7].w - S[8].z : 0.0;
+    if (kind == 1.0) up -= O[0].w;
+    float inset = beyond > 0 ? S[9].y : S[9].x;
+    vec3 q = vec3(p.x, clamp(p.y, S[8].x + inset, S[8].y - inset), 1.0);
+    on_cloth = vec3(dot(S[5].xyz, q), dot(S[6].xyz, q), dot(S[7].xyz, q));
+    if (beyond > 0) p.y = south ? S[8].y + POLAR[beyond - 1] * S[8].w : S[8].x - POLAR[beyond - 1] * S[8].w;
+    vec3 to = vec3(p, up);
+    if (S[0].z > 0.0) {
+        // How far north and east of the centre, as sines and as what cosines are short of 1.
+        float east = p.x * S[2].w, half_way = (S[9].z - p.y * S[2].w) * 0.5;
+        float t = sine_h(half_way) / cosh(S[1].w + half_way);
+        float north = 2.0 * t / (1.0 + t * t), short_north = north * t;
+        float thin = 1.0 / cosh(S[1].w + 2.0 * half_way);
+        float s = sine(east * 0.5), short_east = 2.0 * s * s * thin;
+        float r = S[0].w + up;
+        vec3 ball = vec3(r * thin * sine(east), -r * (north + short_east * S[3].w), up - r * (short_north + short_east * S[4].w));
+        to = mix(to, ball, S[0].z);
+    }
+    vec3 c = S[1].xyz + S[2].xyz * to.x + S[3].xyz * to.y + S[4].xyz * to.z;
+    // A little farther away than it is, so that what stands on it is not hidden by it.
+    gl_Position = vec4(c.xy, c.z * 1.0005001 - 0.0998250, c.z);
+}
+"#
+
+priv const GROUND_HEAD: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+uniform vec4 S[10];
+uniform sampler2D picture;
+in vec3 on_cloth;
+out vec4 ink;
+"#
+
+priv const GROUND_FRAGMENT: str = r#"
+void main() {
+    vec2 size = vec2(S[5].w, S[6].w);
+    vec2 at = clamp(on_cloth.xy / on_cloth.z, vec2(0.5), size - 0.5) / size;
+    ink = texture(picture, vec2(at.x, 1.0 - at.y));
+}
+"#
+
+priv const HAZE_FRAGMENT: str = r#"
+void main() {
+    float near = gl_FragCoord.w;
+    if (near >= 1.0) discard;
+    float k = (1.0 - near) * 255.0;
+    int i = int(k);
+    ink = mix(texelFetch(picture, ivec2(i, 0), 0), texelFetch(picture, ivec2(min(i + 1, 255), 0), 0), k - float(i));
+    ink.rgb *= ink.a;
+}
+"#
+
+// The ray through a pixel: `S[1]` is the eye, and `S[2]` to `S[4]` are the way through the corner of the picture and what
+// a pixel to the right and down adds, all in radii of the ball.
+priv const RAY: str = r#"
+const float REACH = 1.015696;
+vec3 way;
+// How close the ray comes to the middle of the ball, more than any air reaches when that is behind.
+float ray() {
+    vec2 p = here();
+    way = S[2].xyz + S[3].xyz * p.x + S[4].xyz * p.y;
+    vec3 d = normalize(way);
+    float t = -dot(S[1].xyz, d);
+    return t <= 0.0 ? 1.0e9 : length(S[1].xyz + d * t);
+}
+"#
+
+// Air like that of the earth; see `bloodmap.soft.glow`. `S[1].w` is how much there is to see of it and `S[5]` where the sun is.
+priv const AIR_FRAGMENT: str = r#"
+const vec3 BLUE = vec3(35.0405, 82.823, 142.7104);
+const float HAZE = 133.791, THIN = 796.375, THIN_HAZE = 5309.1667, AHEAD = 0.758, SUN = 22.0, PI = 3.14159265;
+const int STEPS = 5, SUNWARD = 3;
+vec2 through(vec3 o, vec3 d, float r) {
+    float b = dot(o, d);
+    vec3 off = o - d * b;
+    float left = r * r - dot(off, off);
+    if (left < 0.0) return vec2(1.0e9, -1.0e9);
+    return vec2(-b - sqrt(left), -b + sqrt(left));
+}
+void main() {
+    float past = ray();
+    if (past >= REACH) discard;
+    vec3 eye = S[1].xyz, d = normalize(way);
+    vec2 all = through(eye, d, REACH);
+    if (all.y <= 0.0) discard;
+    float from = max(all.x, 0.0), to = all.y;
+    if (past < 1.0) to = through(eye, d, 1.0).x;
+    if (to <= from) discard;
+    float stride = (to - from) / float(STEPS);
+    vec2 deep = vec2(0.0);
+    vec3 sum = vec3(0.0), sum_haze = vec3(0.0);
+    for (int i = 0; i < STEPS; i++) {
+        vec3 p = eye + d * (from + (float(i) + 0.5) * stride);
+        vec2 thick = exp(-(length(p) - 1.0) * vec2(THIN, THIN_HAZE)) * stride;
+        deep += thick;
+        float step = through(p, S[5].xyz, REACH).y / float(SUNWARD);
+        if (step <= 0.0) continue;
+        vec2 far = vec2(0.0);
+        for (int k = 0; k < SUNWARD; k++) far += exp(min(-(length(p + S[5].xyz * ((float(k) + 0.5) * step)) - 1.0) * vec2(THIN, THIN_HAZE), 60.0)) * step;
+        vec3 left = exp(-(HAZE * (deep.y + far.y) + BLUE * (deep.x + far.x)));
+        sum += thick.x * left;
+        sum_haze += thick.y * left;
+    }
+    float mu = dot(d, S[5].xyz), gg = AHEAD * AHEAD;
+    float even = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+    float ahead = 3.0 / (8.0 * PI) * ((1.0 - gg) * (mu * mu + 1.0)) / (pow(1.0 + gg - 2.0 * mu * AHEAD, 1.5) * (2.0 + gg));
+    vec3 light = pow(1.0 - exp(-SUN * (even * BLUE * sum + ahead * HAZE * sum_haze)), vec3(1.0 / 2.2)) * S[1].w;
+    ink = vec4(light, max(light.r, max(light.g, light.b)));
+}
+"#
+
+// The sky as it is from inside the air; see `bloodmap.gfx.Dome`. Its strength, how flat it is, how fast it fades and how it
+// leans are the last numbers of `S[1]` to `S[4]`, `S[5]` is where it begins on a flat map and how far below eye level the
+// ground ends, and `S[6]` and `S[7]` are the colours.
+priv const DOME_FRAGMENT: str = r#"
+void main() {
+    float past = ray(), high = length(S[1].xyz);
+    vec3 d = normalize(way);
+    float low = clamp((past > 1.0e6 ? high : past) - 1.0, 0.0, REACH - 1.0) / (REACH - 1.0);
+    float round = (1.0 - low * low * (3.0 - 2.0 * low)) * S[1].w;
+    float alpha = round + (1.0 - round) * S[2].w;
+    if (alpha <= 0.0) discard;
+    float above = (dot(d, S[1].xyz) / high + S[5].w) * length(way) / length(S[3].xyz) * S[4].w;
+    above += (dot(S[5].xyz, vec3(here(), 1.0)) - above) * S[2].w;
+    float k = clamp(1.0 - above * S[3].w, 0.0, 1.0);
+    ink = vec4(mix(S[6].rgb, S[7].rgb, k * k), 1.0) * alpha;
+}
+"#
+
+/// These programs, in the order of their numbers.
+fn grounds() -> Vec<Program> {
+    [
+        Program { vertex: GROUND_VERTEX.clone(), fragment: "${GROUND_HEAD}${GROUND_FRAGMENT}" }
+        Program { vertex: GROUND_VERTEX.clone(), fragment: "${GROUND_HEAD}${HAZE_FRAGMENT}" }
+        on_box("${RAY}${AIR_FRAGMENT}")
+        on_box("${RAY}${DOME_FRAGMENT}")
+    ]
+}

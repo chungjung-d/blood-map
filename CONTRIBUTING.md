@@ -46,6 +46,8 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 - `card` is for graphics cards: `scene/order.blood` says what to keep there and how to draw it, `card/press.blood` turns
   drawing commands into the same orders, and `programs/embed/web/gl.mjs` carries them out. What the card cannot draw yet
   `soft` paints for it, so new things work there without being known to it.
+- On a globe and on hills the card draws what is flat aside, as one picture from above, and `card/ground.blood` shows that
+  on a mesh its shader bends. Nothing about the mesh depends on the view, so moving loads nothing new.
 - Web pages seldom may share memory between threads, so `gfx.send` writes a display list down as words, and each drawer
   (`programs/embed/web/crew.mjs`) reads them and draws every so many-th band. What a list or a texture consists of has to
   be `Plain`; `@derive(Plain)` is enough.

@@ -61,6 +61,7 @@ const wrong = await page.evaluate(async ({ names, smooth }) => {
       const px = new Uint8Array(width * height * 4)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, px)
+      if (gl.isContextLost()) throw new Error('the browser took the card away')
       const error = gl.getError()
       if (error) wrong.push(`${name}: error ${error}`)
       const turned = new Uint8Array(px.length)

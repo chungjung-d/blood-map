@@ -13,8 +13,8 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     stock.press.begin(width, height, w.assets, mut out)
     out.tell([bloodmap.card.ORDER_CLEAR, out.here()])
     out.ink(paper)
-    if !stage.is_flat() || w.marks.overdraw {
-        // Ground that is not level is still somebody else's.
+    if w.marks.overdraw {
+        // That is counted pixel by pixel.
         let list = stock.lists.another(1, 1)
         w.recompose(cam0, mut list)
         stock.press.rest(move list, mut out)
@@ -24,32 +24,78 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     let air = w.air(stage)
     let shown = w.shown(cam)
     w.lay_out(mut stage, shown)
+    let hilly = !stage.is_flat()
+    let footing: Option<Footing> = if hilly { w.footing(stage, width, height, mut stock, mut out) } else { .None }
+    if footing is .Some(f) {
+        stage.seen = f.seen
+        stock.press.land(f.ground, mut out)
+    }
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
+    // What lies flat on hills or a globe is drawn as a picture first.
+    let laid = footing.is_some()
+    let cloth = if footing is .Some(f) { Shot { cam: f.cam, ground: f.mat, width: f.ground.width, height: f.ground.height, ..shot.clone() } } else { shot.clone() }
+    let aside = false
     let rim = w.rim(shown)
     let symbols: Vec<u64> = w.telling(shown, cam)
     let labels = if symbols.is_empty() { Map.new() } else { w.place_labels(shot, symbols) }
     for k in 0..shown.len() {
-        if k == rim { w.order_heaven(shot, mut stock, mut out) }
-        shot.above = k >= rim
+        if k == rim {
+            if aside { stock.press.spread(mut out) }
+            aside = false
+            w.order_heaven(shot, mut stock, mut out)
+        }
+        let above = k >= rim
         let l = w.style.layers[shown[k]]
-        if l.kind is .Symbol {
-            if labels.get_view(shown[k]) is .Some(mine) {
-                let list = stock.lists.another(width.to_u64(), height.to_u64())
-                w.draw_labels(mine, mut list)
-                w.hand_on(move list, mut stock, mut out)
+        if laid {
+            cloth.above = above
+            cloth.air = if above { air } else { still(air) }
+            let lies = w.lies_flat(l)
+            // Solids darken the ground around them.
+            let list: Option<bloodmap.gfx.List> = if l.kind is .Extrusion {
+                let props = Props.new(l, w.moment(cam), w.nowhere)
+                if darkens(w, props, cloth) {
+                    let list = stock.lists.another(cloth.width.to_u64(), cloth.height.to_u64())
+                    shade_layer(w, l, props, cloth, mut list)
+                    .Some(list)
+                } else { .None }
+            } else { .None }
+            if lies || list.is_some() {
+                if !aside { stock.press.aside(cloth.width, cloth.height, mut out) }
+                aside = true
             }
+            if move list is .Some(list) { w.hand_on(move list, mut stock, mut out) }
+            if lies {
+                w.order_one(shown[k], cloth, mut stock, mut out)
+                continue
+            }
+        } else if hilly && w.lies_flat(l) { continue }
+        shot.above = above
+        if !hilly && !(l.kind is .Symbol) {
+            w.order_one(shown[k], shot, mut stock, mut out)
             continue
         }
-        if w.order_layer(l, shot, mut stock, mut out) { continue }
         let list = stock.lists.another(width.to_u64(), height.to_u64())
-        paint(w, shown[k], shot, mut list)
+        if l.kind is .Symbol { if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) } } else { paint(w, shown[k], shot, mut list) }
+        if aside && !list.cmds.is_empty() {
+            stock.press.spread(mut out)
+            aside = false
+        }
         w.hand_on(move list, mut stock, mut out)
     }
+    if aside { stock.press.spread(mut out) }
     if rim == shown.len() { w.order_heaven(shot, mut stock, mut out) }
     let list = stock.lists.another(width.to_u64(), height.to_u64())
     w.mark(shot, mut list)
     w.hand_on(move list, mut stock, mut out)
     stock.press.finish(mut out)
+}
+
+/// Draws layer `i` of the style, which has no labels.
+priv fn World.order_one(w: World, i: u64, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) needs { std.tasks.Tasks } {
+    if w.order_layer(w.style.layers[i], shot, mut stock, mut out) { return }
+    let list = stock.lists.another(shot.width.to_u64(), shot.height.to_u64())
+    paint(w, i, shot, mut list)
+    w.hand_on(move list, mut stock, mut out)
 }
 
 /// Has the card draw `list` if it can, and somebody else if not.
@@ -62,11 +108,12 @@ priv fn World.hand_on(w: World, move list: bloodmap.gfx.List, mut stock: Stock, 
 
 priv fn World.order_heaven(w: World, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) {
     let list = stock.lists.another(shot.width.to_u64(), shot.height.to_u64())
-    w.heaven(shot, mut list)
+    if shot.is_hilly() { stock.press.haze(shot.air.veil().view_of(), mut out) }
+    w.heaven(shot, shot.is_hilly(), mut list)
     w.hand_on(move list, mut stock, mut out)
 }
 
-/// Draws `l` from shapes that the card keeps, if that will do.
+/// Draws `l` from shapes that the card keeps, if that will do. It has to be on level ground, or on a picture of it.
 priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
     let prefix = match l.kind {
         .Fill => "fill"
@@ -135,6 +182,12 @@ priv fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.car
     out.four(c.x0 / size - x0, c.y0 / size - y0, c.x1 / size - x0, c.y1 / size - y0)
     let (xh, yh) = (std.f64.floor(x0 / 65536.0), std.f64.floor(y0 / 65536.0))
     out.four(xh, yh, x0 - xh * 65536.0, y0 - yh * 65536.0)
+    if per == 0.0 {
+        if shot.stage.ball is .Some(b) {
+            out.four((0.5 - world.f) * std.f64.TAU, world.e * std.f64.TAU, b.round, 1.0 / shot.cam.girth())
+            return at
+        }
+    }
     let (u, v) = (world.c * per, world.f * per)
     let (uh, vh) = (std.f64.floor(u / 65536.0), std.f64.floor(v / 65536.0))
     out.four(uh, vh, u - uh * 65536.0, v - vh * 65536.0)
@@ -161,24 +214,7 @@ priv struct Looks {
 }
 
 /// `keys` are the properties that the table of `l` is made of.
-priv fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks {
-    let (zoomed, turned) = (false, false)
-    for k in keys {
-        if l.props.get_view(k) is .Some(e) {
-            let (z, t) = e.reads_view()
-            zoomed = zoomed || z
-            turned = turned || t
-        }
-    }
-    let c = shot.cam
-    Looks {
-        prefix: prefix.clone(), tabled, zoom: c.zoom
-        worn: Worn {
-            zoom: if zoomed { c.zoom } else { 0.0 }, pitch: if turned { c.pitch } else { 0.0 }, bearing: if turned { c.bearing } else { 0.0 }
-            said: w.said, icons: 0, now: if l.is_fading(w.now) { w.now } else { -1.0 }
-        }
-    }
-}
+priv fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
 
 /// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table.
 priv fn World.kept(

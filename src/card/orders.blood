@@ -30,6 +30,9 @@ pub const ORDER_BEGIN: u32 = 10
 /// Lays that picture over the one before, by program `w1` with numbers of its own from `floats[w2..]`. With `w3` of 1
 /// the program sees what is there in `SLOT_UNDER`.
 pub const ORDER_END: u32 = 11
+/// What is drawn until `ORDER_BACK` becomes picture `w1`, which is `w2` by `w3` pixels large and gets smaller copies.
+pub const ORDER_ASIDE: u32 = 12
+pub const ORDER_BACK: u32 = 13
 
 /// How many times four numbers every shape has of its own.
 pub const OWN: u64 = 6
@@ -52,6 +55,10 @@ pub const STATE_FRONT: u32 = 32
 pub const STATE_COUNT: u32 = 64
 /// Only where that is not 0, which it is from then on.
 pub const STATE_COUNTED: u32 = 128
+/// Only where something nearer was drawn.
+pub const STATE_BEHIND: u32 = 256
+/// Colours are added like light to what is there, the less of them the brighter that is.
+pub const STATE_LIGHT: u32 = 512
 
 pub const SLOT_TABLE: u32 = 0
 pub const SLOT_PICTURE: u32 = 1

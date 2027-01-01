@@ -43,6 +43,9 @@ pub fn Dem.from_rgba(w: u64, h: u64, px: [u8], how: bloodmap.style.Heights) -> O
 @inline
 pub fn Dem.at(d: Dem, x: i64, y: i64) -> f64 { d.m[(y + 1).to_u64() * (d.side + 2) + (x + 1).to_u64()].to_f64() }
 
+/// All heights with their border, `side + 2` to a row.
+pub fn Dem.grid(d: Dem) -> Vec<f32> { d.m.clone() }
+
 /// The height at a point given as fractions of the side, between samples.
 pub fn Dem.sample(d: Dem, u: f64, v: f64) -> f64 {
     let n = d.side.to_f64()

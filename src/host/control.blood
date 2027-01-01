@@ -306,3 +306,22 @@ test "a graphics card gets shapes once, and again only what changed" {
     assert last.loads.len() == 0
     assert last.words[0] == bloodmap.card.ORDER_DROP
 }
+
+test "what lies on a ball is drawn aside and laid over it, as often as the view changes" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"projection":{"type":"globe"},"sources":{"p":{"type":"geojson","data":{"type":"Point","coordinates":[3,3]}}},
+        "layers":[{"id":"sea","type":"background","paint":{"background-color":"blue"}},{"id":"dots","type":"circle","source":"p","paint":{"circle-pitch-alignment":"map"}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let stock = bloodmap.scene.Stock.new()
+    let first = told(e.world, 1.0, mut stock)
+    let .Some(size) = laid_over(first) else { fail std.Malformed { at: 0 } }
+    assert first.words.contains(bloodmap.card.ORDER_BACK) && first.rest.is_empty()
+    // The mesh stays, and so does the size of the picture, which would take new memory each time.
+    let next = told(e.world, 1.01, mut stock)
+    assert next.loads.all { l => l.brief } && laid_over(next) == .Some(size)
+}
+
+/// The size of the picture that is laid over the ground.
+priv fn laid_over(o: bloodmap.card.Orders) -> Option<(u32, u32)> {
+    for i in 3..o.words.len() { if o.words[i - 3] == bloodmap.card.ORDER_ASIDE && o.words[i - 2] == bloodmap.card.CLOTH { return .Some((o.words[i - 1], o.words[i])) } }
+    .None
+}

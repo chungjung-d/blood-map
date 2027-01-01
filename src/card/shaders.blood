@@ -3,7 +3,9 @@
 /// `S` holds what was set for many shapes and `O` what each has of its own. `O[0]` to `O[2]` are the rows of a matrix from
 /// positions to clip space, with the pixels of a page to a unit, how many units a pixel takes, and how many go to a step of
 /// the way along a line; `O[3]` is the part of the tile to draw, `O[4]` the position all others are counted from, in two
-/// halves, and `O[5]` where that is among the pictures on the ground, in two halves as well. `S[8]` to `S[10]` are the air:
+/// halves, and `O[5]` where that is among the pictures on the ground, in two halves as well, or for lines how far from the
+/// equator it is on a globe, as an angle, and that for a unit, how round the globe is, and how wide the world is next to
+/// the parallel through the centre of the view. `S[8]` to `S[10]` are the air:
 /// the colours of the haze and of the horizon, how strong the first is, where it begins and where it takes the colour of
 /// the second, how far away the centre of the view is and the edge of the ground, and whether shapes fade in it.
 namespace bloodmap.card
@@ -99,6 +101,7 @@ flat out vec4 tint;
 flat out vec4 size;   // half the width, half of what is left open, the way to the side, the length
 flat out vec4 corner; // for each end: how the middle line of the corner leans, and the kind
 flat out float start;
+flat out float page;  // pixels of a page to a unit
 out vec3 way; // along the line from where it starts, to the side, and along it from where it ends
 const float CAP = 0.0, MEET = 1.0, SHARP = 2.0;
 void main() {
@@ -111,7 +114,9 @@ void main() {
     float i0 = float(more.z) * S[0].x;
     vec4 wide = S[0].x > 0.0 && S[0].z >= 0.0 ? row(i0 + S[0].z) : S[2];
     tint = S[0].x > 0.0 ? row(i0 + S[0].y) : S[1];
-    float unit = 1.0 / O[0].w;
+    // On a globe a row of the map is as long as its parallel, but lines are as wide as anywhere.
+    page = O[0].w * (1.0 + (max(O[5].w / cosh(O[5].x - (a.y + b.y) * 0.5 * O[5].y), 0.02) - 1.0) * O[5].z);
+    float unit = 1.0 / page;
     float half_width = wide.x * 0.5 * unit;
     float open = wide.y > 0.0 ? (wide.y + wide.x) * 0.5 * unit : 0.0;
     size = vec4(half_width, open, wide.z * unit, len);
@@ -122,7 +127,7 @@ void main() {
     if (S[0].w == 1.0) {
         src = row(i0 + 2.0);
         vec4 how = row(i0 + 3.0);
-        strip.xy = vec2(how.x * O[0].w, how.y);
+        strip.xy = vec2(how.x * page, how.y);
     }
     float last = float(gl_VertexID >> 1), hand = float(gl_VertexID & 1) * 2.0 - 1.0;
     float reach = half_width + open;
@@ -172,6 +177,7 @@ flat in vec4 tint;
 flat in vec4 size;
 flat in vec4 corner;
 flat in float start;
+flat in float page;
 flat in vec4 src;
 flat in vec3 strip;
 flat in float blur;
@@ -229,7 +235,7 @@ void main() {
     if (count > 0) {
         float whole = full;
         // In pixels of the page, which dashes are measured in.
-        float at = mod((start + way.x) * O[0].w, S[4].y);
+        float at = mod((start + way.x) * page, S[4].y);
         // The nearest border between a dash and a gap, positive in the dash.
         float from = 0.0, best = at - S[4].y;
         for (int i = 0; i < count; i++) {
@@ -238,11 +244,11 @@ void main() {
             from = to;
         }
         if (S[3].x > 1.5 && best < 0.0) {
-            float r = length(vec2(best / O[0].w, off));
+            float r = length(vec2(best / page, off));
             full = min(full, cover(r, size.x, max(across, ahead)));
-        } else full *= clamp((best + (S[3].x == 1.0 ? size.x * O[0].w : 0.0)) / (ahead * O[0].w) + 0.5, 0.0, 1.0);
+        } else full *= clamp((best + (S[3].x == 1.0 ? size.x * page : 0.0)) / (ahead * page) + 0.5, 0.0, 1.0);
         // Too fine to tell apart they are as faint as they are sparse.
-        float fine = smoothstep(0.35, 0.6, ahead * O[0].w / S[4].y);
+        float fine = smoothstep(0.35, 0.6, ahead * page / S[4].y);
         if (fine > 0.0) full = mix(full, whole * S[4].z, fine);
     }
     if (blur > across * 0.4) full *= clamp((size.x - off) / blur, 0.0, 1.0);

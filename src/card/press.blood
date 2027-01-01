@@ -3,7 +3,7 @@ namespace bloodmap.card
 
 /// A picture the card has, and which edition of it.
 @derive(Copy)
-priv struct Copy_ { id: u32, edition: u64 }
+struct Copy_ { id: u32, edition: u64 }
 
 /// A table of colours the card has, and whether this picture uses it.
 @derive(Copy)
@@ -36,6 +36,14 @@ pub struct Press {
     pages: Pages
     textures: Map<u64, Copy_>
     reliefs: Map<u64, Copy_>
+    levels: Map<u64, Copy_>
+    /// By how many cells there are to a side.
+    meshes: Map<u64, Mesh>
+    /// The ground, unless it is level, and how large the screen is while something else is drawn on.
+    laid: Option<Laid>
+    before: Option<(f64, f64)>
+    /// Where the last table of colours for hills begins in the list that is drawn, and its number.
+    priv tint: Option<(u64, u32)>
     palettes: Map<u64, Palette>
     /// The sides of the solid that is being drawn, and its opacity.
     sides: Vec<Side>
@@ -47,12 +55,13 @@ pub struct Press {
 
 pub fn Press.new() -> Press {
     Press {
-        width: 1.0, height: 1.0, last: 4, brief: [], used: 0
+        width: 1.0, height: 1.0, last: CLOTH, brief: [], used: 0
         points: Load { id: 1, layout: LAYOUT_POINTS, brief: true }
         marks: Load { id: 2, layout: LAYOUT_MARKS, brief: true }
         dots: Load { id: 3, layout: LAYOUT_DOTS, brief: true }
         faces: Load { id: 4, layout: LAYOUT_FACES, brief: true }
         run: 0, from: 0, sheet: 0, page: 0, pages: Pages.new(), textures: Map.new(), reliefs: Map.new(), palettes: Map.new()
+        levels: Map.new(), meshes: Map.new(), laid: .None, before: .None, tint: .None
         sides: [], veiled: false, groups: [], ears: bloodmap.gfx.Ears.new()
     }
 }
@@ -80,11 +89,15 @@ pub fn Press.begin(mut p: Press, width: f64, height: f64, assets: bloodmap.gfx.A
     p.used = 0
     p.run = 0
     p.groups.clear()
+    p.laid = .None
+    p.before = .None
     p.pages.tidy(mut out)
     let gone: Vec<u64> = [k for k in p.textures.keys() if k >= assets.textures.len() || assets.textures[k].px.is_empty()]
     sweep(mut p.textures, gone, mut out)
     let flat: Vec<u64> = [k for k in p.reliefs.keys() if k >= assets.reliefs.len() || assets.reliefs[k].side == 0]
     sweep(mut p.reliefs, flat, mut out)
+    let low: Vec<u64> = [k for k in p.levels.keys() if k >= assets.reliefs.len() || assets.reliefs[k].side == 0]
+    sweep(mut p.levels, low, mut out)
 }
 
 /// Sends what the orders since `begin` need. No orders come after that.
@@ -108,7 +121,7 @@ priv fn send(mut l: Load, mut out: Orders) {
 }
 
 /// Chooses a program for the screen and tells it the size of it. `S[1]` and so on go right after, `more` of them.
-priv fn Press.use(p: Press, program: u32, state: u32, more: u32, mut out: Orders) {
+fn Press.use(p: Press, program: u32, state: u32, more: u32, mut out: Orders) {
     out.tell([ORDER_USE, program, ORDER_STATE, state, ORDER_SET, out.here(), more + 1])
     out.four(p.width, p.height, 0.0, 0.0)
 }
@@ -188,13 +201,14 @@ priv fn mixed(sum: u64, x: u32) -> u64 { (sum ^ x.to_u64()) * 0x100000001b3 }
 /// Whether the card can draw everything in `list`.
 pub fn can_draw(list: bloodmap.gfx.List) -> bool {
     !list.tally && list.cmds.all { c => match c {
-        .Along { .. } | .Land { .. } | .Cloth(_) | .Haze(_) | .Air(_) => false
+        .Along { .. } | .Land { .. } | .Cloth(_) | .Haze(_) => false
         _ => true
     } }
 }
 
 /// Draws `list` with the card, which `can_draw` it. Texture `icons` is the sheet of icons.
 pub fn Press.list(mut p: Press, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, icons: Option<u64>, mut out: Orders) {
+    p.tint = .None
     for c in list.cmds { p.command(c, list, assets, icons, mut out) }
 }
 
@@ -208,7 +222,7 @@ pub fn Press.rest(mut p: Press, move list: bloodmap.gfx.List, mut out: Orders) {
 }
 
 /// The box of the whole picture as numbers of its own, without the rest of them.
-priv fn Press.whole(p: Press, mut out: Orders) -> u32 {
+fn Press.whole(p: Press, mut out: Orders) -> u32 {
     let at = out.here()
     out.four(0.0, 0.0, p.width, p.height)
     fill_up(at, mut out)
@@ -216,7 +230,7 @@ priv fn Press.whole(p: Press, mut out: Orders) -> u32 {
 }
 
 /// Adds zeros until there are as many numbers as a shape has of its own.
-priv fn fill_up(at: u32, mut out: Orders) { while out.floats.len() < at.to_u64() + OWN * 4 { out.floats.push(0.0) } }
+fn fill_up(at: u32, mut out: Orders) { while out.floats.len() < at.to_u64() + OWN * 4 { out.floats.push(0.0) } }
 
 priv fn box_of(b: bloodmap.gfx.Bounds, mut out: Orders) { out.four(std.f64.floor(b.x0), std.f64.floor(b.y0), std.f64.ceil(b.x1), std.f64.ceil(b.y1)) }
 
@@ -326,11 +340,11 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
             out.four(src.x, src.y, std.f64.floor(src.w), std.f64.floor(src.h))
             out.tell([ORDER_BIND, SLOT_PICTURE, id, ORDER_BOX, at])
         }
-        .Rows { from, count, turn, .. } => {
+        .Rows { from, count, turn, bare } => {
             p.flush(mut out)
             let t = Load { id: p.passing(), layout: LAYOUT_TABLE, brief: true }
             for c in list.tints[from..from + count] { for v in [c.r * c.a, c.g * c.a, c.b * c.a, c.a] { t.floats.push(v.to_f32()) } }
-            p.use(PROGRAM_ROWS, STATE_BLEND, 0, mut out)
+            p.use(PROGRAM_ROWS, if bare { STATE_BLEND | STATE_NEAREST } else { STATE_BLEND }, 0, mut out)
             let at = out.here()
             out.four(0.0, 0.0, p.width, p.height)
             out.four(turn.0, turn.1, turn.2, count.to_f64() - 1.0)
@@ -346,7 +360,7 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
             let t = Load { id: p.passing(), layout: LAYOUT_TABLE, brief: true }
             t.floats.append_copy(f.cells)
             while t.floats.len() % 4 != 0 { t.floats.push(0.0) }
-            p.use(PROGRAM_HEAT, STATE_BLEND, 0, mut out)
+            p.use(PROGRAM_HEAT, if p.laid.is_some() && p.before.is_none() { STATE_BLEND | STATE_BEHIND } else { STATE_BLEND }, 0, mut out)
             let at = out.here()
             out.four(0.0, 0.0, p.width, p.height)
             out.four(f.step, f.w.to_f64(), f.h.to_f64(), opacity)
@@ -367,8 +381,12 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
                 out.loads.push(move t)
                 p.reliefs.insert(relief, Copy_ { id: have.id, edition: r.edition })
             }
-            let size = if by is .Slope { bloodmap.gfx.SLOPES * bloodmap.gfx.SLOPES } else { bloodmap.gfx.HEIGHTS }
-            let colors = p.palette(list.inks.view_of()[lut..lut + size], mut out)
+            // Every tile of a layer has the same table, and that is large.
+            let colors = if p.tint is .Some(t) && t.0 == lut { t.1 } else {
+                let size = if by is .Slope { bloodmap.gfx.SLOPES * bloodmap.gfx.SLOPES } else { bloodmap.gfx.HEIGHTS }
+                p.palette(list.inks.view_of()[lut..lut + size], mut out)
+            }
+            p.tint = .Some((lut, colors))
             p.use(PROGRAM_RELIEF, STATE_BLEND, 1, mut out)
             out.four(opacity, 0.0, 0.0, 0.0)
             let at = out.here()
@@ -392,7 +410,8 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
             p.groups.truncate(p.groups.len() - 1)
             p.sides_of(list, assets, opacity, mut out)
         }
-        .Along { .. } | .Land { .. } | .Cloth(_) | .Haze(_) | .Air(_) => ()
+        .Air(i) => p.air(list.glows[i], mut out)
+        .Along { .. } | .Land { .. } | .Cloth(_) | .Haze(_) => ()
     }
 }
 

@@ -1,10 +1,16 @@
 // Carries out the orders of a map (src/card/orders.blood) with WebGL 2. It knows shapes, tables, pictures and programs,
 // and nothing of maps.
 
-const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11
-const BLEND = 1, NEAREST = 2, DEEP = 4, UNSEEN = 8, ONCE = 16, FRONT = 32, COUNT = 64, COUNTED = 128
+const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13
+const BLEND = 1, NEAREST = 2, DEEP = 4, UNSEEN = 8, ONCE = 16, FRONT = 32, COUNT = 64, COUNTED = 128, BEHIND = 256, LIGHT = 512
 const TABLE = 3, PICTURE = 8, LETTERS = 9
 const TABLE_WIDTH = 1024, SHEET = 2048, OWN = 24, NOTHING = 0xffffffff
+/** A picture drawn aside and smaller copies of it, each half as large as the one before. */
+const COPIES = 5
+/** What was not drawn on for this many pictures is given back. */
+const IDLE = 60
+/** Groups within such a picture have targets of their own, from this one on. */
+const WITHIN = 16
 /** Programs that most maps need, in the order they do. */
 const COMMON = [0, 1, 2, 3, 11, 7]
 
@@ -35,13 +41,14 @@ export class Card {
     this.samples = gl.getParameter(gl.SAMPLES)
     this.sharp = gl.getExtension('EXT_texture_filter_anisotropic')
     this.targets = []
+    this.asides = new Map()
+    /** How many pictures there were. */
+    this.turns = 0
     /** What says that the card is done, for every picture that it may still be at. */
     this.pending = []
     this.empty = gl.createVertexArray()
     for (const i of COMMON) this.#compile(i)
     gl.disable(gl.DITHER)
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    gl.depthFunc(gl.LEQUAL)
     gl.cullFace(gl.BACK)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
   }
@@ -183,36 +190,54 @@ export class Card {
     this.things.delete(id)
   }
 
-  /** Somewhere to draw that is `deep` pictures away from the one on the screen. */
-  #target(deep, width, height) {
+  /** Surfaces to draw on, and the pictures named, which have `levels` of smaller copies and what is drawn is copied to. */
+  #surface(width, height, depth, point, names, levels = 1) {
     const { gl } = this
-    const have = this.targets[deep]
-    if (have?.width === width && have.height === height) return have
-    if (have) this.#forget(have)
-    const surface = (format, samples) => {
+    const buffer = format => {
       const b = gl.createRenderbuffer()
       gl.bindRenderbuffer(gl.RENDERBUFFER, b)
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, this.samples, format, width, height)
       return b
     }
-    const it = { width, height, frame: gl.createFramebuffer(), color: surface(gl.RGBA8, this.samples), depth: surface(gl.DEPTH24_STENCIL8, this.samples) }
+    const it = { width, height, names, last: this.turns, frame: gl.createFramebuffer(), color: buffer(gl.RGBA8), depth: buffer(depth) }
     gl.bindFramebuffer(gl.FRAMEBUFFER, it.frame)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, it.color)
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, it.depth)
-    // What was drawn, and what was there before.
-    for (const name of ['drawn', 'under']) {
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, it.depth)
+    for (const name of names) {
       const texture = gl.createTexture()
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, texture)
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, levels > 1 ? gl.LINEAR : gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      if (levels > 1 && this.sharp) gl.texParameterf(gl.TEXTURE_2D, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8)
       const frame = gl.createFramebuffer()
       gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
       it[name] = { texture, frame }
     }
-    this.targets[deep] = it
+    return it
+  }
+
+  /** Somewhere to draw that is `deep` pictures away from the one on the screen: what was drawn, and what was there before. */
+  #target(deep, width, height) {
+    const have = this.targets[deep]
+    if (have) have.last = this.turns
+    if (have?.width === width && have.height === height) return have
+    if (have) this.#forget(have)
+    return (this.targets[deep] = this.#surface(width, height, this.gl.DEPTH24_STENCIL8, this.gl.DEPTH_STENCIL_ATTACHMENT, ['drawn', 'under']))
+  }
+
+  /** Somewhere to draw picture `id`, which has nothing that is nearer than anything else. */
+  #aside(id, width, height) {
+    const have = this.asides.get(id)
+    if (have) have.last = this.turns
+    if (have?.width === width && have.height === height) return have
+    if (have) this.#forget(have)
+    const it = this.#surface(width, height, this.gl.STENCIL_INDEX8, this.gl.STENCIL_ATTACHMENT, ['drawn'], COPIES)
+    this.asides.set(id, it)
     return it
   }
 
@@ -221,19 +246,22 @@ export class Card {
     gl.deleteFramebuffer(it.frame)
     gl.deleteRenderbuffer(it.color)
     gl.deleteRenderbuffer(it.depth)
-    for (const { texture, frame } of [it.drawn, it.under]) {
-      gl.deleteTexture(texture)
-      gl.deleteFramebuffer(frame)
+    for (const name of it.names) {
+      gl.deleteTexture(it[name].texture)
+      gl.deleteFramebuffer(it[name].frame)
     }
   }
 
-  /** Draws a picture of `width` by `height` pixels. */
-  draw(words, floats, width, height) {
+  /** Draws a picture of `wide` by `high` pixels. */
+  draw(words, floats, wide, high) {
     const { gl } = this
+    let width = wide, height = high
+    let aside // { it, id, mark } while a picture is drawn that is not the one on the screen
     let program, state = 0, mark = 0
     const bound = [] // textures by slot
     const open = [] // marks of the pictures that wait for the one that is being drawn
     this.draws = 0
+    this.turns++
     const bind = (slot, texture) => {
       if (bound[slot] === texture) return
       gl.activeTexture(gl.TEXTURE0 + slot)
@@ -243,8 +271,10 @@ export class Card {
     const settle = next => {
       if (next === state) return
       const turn = (bits, what) => { if (!(next & bits) !== !(state & bits)) next & bits ? gl.enable(what) : gl.disable(what) }
-      turn(BLEND, gl.BLEND)
-      turn(NEAREST, gl.DEPTH_TEST)
+      turn(BLEND | LIGHT, gl.BLEND)
+      turn(NEAREST | BEHIND, gl.DEPTH_TEST)
+      if ((next ^ state) & LIGHT) gl.blendFunc(gl.ONE, next & LIGHT ? gl.ONE_MINUS_SRC_COLOR : gl.ONE_MINUS_SRC_ALPHA)
+      if ((next ^ state) & BEHIND) gl.depthFunc(next & BEHIND ? gl.GREATER : gl.LEQUAL)
       turn(FRONT, gl.CULL_FACE)
       turn(ONCE | COUNT | COUNTED, gl.STENCIL_TEST)
       if ((next ^ state) & DEEP) gl.depthMask(!!(next & DEEP))
@@ -279,6 +309,8 @@ export class Card {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, width, height)
     for (const what of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST]) gl.disable(what)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    gl.depthFunc(gl.LEQUAL)
     gl.depthMask(false)
     gl.colorMask(true, true, true, true)
     wipe()
@@ -334,11 +366,11 @@ export class Card {
           i += 2
           break
         case BIND:
-          bind(a, this.things.get(b).texture)
+          bind(a, this.asides.get(b)?.drawn.texture ?? this.things.get(b).texture)
           i += 3
           break
         case BEGIN: {
-          const target = this.#target(open.length, width, height)
+          const target = this.#target(open.length + (aside ? WITHIN : 0), width, height)
           bound[0] = undefined
           open.push(mark)
           mark = 0
@@ -348,8 +380,9 @@ export class Card {
           break
         }
         case END: {
-          const target = this.targets[open.length - 1]
-          const before = open.length > 1 ? this.targets[open.length - 2].frame : null
+          const first = aside ? WITHIN : 0
+          const target = this.targets[first + open.length - 1]
+          const before = open.length > 1 ? this.targets[first + open.length - 2].frame : aside ? aside.it.frame : null
           const copy = (from, to) => {
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from)
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, to)
@@ -366,6 +399,36 @@ export class Card {
           i += 4
           break
         }
+        case ASIDE:
+          aside = { it: this.#aside(a, b, c), mark }
+          width = b
+          height = c
+          bound[0] = undefined
+          mark = 0
+          gl.bindFramebuffer(gl.FRAMEBUFFER, aside.it.frame)
+          gl.viewport(0, 0, width, height)
+          wipe()
+          i += 4
+          break
+        case BACK: {
+          const { it } = aside
+          settle(0)
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, it.frame)
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, it.drawn.frame)
+          gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+          gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.STENCIL_ATTACHMENT])
+          bound[0] = undefined
+          bind(0, it.drawn.texture)
+          gl.generateMipmap(gl.TEXTURE_2D)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          width = wide
+          height = high
+          gl.viewport(0, 0, width, height)
+          mark = aside.mark
+          aside = undefined
+          i += 1
+          break
+        }
         case DROP:
           this.drop(a)
           i += 2
@@ -374,6 +437,9 @@ export class Card {
           throw new Error(`order ${words[i]}`)
       }
     }
+    const idle = it => this.turns - it.last > IDLE
+    this.targets.forEach((t, i) => { if (idle(t)) { this.#forget(t); delete this.targets[i] } })
+    for (const [id, t] of this.asides) if (idle(t)) { this.#forget(t); this.asides.delete(id) }
     this.pending.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0))
     gl.flush()
   }
@@ -390,14 +456,15 @@ export class Card {
     const { drawingBufferWidth: w, drawingBufferHeight: h } = this.gl
     // A colour, and how near it is, for every sample, and a picture or two of what came of them.
     const picture = (w, h, more) => w * h * (Math.max(this.samples, 1) * 8 + more)
-    return this.bytes + picture(w, h, 4) + this.targets.reduce((n, t) => n + picture(t.width, t.height, 8), 0)
+    return this.bytes + picture(w, h, 4) + this.targets.reduce((n, t) => n + picture(t.width, t.height, 8), 0) + [...this.asides.values()].reduce((n, t) => n + picture(t.width, t.height, 5.4), 0)
   }
 
   /** Gives everything back. */
   free() {
     for (const id of [...this.things.keys()]) this.drop(id)
-    this.targets.forEach(t => this.#forget(t))
+    for (const t of [...this.targets, ...this.asides.values()]) if (t) this.#forget(t)
     this.targets = []
+    this.asides.clear()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }

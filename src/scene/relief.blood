@@ -5,7 +5,19 @@
 namespace bloodmap.scene
 
 /// Lights and colours of a hillshade layer. `azimuths` and `altitudes` are radians.
+@derive(Eq)
 priv struct Hill { how: str, azimuths: Vec<f64>, altitudes: Vec<f64>, shadows: Vec<bloodmap.color.Rgba>, lights: Vec<bloodmap.color.Rgba>, accent: bloodmap.color.Rgba, strength: f64 }
+
+/// The tables of colours for these layers, by the serial number of the layer. They only change when the style says so or
+/// the light turns, and take a while to make.
+pub struct Tints { slopes: Map<u64, Slopes>, heights: Map<u64, (Worn, Vec<u32>)> }
+
+/// The colour for each slope under the light of `hill`, and what of it does not depend on where that comes from.
+struct Slopes { hill: Hill, steep: Vec<Steep>, inks: Vec<u32> }
+
+/// Which way a slope faces, in half turns, and how much of the colours on its sides and of the one for steep ground it has.
+@derive(Copy)
+priv struct Steep { aspect: f64, side: f64, dark: f64 }
 
 /// A colour as four sums-to-be: red, green and blue times alpha, and alpha.
 priv fn add(mut to: bloodmap.color.Rgba, c: bloodmap.color.Rgba, k: f64) {
@@ -30,23 +42,30 @@ priv fn facing(h: Hill, i: u64, x: f64, y: f64) -> f64 {
     (sin_alt - (y * cos_az * cos_alt - x * sin_az * cos_alt)) / std.f64.sqrt(1.0 + x * x + y * y)
 }
 
+/// How steep ground is for the standard method that rises by `x` to the east and `y` to the south.
+priv fn Hill.steep(h: Hill, x: f64, y: f64) -> Steep {
+    let slope = std.f64.atan(0.625 * std.f64.hypot(x, y))
+    let base = 1.875 - h.strength * 1.75
+    let most = 0.5 * std.f64.PI
+    // Stronger settings bend the curve so that gentle slopes show more.
+    let bent = if h.strength != 0.5 { (std.f64.pow(base, slope) - 1.0) / (std.f64.pow(base, most) - 1.0) * most } else { slope }
+    let k = std.f64.clamp(h.strength * 2.0, 0.0, 1.0)
+    Steep { aspect: aspect(x, y) / std.f64.PI, side: std.f64.sin(bent) * k, dark: (1.0 - std.f64.cos(bent)) * k }
+}
+
+priv fn Hill.light(h: Hill, s: Steep) -> bloodmap.color.Rgba {
+    let out = bloodmap.color.CLEAR
+    let lit = std.f64.abs(std.f64.rem_euclid(s.aspect + h.azimuths[0] / std.f64.PI + 1.5, 2.0) - 1.0)
+    add(mut out, h.shadows[0], (1.0 - lit) * s.side)
+    add(mut out, h.lights[0], lit * s.side)
+    add(mut out, h.accent, s.dark * (1.0 - out.a))
+    out
+}
+
 /// The premultiplied colour of ground that rises by `x` to the east and `y` to the south.
 priv fn Hill.shade(h: Hill, x0: f64, y0: f64) -> bloodmap.color.Rgba {
+    if h.how == "standard" { return h.light(h.steep(x0, y0)) }
     let out = bloodmap.color.CLEAR
-    if h.how == "standard" {
-        let slope = std.f64.atan(0.625 * std.f64.hypot(x0, y0))
-        let base = 1.875 - h.strength * 1.75
-        let most = 0.5 * std.f64.PI
-        // Stronger settings bend the curve so that gentle slopes show more.
-        let bent = if h.strength != 0.5 { (std.f64.pow(base, slope) - 1.0) / (std.f64.pow(base, most) - 1.0) * most } else { slope }
-        let k = std.f64.clamp(h.strength * 2.0, 0.0, 1.0)
-        let lit = turned(aspect(x0, y0) + h.azimuths[0] + std.f64.PI)
-        let side = std.f64.sin(bent) * k
-        add(mut out, h.shadows[0], (1.0 - lit) * side)
-        add(mut out, h.lights[0], lit * side)
-        add(mut out, h.accent, (1.0 - std.f64.cos(bent)) * k * (1.0 - out.a))
-        return out
-    }
     let x = x0 * h.strength * 2.0
     let y = y0 * h.strength * 2.0
     let steep = std.f64.atan(std.f64.hypot(x, y))
@@ -125,17 +144,57 @@ priv fn lay_tiles(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, b
     }
 }
 
+priv fn slope_at(i: u64) -> f64 { bloodmap.gfx.entry_value(i, bloodmap.gfx.SLOPE_SPAN.to_f64(), bloodmap.gfx.SLOPES) }
+
+/// The table for the light of `hill`, where `old` may be the one before.
+priv fn Slopes.new(move hill: Hill, old: Option<Slopes>) -> Slopes needs { std.tasks.Tasks } {
+    let n = bloodmap.gfx.SLOPES
+    let rows: Vec<u64> = [i for i in 0..n]
+    let inks: Vec<u32> = Vec.with_capacity(n * n)
+    if hill.how != "standard" {
+        for row in std.tasks.par_map_dynamic(rows.view_of(), 8, { row => [bloodmap.gfx.packed(hill.shade(slope_at(i), slope_at(row))) for i in 0..n] }) { inks.append_copy(row) }
+        return Slopes { hill, steep: [], inks }
+    }
+    let steep: Vec<Steep> = []
+    if old is .Some(o) && o.hill.how == hill.how && o.hill.strength == hill.strength { steep.append_copy(o.steep) } else {
+        for row in std.tasks.par_map_dynamic(rows.view_of(), 8, { row => [hill.steep(slope_at(i), slope_at(row)) for i in 0..n] }) { steep.append_copy(row) }
+    }
+    for s in steep { inks.push(bloodmap.gfx.packed(hill.light(s))) }
+    Slopes { hill, steep, inks }
+}
+
+/// Works out the colours of the layers `shown` that need tables of them, as far as they are new.
+fn World.tint(mut w: World, cam: Camera, shown: Vec<u64>) needs { std.tasks.Tasks } {
+    let old = std.mem.replace(mut w.tints, Tints.new())
+    for i in shown {
+        let serial = w.style.layers[i].serial
+        match w.style.layers[i].kind {
+            .Hillshade => {
+                let hill = Hill.of(Props.new(w.style.layers[i], w.moment(cam), w.nowhere), cam, w.nowhere)
+                if hill.strength <= 0.0 { continue }
+                let have = old.slopes.remove(serial)
+                let same = if have is .Some(h) { h.hill == hill } else { false }
+                w.tints.slopes.insert(serial, if same { have ?? Slopes.new(move hill, .None) } else { Slopes.new(move hill, have) })
+            }
+            .ColorRelief => {
+                let worn = w.worn(w.style.layers[i], ["color-relief-color"], cam)
+                let have = old.heights.remove(serial)
+                let same = if have is .Some(h) { h.0 == worn } else { false }
+                let all = if same { (have ?? (worn, [])).1 } else { ramp_of(w, Props.new(w.style.layers[i], w.moment(cam), w.nowhere)) }
+                w.tints.heights.insert(serial, (worn, move all))
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn Tints.new() -> Tints { Tints { slopes: Map.new(), heights: Map.new() } }
+
 pub fn hillshade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let hill = Hill.of(props, shot.cam, w.nowhere)
     if hill.strength <= 0.0 { return }
-    let n = bloodmap.gfx.SLOPES
-    let rows: Vec<u64> = [i for i in 0..n]
-    let table = std.tasks.par_map_dynamic(rows.view_of(), 8, { row =>
-        let y = bloodmap.gfx.entry_value(row, bloodmap.gfx.SLOPE_SPAN.to_f64(), n)
-        [bloodmap.gfx.packed(hill.shade(bloodmap.gfx.entry_value(i, bloodmap.gfx.SLOPE_SPAN.to_f64(), n), y)) for i in 0..n]
-    })
     let lut = list.inks.len()
-    for row in table { list.inks.append_copy(row) }
+    if w.tints.slopes.get_view(l.serial) is .Some(s) && s.hill == hill { list.inks.append_copy(s.inks) } else { list.inks.append_copy(Slopes.new(move hill, .None).inks) }
     lay_tiles(w, l, props, shot, .Slope, lut, 1.0, mut list)
 }
 
@@ -151,17 +210,24 @@ pub fn ramp_at(p: Props, key: str, inputs: [f64], nowhere: bloodmap.tile.Layer) 
     out
 }
 
-pub fn color_relief_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
-    let opacity = props.num("color-relief-opacity", 1.0, 0, w.nowhere)
-    if opacity <= 0.0 || !props.has("color-relief-color") { return }
+/// The colour for each height.
+priv fn ramp_of(w: World, props: Props) -> Vec<u32> needs { std.tasks.Tasks } {
     let n = bloodmap.gfx.HEIGHTS
     let rows: Vec<u64> = [i for i in 0..n / 256]
-    let table = std.tasks.par_map_dynamic(rows.view_of(), 1, { row =>
+    let all = std.tasks.par_map_dynamic(rows.view_of(), 1, { row =>
         let heights = [bloodmap.gfx.entry_value(row * 256 + i, bloodmap.gfx.HEIGHT_SPAN.to_f64(), n) for i in 0..256u64]
         ramp_at(props, "color-relief-color", heights.view_of(), w.nowhere)
     })
+    let out: Vec<u32> = []
+    for row in all { out.append_copy(row) }
+    out
+}
+
+pub fn color_relief_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let opacity = props.num("color-relief-opacity", 1.0, 0, w.nowhere)
+    if opacity <= 0.0 || !props.has("color-relief-color") { return }
     let lut = list.inks.len()
-    for row in table { list.inks.append_copy(row) }
+    if w.tints.heights.get_view(l.serial) is .Some(h) && h.0 == w.worn(l, ["color-relief-color"], shot.cam) { list.inks.append_copy(h.1) } else { list.inks.append_move(ramp_of(w, props)) }
     lay_tiles(w, l, props, shot, .Height, lut, opacity, mut list)
 }
 
