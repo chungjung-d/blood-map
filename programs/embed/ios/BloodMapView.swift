@@ -66,22 +66,27 @@ private final class Painter {
     private var cost = 0.0
     private var waiting: [String] = []
     private var flying = 0
+    private let pen = Pen()
+    /// Those that are not drawn yet.
+    private var letters: [String] = []
     private var queued = false
     private let started = CACurrentMediaTime()
 
     private static let margin = 64.0
     private static let atOnce = 16
     private static let slow = 0.045
+    /// Seconds of work on what came in, and as long again on letters, before anything else gets a turn.
+    private static let turn = 0.012
     /// While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
     /// for more than pictures of half a map.
     private static let patience = 3.0
 
     deinit { map_free(map) }
 
-    func open(_ style: URL, _ start: BloodMapView.Start, _ size: (Double, Double, Double)) {
+    func open(_ style: URL, _ start: BloodMapView.Start, _ eastern: Bool, _ size: (Double, Double, Double)) {
         queue.async { [self] in
             self.size = size
-            var options: [String: Any] = ["scale": size.2]
+            var options: [String: Any] = ["scale": size.2, "letters": true, "eastern": eastern]
             if let c = start.center { options["center"] = [c.longitude, c.latitude] }
             if let z = start.zoom { options["zoom"] = z }
             if let b = start.bearing { options["bearing"] = b }
@@ -181,12 +186,19 @@ private final class Painter {
         var more = false
         while map_take(map) == 1 {
             news = true
-            if CACurrentMediaTime() - start > 0.012 { more = true; break }
+            if CACurrentMediaTime() - start > Self.turn { more = true; break }
         }
         let asks = answer(map_asks(map, now)).split(separator: "\n").map(String.init)
         // What the newest view needs comes first.
-        waiting = asks + waiting
+        waiting = asks.filter { !$0.hasPrefix("letter:") } + waiting
         fetch()
+        letters += asks.filter { $0.hasPrefix("letter:") }
+        while !letters.isEmpty, CACurrentMediaTime() - start < Self.turn * 2 {
+            let letter = letters.removeFirst()
+            give(letter, pen.draw(letter), 200)
+            more = true
+        }
+        more = more || !letters.isEmpty
         let state = (try? JSONSerialization.jsonObject(with: Data(answer(map_state(map)).utf8))) as? [String: Any] ?? [:]
         if cam == nil {
             guard state["open"] as? Bool == true else {
@@ -251,6 +263,9 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
     }
 
     public var start = Start()
+    /// Whether the phone's fonts draw what China, Japan and Korea write, which is a lot to load. Before the view is on
+    /// screen. Scripts whose letters a font has to put together are always drawn with them.
+    public var drawsIdeographs = true
     /// Somebody tapped: the point, and the features there, topmost first.
     public var onTap: ((CGPoint, [[String: Any]]) -> Void)?
     /// The style cannot be used.
@@ -317,7 +332,7 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
         let size = (Double(bounds.width.rounded(.up)), Double(bounds.height.rounded(.up)), Double(window?.screen.scale ?? UIScreen.main.scale))
         if !opened {
             opened = true
-            painter.open(style, start, size)
+            painter.open(style, start, drawsIdeographs, size)
         } else if let c = cam, c[6] != size.0 || c[7] != size.1 {
             painter.resize(size)
             aim(Array(c[0..<6]) + [size.0, size.1])

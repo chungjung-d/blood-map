@@ -50,12 +50,17 @@ final class Painter {
     /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
      * for more than pictures of half a map. */
     private static final long PATIENCE = 3;
+    /** Milliseconds of work on what came in, and as long again on letters, before anything else gets a turn. */
+    private static final long TURN = 12;
 
     private final HandlerThread thread = new HandlerThread("blood-map");
     private final Handler work;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newFixedThreadPool(AT_ONCE);
     private final ArrayDeque<String> waiting = new ArrayDeque<>();
+    private final Pen pen = new Pen();
+    /** Those that are not drawn yet. */
+    private final ArrayDeque<String> letters = new ArrayDeque<>();
     private final Listener listener;
     private final long started = SystemClock.uptimeMillis();
     private final Runnable turn = this::turn;
@@ -89,10 +94,10 @@ final class Painter {
         return new String(b, StandardCharsets.UTF_8);
     }
 
-    void open(String style, JSONObject options, double width, double height, double scale) {
+    void open(String style, JSONObject options, boolean eastern, double width, double height, double scale) {
         work.post(() -> {
             try {
-                options.put("scale", scale);
+                options.put("scale", scale).put("letters", true).put("eastern", eastern);
             } catch (JSONException e) {
                 throw new IllegalArgumentException(e);
             }
@@ -208,7 +213,7 @@ final class Painter {
         boolean more = false;
         while (Core.take(map)) {
             news = true;
-            if (SystemClock.uptimeMillis() - start > 12) {
+            if (SystemClock.uptimeMillis() - start > TURN) {
                 more = true;
                 break;
             }
@@ -217,9 +222,16 @@ final class Painter {
         if (!asks.isEmpty()) {
             // What the newest view needs comes first.
             String[] urls = asks.split("\n");
-            for (int i = urls.length - 1; i >= 0; i--) waiting.addFirst(urls[i]);
+            for (int i = urls.length - 1; i >= 0; i--) if (!urls[i].startsWith("letter:")) waiting.addFirst(urls[i]);
+            for (String url : urls) if (url.startsWith("letter:")) letters.add(url);
         }
         fetch();
+        while (!letters.isEmpty() && SystemClock.uptimeMillis() - start < TURN * 2) {
+            String letter = letters.remove();
+            Core.give(map, bytes(letter), pen.draw(letter), 200);
+            more = true;
+        }
+        more |= !letters.isEmpty();
         JSONObject state;
         try {
             state = new JSONObject(text(Core.state(map)));

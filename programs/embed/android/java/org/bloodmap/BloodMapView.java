@@ -42,6 +42,7 @@ public final class BloodMapView extends View implements Painter.Listener {
     private double[] cam;
     private Painter.Shot seen;
     private boolean opened;
+    private boolean drawsIdeographs = true;
     private String credit = "";
     private Consumer<JSONArray> onTap;
     private DoublePredicate step;
@@ -90,6 +91,14 @@ public final class BloodMapView extends View implements Painter.Listener {
         }
     }
 
+    /**
+     * Whether the phone's fonts draw what China, Japan and Korea write, which is a lot to load. They do unless this says
+     * otherwise before the view is on screen. Scripts whose letters a font has to put together are always drawn with them.
+     */
+    public void setDrawsIdeographs(boolean draws) {
+        drawsIdeographs = draws;
+    }
+
     /** Hears the features where somebody tapped, topmost first. */
     public void setOnTap(Consumer<JSONArray> hears) {
         onTap = hears;
@@ -114,7 +123,7 @@ public final class BloodMapView extends View implements Painter.Listener {
         double height = Math.ceil(h / density);
         if (!opened) {
             opened = true;
-            painter.open(style, start, width, height, density);
+            painter.open(style, start, drawsIdeographs, width, height, density);
             return;
         }
         painter.size(width, height, density);

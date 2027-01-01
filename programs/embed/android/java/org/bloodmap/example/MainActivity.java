@@ -9,6 +9,8 @@ import android.widget.LinearLayout;
 
 import org.bloodmap.BloodMapView;
 
+import java.util.Objects;
+
 /** A small app with nothing but a map. */
 public final class MainActivity extends Activity {
     private BloodMapView map;
@@ -17,7 +19,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         map = new BloodMapView(this, "https://tiles.openfreemap.org/styles/liberty");
-        map.startAt(126.978, 37.5665, 14, 0, getIntent().getBooleanExtra("tilted", false) ? 60 : 0);
+        String[] at = Objects.requireNonNullElse(getIntent().getStringExtra("at"), "126.978,37.5665").split(",");
+        map.startAt(Double.parseDouble(at[0]), Double.parseDouble(at[1]), 14, 0, getIntent().getBooleanExtra("tilted", false) ? 60 : 0);
         LinearLayout keys = new LinearLayout(this);
         keys.setOrientation(LinearLayout.VERTICAL);
         key(keys, "+", () -> map.zoomBy(1));
