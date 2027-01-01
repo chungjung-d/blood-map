@@ -150,8 +150,6 @@ pub fn from_notation(name: str, x: f64, y: f64, z: f64, a: f64) -> Option<Rgba> 
         "lch" => .Some(from_lab(std.f64.clamp(x, 0.0, 100.0), std.f64.max(y, 0.0) * std.f64.cos(turn), std.f64.max(y, 0.0) * std.f64.sin(turn), a))
         "oklab" => .Some(from_oklab(std.f64.clamp(x, 0.0, 1.0), y, z, a))
         "oklch" => .Some(from_oklab(std.f64.clamp(x, 0.0, 1.0), std.f64.max(y, 0.0) * std.f64.cos(turn), std.f64.max(y, 0.0) * std.f64.sin(turn), a))
-        "srgb" => .Some(Rgba { r: x, g: y, b: z, a })
-        "srgb-linear" => .Some(Rgba { r: encoded(x), g: encoded(y), b: encoded(z), a })
         "display-p3" => {
             let r = linear(x)
             let g = linear(y)

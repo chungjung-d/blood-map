@@ -211,7 +211,12 @@ pub fn Expr.eval(e: Expr, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fa
             let x = num(args[0].eval(at, src)?)?
             let i = stop_index(stops, x)
             let last = i + 1 >= stops.len()
-            if curve is .Step || last || x <= stops[i] { return args[i + 1].eval(at, src)? }
+            if curve is .Step || last || x <= stops[i] {
+                let v = args[i + 1].eval(at, src)?
+                // The spaces beyond sRGB only hold colours.
+                if space != .Rgb && v is .Str(s) { if bloodmap.color.parse(s).is_none() { fail TypeError {} } }
+                return v
+            }
             let t = progress(curve, x, stops[i], stops[i + 1])
             let a = args[i + 1].eval(at, src)?
             let b = args[i + 2].eval(at, src)?
@@ -241,11 +246,32 @@ priv fn all_of(f: u64, src: bloodmap.tile.Layer) -> bloodmap.Value {
     .Object { keys: move keys, values: move values }
 }
 
-/// `s` without the marks on its letters.
-priv fn bare_of(s: str) -> str {
+/// `s` without the marks on its letters, as far as these do not make other letters in `locale`.
+priv fn bare_of(s: str, locale: str) -> str {
     let bare = ""
-    for c in s.chars() { push_bare(mut bare, c) }
+    for c in s.chars() { if own_letter(locale, c) is .Some(t) { bare.push(t) } else { push_bare(mut bare, c) } }
     bare
+}
+
+/// Letters with marks that are letters of their own where `locale` is at home, or are written in
+/// another way there, by what takes their place in the alphabet.
+priv fn own_letter(locale: str, c: u32) -> Option<str> {
+    if c < 0xc0 || c > 0x17f { return .None }
+    // After everything that begins with the letter before it.
+    let after = "\u{10fff0}"
+    let place = match std.text.split(locale.replace("_", "-"), "-")[0] {
+        "de" => match c { 'ä' => return .Some("ae"), 'ö' => return .Some("oe"), 'ü' => return .Some("ue"), _ => "" }
+        "sv" | "fi" => match c { 'å' => "z1", 'ä' | 'æ' => "z2", 'ö' | 'ø' => "z3", _ => "" }
+        "da" | "nb" | "nn" | "no" => match c { 'æ' | 'ä' => "z1", 'ø' | 'ö' => "z2", 'å' => "z3", _ => "" }
+        "is" | "fo" => match c { 'á' => "a", 'ð' => "d", 'é' => "e", 'í' => "i", 'ó' => "o", 'ú' => "u", 'ý' => "y", 'þ' => "z1", 'æ' | 'ä' => "z2", 'ö' | 'ø' => "z3", 'å' => "z4", _ => "" }
+        "es" | "gl" => match c { 'ñ' => "n", _ => "" }
+        "tr" | "az" => match c { 'ç' => "c", 'ğ' => "g", 'ı' => "h", 'ö' => "o", 'ş' => "s", 'ü' => "u", _ => "" }
+        "cs" | "sk" => match c { 'č' => "c", 'ř' => "r", 'š' => "s", 'ž' => "z", _ => "" }
+        "hr" | "bs" | "sl" => match c { 'č' => "c1", 'ć' => "c2", 'đ' => "d", 'š' => "s", 'ž' => "z", _ => "" }
+        _ => ""
+    }
+    if place.is_empty() { return .None }
+    .Some("${place[0..1]}$after${place[1..]}")
 }
 
 /// Adds the base letter of `c`, leaving out marks written over or under letters.
@@ -266,18 +292,18 @@ priv fn push_bare(mut out: str, c: std.text.Char) {
 
 /// How `a` and `b` are ordered in a dictionary: letters decide first, then the marks on them, then
 /// their case with small letters in front. `cased` and `marked` tell whether the last two matter.
-priv fn ordered(a: str, b: str, cased: bool, marked: bool) -> Ordering {
+priv fn ordered(a: str, b: str, cased: bool, marked: bool, locale: str) -> Ordering {
     let low = std.text.lower(a)
     let high = std.text.lower(b)
-    let first = bare_of(low).cmp(bare_of(high))
+    let first = bare_of(low, locale).cmp(bare_of(high, locale))
     if !(first is .Equal) { return first }
     if marked {
         let second = low.cmp(high)
         if !(second is .Equal) { return second }
     }
     if !cased { return .Equal }
-    let x = scalars(if marked { a.clone() } else { bare_of(a) })
-    let y = scalars(if marked { b.clone() } else { bare_of(b) })
+    let x = scalars(if marked { a.clone() } else { bare_of(a, locale) })
+    let y = scalars(if marked { b.clone() } else { bare_of(b, locale) })
     for i in 0..std.num.min(x.len(), y.len()) {
         // Capitals come before small letters in Unicode.
         if x[i] != y[i] { return if x[i] > y[i] { .Less } else { .Greater } }
@@ -294,7 +320,7 @@ priv fn collated(op: Op, a: bloodmap.Value, b: bloodmap.Value, by: bloodmap.Valu
             _ => compare(op, a, b)?
         }
     }
-    let order = ordered(a.text(), b.text(), by.field("case-sensitive") is .Bool(true), by.field("diacritic-sensitive") is .Bool(true))
+    let order = ordered(a.text(), b.text(), by.field("case-sensitive") is .Bool(true), by.field("diacritic-sensitive") is .Bool(true), by.field("locale").text())
     match op {
         .Eq => order is .Equal
         .Ne => !(order is .Equal)
@@ -769,7 +795,9 @@ pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
             let next = [a.during(m, nowhere) for a in args]
             if next[0] is .Lit(.Num(x)) {
                 let i = stop_index(stops, x)
-                if curve is .Step || i + 1 >= stops.len() || x <= stops[i] { return next[i + 1].clone() }
+                let checked = space != .Rgb && !(next[i + 1] is .Lit(_))
+                if !checked && (curve is .Step || i + 1 >= stops.len() || x <= stops[i]) { return next[i + 1].clone() }
+                if checked && i + 1 >= stops.len() { return .Ramp { curve, space, stops: stops.clone(), args: move next } }
                 let fixed = next[i + 1] is .Lit(_) && next[i + 2] is .Lit(_)
                 let two: Vec<Expr> = [next[0].clone(), next[i + 1].clone(), next[i + 2].clone()]
                 return settle(.Ramp { curve, space, stops: [stops[i], stops[i + 1]], args: move two }, fixed, m.zoom, nowhere)

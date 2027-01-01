@@ -86,6 +86,10 @@ test "collators ignore case and marks" {
     assert run("text-size", r#"["==","Café","cafe",["collator",{}]]"#, 1.0) == "true"
     assert run("text-size", r#"["==","Café","cafe",["collator",{"diacritic-sensitive":true}]]"#, 1.0) == "false"
     assert run("text-size", r#"["<","a","B",["collator",{}]]"#, 1.0) == "true"
+    // What is a letter of its own depends on where one is.
+    assert run("text-size", r#"["==","ä","a",["collator",{"locale":"fr"}]]"#, 1.0) == "true"
+    assert run("text-size", r#"["==","ä","ae",["collator",{"locale":"de"}]]"#, 1.0) == "true"
+    assert run("text-size", r#"[">","ä","z",["collator",{"locale":"sv"}]]"#, 1.0) == "true"
 }
 
 test "format keeps what differs, coalesce keeps every icon" {

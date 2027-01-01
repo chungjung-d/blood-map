@@ -55,7 +55,10 @@ priv fn parse_hex(s: str) -> Option<Rgba> {
 /// A CSS number, with `%` scaled so that 100% is `full`. An angle may have a unit.
 priv fn component(s: str, full: f64, angle: bool) -> Option<f64> {
     if s == "none" { return .Some(0.0) }
+    // A point has digits after it.
+    if s.ends_with(".") || s.contains(".%") { return .None }
     if s.ends_with("%") {
+        if angle { return .None }
         let digits: view str = s[0..s.len() - 1]
         let .Some(v): Option<f64> = try std.num.parse_f64(digits) else { return .None }
         return .Some(v / 100.0 * full)
@@ -67,6 +70,7 @@ priv fn component(s: str, full: f64, angle: bool) -> Option<f64> {
         return .Some(v * k)
     }
     let .Some(v): Option<f64> = try std.num.parse_f64(s) else { return .None }
+    if v > 1.0e300 || v < -1.0e300 { return .None }
     // What is far out of range stays so without becoming infinite on the way.
     .Some(std.f64.clamp(v, -1.0e9, 1.0e9))
 }
@@ -112,7 +116,9 @@ priv fn parse_call(s: str) -> Option<Rgba> {
     let body = s[open + 1..s.len() - 1].clone()
     let spaced = body.replace(",", " ").replace("/", " ")
     let parts = std.text.split_whitespace(spaced)
-    if name == "color" && parts.len() > 3 {
+    if name == "color" {
+        // Of the spaces this can name, styles know one.
+        if parts.len() < 4 || parts[0] != "display-p3" { return .None }
         name = parts[0].clone()
         parts = [parts[i].clone() for i in 1..parts.len()]
     }
