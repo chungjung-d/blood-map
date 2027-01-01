@@ -19,6 +19,9 @@ pub struct Page {
     /// When to ask again for what the network did not deliver, and how long to wait the time after that.
     again: Option<f64>
     pause: f64
+    /// The last picture and what it was drawn from, for their memory.
+    last: bloodmap.gfx.Frame
+    list: bloodmap.gfx.List
     /// What is wrong, for people.
     trouble: str
     /// What a call says that says more than a number.
@@ -30,7 +33,7 @@ const FIRST_PAUSE: f64 = 1000.0
 const LAST_PAUSE: f64 = 30_000.0
 
 /// How many bytes of tiles stay that are not on screen: phones do not have much to spare.
-const ROOM: u64 = 134_217_728
+const ROOM: u64 = 67_108_864
 /// How many things the host may have fetched for views that have passed.
 const LEFT: u64 = 400
 
@@ -67,6 +70,8 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         todo: []
         again: .None
         pause: FIRST_PAUSE
+        last: bloodmap.gfx.Frame.none()
+        list: bloodmap.gfx.List.new(0, 0)
         trouble: ""
         answer: ""
     }
@@ -174,11 +179,12 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.
     let cam = p.cam.grown(margin)
     e.trim(cam)
     e.tick(now + 1.0)
-    let f = bloodmap.soft.picture(e.world.compose(cam), e.world.assets)
+    e.world.recompose(cam, mut p.list)
+    let f = bloodmap.soft.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
     let t = std.f64.clamp(e.world.roundness(cam), 0.0, 1.0)
     // Paper around a flat map, the dark of space around a globe.
-    let rgba = f.over(((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8()))
-    if rgba.len() == out.len() { let _ = out.copy_bytes(rgba) }
+    if f.px.len() * 4 == out.len() { f.lay(((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8()), mut out) }
+    p.last = f
     p.engine = .Some(move e)
 }
 

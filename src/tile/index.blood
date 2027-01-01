@@ -63,6 +63,13 @@ pub fn Index.new(all: Vec<Feature>, ids: Vec<u32>, until: u64) -> Index {
     Index { ids: order, levels, until }
 }
 
+/// How many bytes it takes.
+pub fn Index.size(ix: Index) -> u64 {
+    let sum = ix.ids.cap() * std.mem.size_of<u32>()
+    for row in ix.levels { sum += row.cap() * std.mem.size_of<Box2>() }
+    sum
+}
+
 /// Adds what group `at` of `level` holds near `view` to `out`.
 priv fn gather(ix: Index, all: Vec<Feature>, level: u64, at: u64, view: Box2, mut out: Vec<u32>) {
     let b = ix.levels[level][at]

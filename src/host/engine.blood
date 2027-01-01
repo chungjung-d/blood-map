@@ -43,7 +43,7 @@ pub struct Engine {
 priv struct Held { size: u64, used: u64 }
 
 /// As many bytes of tiles are kept unless the program says otherwise.
-pub const ROOM: u64 = 268_435_456
+pub const ROOM: u64 = 134_217_728
 /// What a tile takes at the least.
 const LEAST: u64 = 16_384
 /// The zoom levels of the tiles that fill in for finer ones are this far apart.
@@ -490,6 +490,7 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
                     t.weight = bytes.len()
                     bloodmap.scene.locate(mut t, how.sources[i], n.id)
                     bloodmap.scene.sort_out(mut t, n.source, how.sifts.view_of())
+                    t.pack()
                     .Tile(move t)
                 }
                 .None => .Absent
@@ -887,5 +888,32 @@ test "zooming far out and back leaves no holes, and asks for nothing twice" {
         let many = e.held.len()
         e.trim(cam)
         assert e.held.len() < many && e.held.len() == e.world.tiles.len() && e.size == e.held.len() * LEAST && e.wants(cam).is_empty()
+    }
+}
+
+test "a picture drawn in the memory of another is the same as one drawn afresh" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-0.01,-0.01],[0.01,-0.01],[0.01,0.01],[-0.01,0.01],[-0.01,-0.01]]]}},
+        {"type":"Feature","properties":{"tall":90},"geometry":{"type":"Polygon","coordinates":[[[0.004,0.004],[0.006,0.004],[0.006,0.006],[0.004,0.006],[0.004,0.004]]]}}]}}},
+        "layers":[{"id":"back","type":"background","paint":{"background-color":"#dde"}},{"id":"park","type":"fill","source":"g","paint":{"fill-color":"#8b8"}},
+        {"id":"rim","type":"line","source":"g","paint":{"line-width":5,"line-color":"#338"}},{"id":"spot","type":"circle","source":"g","paint":{"circle-color":"#c22"}},
+        {"id":"house","type":"fill-extrusion","source":"g","filter":["has","tall"],"paint":{"fill-extrusion-height":["get","tall"],"fill-extrusion-color":"#ca8"}}]}"##).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let flat = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 10.0, width: 48, height: 32, scale: 1.0 }
+    provide { std.tasks.Tasks.Deterministic, bloodmap.soft.Cpu } {
+        let list = bloodmap.gfx.List.new(1, 1)
+        let frame = bloodmap.gfx.Frame.none()
+        let bytes: Vec<u8> = []
+        // Flat, as pictures of their own on a globe, and flat again but smaller.
+        for (round, cam) in [(false, flat), (true, bloodmap.scene.Camera { width: 20, height: 12, zoom: 9.0, ..flat }), (false, bloodmap.scene.Camera { width: 32, height: 20, pitch: 50.0, ..flat })] {
+            e.set_globe(round)
+            e.world.recompose(cam, mut list)
+            frame = bloodmap.soft.picture(list, e.world.assets, move frame)
+            bytes = frame.over((1, 2, 3), move bytes)
+            let fresh = bloodmap.gfx.Renderer.draw(e.world.compose(cam), e.world.assets)
+            assert frame.width == cam.width && frame.px == fresh.px
+            assert fresh.px.any({ p => p != fresh.px[0] })
+            assert bytes == fresh.over((1, 2, 3))
+        }
     }
 }

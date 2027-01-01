@@ -154,11 +154,56 @@ pub struct List {
     /// Show how often every pixel is painted instead of with what.
     pub tally: bool
     priv open: u64
+    /// Lists that are no longer needed, for their memory.
+    priv spares: Vec<List>
 }
 
 pub fn List.new(width: u64, height: u64) -> List {
-    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], tally: false, open: 0 }
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], tally: false, open: 0, spares: [] }
 }
+
+/// Empties `v`. What is far more than it held last is given back, so that one large picture does not take its
+/// memory for good.
+priv fn empty<T>(mut v: Vec<T>) { if v.cap() > v.len() * 4 + 256 { v = [] } else { v.clear() } }
+
+/// Makes it an empty list for a picture of another size, which takes the memory that the old one had.
+pub fn List.restart(mut l: List, width: u64, height: u64) {
+    l.width = width
+    l.height = height
+    empty(mut l.pts)
+    empty(mut l.contours)
+    empty(mut l.cmds)
+    empty(mut l.tints)
+    empty(mut l.dots)
+    empty(mut l.stamps)
+    empty(mut l.faces)
+    empty(mut l.path)
+    empty(mut l.tones)
+    empty(mut l.inks)
+    empty(mut l.fields)
+    empty(mut l.skins)
+    empty(mut l.fences)
+    empty(mut l.knots)
+    empty(mut l.folds)
+    empty(mut l.glows)
+    // `another` starts with what `spare` was told of last, and the pictures come after that.
+    let first = std.mem.take(mut l.scenes)
+    first.reverse()
+    first.append_move(std.mem.take(mut l.spares))
+    l.spares = move first
+    l.tally = false
+    l.open = 0
+}
+
+/// An empty list, in the memory of the last one that `spare` was told of.
+pub fn List.another(mut l: List, width: u64, height: u64) -> List {
+    let .Some(s) = l.spares.try_pop() else { return List.new(width, height) }
+    s.restart(width, height)
+    s
+}
+
+/// Takes `s`, which nobody needs any more, for `another` to use.
+pub fn List.spare(mut l: List, move s: List) { l.spares.push(move s) }
 
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
 
@@ -498,13 +543,30 @@ pub fn Assets.new() -> Assets { Assets { textures: [], glyphs: [], reliefs: [] }
 /// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
 pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }
 
+/// No picture at all.
+pub fn Frame.none() -> Frame { Frame { width: 0, height: 0, px: [] } }
+
+/// `v` with `n` items that hold anything, in the memory it has if that is enough and not far too much.
+fn sized<T: std.Copy>(move v: Vec<T>, n: u64, x: T) -> Vec<T> {
+    if v.cap() < n || v.cap() > n * 8 { return Vec.filled(n, x) }
+    v.truncate(n)
+    while v.len() < n { v.push(x) }
+    v
+}
+
 /// The same over a colour that shows wherever nothing covers it, for places that cannot take a
-/// picture one can see through.
-pub fn Frame.over(f: Frame, back: (u8, u8, u8)) -> Vec<u8> needs { std.tasks.Tasks } {
+/// picture one can see through. The bytes go where `room` was, if they fit.
+pub fn Frame.over(f: Frame, back: (u8, u8, u8), move room: Vec<u8> = []) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out = sized(move room, f.px.len() * 4, 255)
+    f.lay(back, mut out.view_of_mut())
+    out
+}
+
+/// Like `over`, into `out`, which has to have four bytes for each pixel.
+pub fn Frame.lay(f: Frame, back: (u8, u8, u8), mut out: [u8]) needs { std.tasks.Tasks } {
     let chunk: u64 = 65_536
     let (r, g, b): (u32, u32, u32) = (back.0.to_u32(), back.1.to_u32(), back.2.to_u32())
-    let out: Vec<u8> = Vec.filled(f.px.len() * 4, 255)
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), chunk * 4, { i, mut part =>
+    std.tasks.par_for_chunks_mut(mut out, chunk * 4, { i, mut part =>
         for k in 0..part.len() / 4 {
             let p = f.px[i * chunk + k]
             // Colours are multiplied by their alpha already.
@@ -512,9 +574,9 @@ pub fn Frame.over(f: Frame, back: (u8, u8, u8)) -> Vec<u8> needs { std.tasks.Tas
             part[k * 4] = std.num.min((p & 255) + (r * gap + 127) / 255, 255).to_u8()
             part[k * 4 + 1] = std.num.min(((p >> 8) & 255) + (g * gap + 127) / 255, 255).to_u8()
             part[k * 4 + 2] = std.num.min(((p >> 16) & 255) + (b * gap + 127) / 255, 255).to_u8()
+            part[k * 4 + 3] = 255
         }
     })
-    out
 }
 
 /// The picture as bytes: red, green, blue, alpha. Colours are multiplied by it.

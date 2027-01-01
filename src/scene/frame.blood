@@ -118,7 +118,8 @@ pub fn keep_of(w: World, l: bloodmap.style.Layer, cam: Camera) -> Option<bloodma
 @derive(Copy)
 priv enum Job { Paint { layer: u64, above: bool }, Shade { layer: u64, above: bool }, Labels }
 
-priv enum Done { Painted(bloodmap.gfx.List), Labelled(Map<u64, Inked>) }
+/// A job for one thread, and what comes of it: a list, or the labels of each layer.
+priv struct Turn { job: Job, part: bloodmap.gfx.List, labels: Map<u64, Inked> }
 
 priv fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let l = w.style.layers[i]
@@ -166,7 +167,14 @@ priv fn World.lies_flat(w: World, l: bloodmap.style.Layer) -> bool {
 }
 
 /// Builds the display list for what `cam` sees, from whatever data `w` holds.
-pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.tasks.Tasks } {
+pub fn World.compose(w: World, cam: Camera) -> bloodmap.gfx.List needs { std.tasks.Tasks } {
+    let list = bloodmap.gfx.List.new(1, 1)
+    w.recompose(cam, mut list)
+    list
+}
+
+/// Like `compose`, in the memory of `list`, which is most likely that of the picture before.
+pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let stage = w.stage(cam0)
     let cam = stage.cam
     let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
@@ -192,8 +200,10 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
         if !(kind is .Symbol) { rim = k + 1 }
     }
     let symbols: Vec<u64> = [i for i in shown if w.style.layers[i].kind is .Symbol]
+    list.restart(width.to_u64(), height.to_u64())
+    list.tally = w.marks.overdraw
     // What takes longest starts first.
-    let jobs: Vec<Job> = [.Labels]
+    let turns: Vec<Turn> = [Turn { job: .Labels, part: list.another(1, 1), labels: Map.new() }]
     let place: Vec<u64> = Vec.filled(shown.len(), 0)
     for turn in 0..3u64 {
         for k in 0..shown.len() {
@@ -203,46 +213,33 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
                 _ => 2
             }
             if weight != turn { continue }
-            place[k] = jobs.len() - 1
-            jobs.push(.Paint { layer: shown[k], above: k >= rim })
-            if hilly && turn == 0 { jobs.push(.Shade { layer: shown[k], above: k >= rim }) }
+            place[k] = turns.len()
+            turns.push(Turn { job: .Paint { layer: shown[k], above: k >= rim }, part: list.another(1, 1), labels: Map.new() })
+            if hilly && turn == 0 { turns.push(Turn { job: .Shade { layer: shown[k], above: k >= rim }, part: list.another(1, 1), labels: Map.new() }) }
         }
     }
-    let done = std.tasks.par_map_dynamic(jobs.view_of(), 1, { job =>
-        let out: Done = match job {
-            .Labels => .Labelled(w.place_labels(shot, symbols))
-            .Shade { layer, above } => {
-                let part = bloodmap.gfx.List.new(1, 1)
-                if cloth is .Some(c) {
-                    let l = w.style.layers[layer]
-                    let props = Props.new(l, w.moment(cam), w.nowhere)
-                    let on = Shot { above, air: if above { air } else { c.air }, ..c.clone() }
-                    part = bloodmap.gfx.List.new(c.width.to_u64(), c.height.to_u64())
-                    if l.kind is .Extrusion && darkens(w, props, on) { shade_layer(w, l, props, on, mut part) }
-                }
-                .Painted(move part)
+    std.tasks.par_for_chunks_mut(mut turns.view_of_mut(), 1, { _, mut here =>
+        match here[0].job {
+            .Labels => { here[0].labels = w.place_labels(shot, symbols) }
+            .Shade { layer, above } => if cloth is .Some(c) {
+                let l = w.style.layers[layer]
+                let props = Props.new(l, w.moment(cam), w.nowhere)
+                let on = Shot { above, air: if above { air } else { c.air }, ..c.clone() }
+                here[0].part.restart(c.width.to_u64(), c.height.to_u64())
+                if l.kind is .Extrusion && darkens(w, props, on) { shade_layer(w, l, props, on, mut here[0].part) }
             }
             .Paint { layer, above } => {
                 let on: Option<Shot> = if hilly && w.lies_flat(w.style.layers[layer]) { cloth.clone() } else { .Some(shot.clone()) }
                 if on is .Some(s) {
-                    let part = bloodmap.gfx.List.new(s.width.to_u64(), s.height.to_u64())
-                    paint(w, layer, Shot { above, air: if above { air } else { s.air }, ..s.clone() }, mut part)
-                    .Painted(move part)
-                } else { .Painted(bloodmap.gfx.List.new(1, 1)) }
+                    here[0].part.restart(s.width.to_u64(), s.height.to_u64())
+                    paint(w, layer, Shot { above, air: if above { air } else { s.air }, ..s.clone() }, mut here[0].part)
+                }
             }
         }
-        out
     })
-    let list = bloodmap.gfx.List.new(width.to_u64(), height.to_u64())
-    list.tally = w.marks.overdraw
-    let labels: Map<u64, Inked> = Map.new()
+    let labels = std.mem.take(mut turns[0].labels)
     let parts: Vec<bloodmap.gfx.List> = []
-    for d in move done {
-        match move d {
-            .Labelled(all) => { labels = move all }
-            .Painted(part) => parts.push(move part)
-        }
-    }
+    for t in move turns { parts.push(t.part) }
     if hilly {
         let over = Pile { cloth: .None, width: 1, height: 1 }
         if drape is .Some(d) {
@@ -257,11 +254,11 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
                 w.surround(shot, mut list)
             }
             if w.lies_flat(w.style.layers[shown[k]]) {
-                over.add(parts[place[k]])
+                over.add(parts[place[k]], mut list)
                 continue
             }
             let kind = w.style.layers[shown[k]].kind
-            if kind is .Extrusion { if !parts[place[k] + 1].cmds.is_empty() { over.add(parts[place[k] + 1]) } }
+            if kind is .Extrusion { if !parts[place[k] + 1].cmds.is_empty() { over.add(parts[place[k] + 1], mut list) } }
             let mine = labels.get_view(shown[k])
             if mine is .Some(ink) { if ink.is_empty() { continue } }
             over.flush(mut list)
@@ -271,7 +268,8 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
         over.flush(mut list)
         if rim == shown.len() { w.surround(shot, mut list) }
         w.mark(shot, mut list)
-        return list
+        while parts.try_pop() is .Some(p) { list.spare(move p) }
+        return
     }
     list.reserve(parts)
     for k in 0..shown.len() {
@@ -281,14 +279,16 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
     }
     if rim == shown.len() { w.heaven(shot, mut list) }
     w.mark(shot, mut list)
-    list
+    // The same layer gets the same memory again.
+    while parts.try_pop() is .Some(p) { list.spare(move p) }
 }
 
 /// Flat layers gathered into one picture to lay over the ground.
 priv struct Pile { cloth: Option<bloodmap.gfx.List>, width: u64, height: u64 }
 
-priv fn Pile.add(mut h: Pile, part: bloodmap.gfx.List) {
-    let all = std.mem.take(mut h.cloth) ?? bloodmap.gfx.List.new(h.width, h.height)
+priv fn Pile.add(mut h: Pile, part: bloodmap.gfx.List, mut list: bloodmap.gfx.List) {
+    let held = std.mem.take(mut h.cloth)
+    let all = if move held is .Some(c) { c } else { list.another(h.width, h.height) }
     all.append(part)
     h.cloth = .Some(move all)
 }
