@@ -4,5 +4,5 @@ Package {
     deps: [
         Dep { name: "bloodmap", caps: [] },
     ]
-    ffi: Ffi { symbols: ["map_*", "view_*"] }
+    ffi: Ffi { symbols: ["map_*", "view_*", "drawer_*"] }
 }

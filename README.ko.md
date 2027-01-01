@@ -77,7 +77,8 @@ std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 
 [`programs/embed`](programs/embed)는 같은 지도를 다른 언어에서 부를 수 있게 만든 라이브러리이고, 웹, iOS,
 안드로이드용 뷰가 함께 있습니다. 그리기는 별도 스레드에서 하고, 새 그림이 나올 때까지는 마지막 그림을 옮기고
-돌리고 기울여서 손가락을 따라갑니다. 웹에서는 GPU가 있으면 WebGL 2로 그리고, 없으면 CPU로 그립니다.
+돌리고 기울여서 손가락을 따라갑니다. 웹에서는 GPU가 있으면 WebGL 2로 그리고,
+없으면 CPU로 워커 여러 개가 나눠 그립니다. 서버에 특별한 헤더를 설정할 필요는 없습니다.
 
 ```sh
 # 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.

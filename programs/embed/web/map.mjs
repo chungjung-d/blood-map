@@ -59,11 +59,56 @@ class Core {
       this.x.view_over(c, n / 8, s, m / 8, margin, round, out, size / 8) ? this.numbers(out, 9) : undefined)
   }
 
+  /** One that draws part number `part` of `of` of a map that is elsewhere, perhaps on another thread. */
+  drawer(part, of) {
+    const h = this.x.drawer_new()
+    if (!h) throw new Error('no room for a drawer')
+    return new Drawer(this, h, part, of)
+  }
+
   /** A map in the style at `url`. */
   open(url, options = {}) {
     const h = this.lend([url, JSON.stringify(options)], (u, n, o, m) => this.x.map_new(u, n, o, m))
     if (!h) throw new Error('no room for another map')
     return new Map_(this, h)
+  }
+}
+
+/** Rows of a picture that are drawn together: one band of them after the other goes to the next drawer. */
+const BAND = 32
+
+/** Puts the parts of a picture together that `Drawer`s have drawn. */
+export function whole(parts, width, height) {
+  const row = width * 4
+  const out = new Uint8ClampedArray(row * height)
+  for (let y = 0, band = 0; y < height; y += BAND, band++) {
+    const from = Math.floor(band / parts.length) * BAND * row
+    out.set(parts[band % parts.length].subarray(from, from + Math.min(BAND, height - y) * row), y * row)
+  }
+  return out
+}
+
+class Drawer {
+  constructor(core, handle, part, of) {
+    Object.assign(this, { core, x: core.x, h: handle, part, of })
+  }
+
+  /** Draws its bands of a picture, one below the other. It has to be given the `words` of every picture, from `post`. */
+  draw(words, width, height) {
+    const rows = this.x.drawer_rows(this.part, this.of, height)
+    return this.core.lend([words, width * rows * 4], (w, _w, p, n) => {
+      this.x.drawer_draw(this.h, w, words.length, this.part, this.of, p, n)
+      return new Uint8Array(this.x.memory.buffer.slice(p, p + n))
+    })
+  }
+
+  /** Bytes of memory that are taken. */
+  get memory() {
+    return this.x.memory.buffer.byteLength
+  }
+
+  free() {
+    this.x.drawer_free(this.h)
   }
 }
 
@@ -115,12 +160,22 @@ class Map_ {
 
   /** Draws the map `margin` pixels larger all around. */
   draw(now, margin, width, height) {
-    const w = Math.round((width + margin * 2) * this.scale)
-    const h = Math.round((height + margin * 2) * this.scale)
+    const [w, h] = this.pixels(margin, width, height)
     return this.core.lend([w * h * 4], (p, n) => {
       this.x.map_draw(this.h, now, margin, p, n)
       return { width: w, height: h, data: new Uint8ClampedArray(this.x.memory.buffer.slice(p, p + n)) }
     })
+  }
+
+  /** How large a picture is, in its own pixels. */
+  pixels(margin, width, height) {
+    return [width, height].map(n => Math.round((n + margin * 2) * this.scale))
+  }
+
+  /** What `Drawer`s need to draw the same. `anew` if they have not had anything yet. */
+  post(now, margin, anew) {
+    const n = this.x.map_post(this.h, now, margin, anew ? 1 : 0)
+    return this.core.lend([n * 4], p => (this.x.map_mail(this.h, p, n), new Uint32Array(this.x.memory.buffer, p, n).slice()))
   }
 
   /** The programs for a `Card`. */

@@ -2,7 +2,7 @@
 namespace bloodmap.gfx
 
 /// Row-major. A point `(u, v)` maps to `((a u + b v + c) / w, (d u + e v + f) / w)` with `w = g u + h v + i`.
-@derive(Copy)
+@derive(Copy, Plain)
 pub struct Mat3 {
     pub a: f64, pub b: f64, pub c: f64
     pub d: f64, pub e: f64, pub f: f64

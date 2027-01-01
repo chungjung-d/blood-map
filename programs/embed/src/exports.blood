@@ -1,6 +1,7 @@
 /// What a page or an app can call. A map is a number from `map_new`, and 0 stands for none. Text is UTF-8. Calls that
 /// have more to say than a number say how long it is, and `map_answer` copies it out. Any thread may call, but
-/// only one at a time for the same map. What begins with `view_` needs no map.
+/// only one at a time for the same map. What begins with `view_` needs no map, and what begins with `drawer_` draws parts
+/// of one that is elsewhere.
 namespace bloodmap.embed
 
 priv fn text_of(b: [u8]) -> str {
@@ -99,6 +100,51 @@ pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) {
     let .Some(p) = held(h) else { return }
     provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) }
     back(h, move p)
+}
+
+/// Works out what several drawers need to draw the map together, and says how many words that is. `anew` is 1 when they
+/// have not been sent anything yet.
+@export("map_post")
+pub fn map_post(h: u64, now: f64, margin: u32, anew: u32) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    provide { std.tasks.Tasks.Deterministic } { p.post(now, margin.to_u64(), anew != 0) }
+    let n = p.mail.len().to_u32()
+    back(h, move p)
+    n
+}
+
+/// Copies those words out.
+@export("map_mail")
+pub fn map_mail(h: u64, mut words: [u32]) {
+    let .Some(p) = held(h) else { return }
+    for i in 0..p.mail.len() { words[i] = p.mail[i] }
+    back(h, move p)
+}
+
+/// One who draws a part of a map that is elsewhere, perhaps on another thread. 0 when there is no room.
+@export("drawer_new")
+pub fn drawer_new() -> u64 {
+    match std.hot.try_box_new_shared(Drawer.new()) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("drawer_free")
+pub fn drawer_free(h: u64) { let _ = std.hot.try_box_drop<Drawer>(h) }
+
+/// How many of `height` rows are its that draws number `part` of `of` parts.
+@export("drawer_rows")
+pub fn drawer_rows(part: u32, of: u32, height: u32) -> u32 { bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64() }.rows(height.to_u64()).to_u32() }
+
+/// Draws those of the map that `map_mail` gave `words` for, one below the other. Every drawer needs the words of every
+/// picture, as they only tell what has changed.
+@export("drawer_draw")
+pub fn drawer_draw(h: u64, words: [u32], part: u32, of: u32, mut out: [u8]) {
+    let taken: Option<Drawer> = std.hot.try_box_take<Drawer>(h)
+    let .Some(d) = move taken else { return }
+    provide { std.tasks.Tasks.Deterministic } { d.draw(words, bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64() }, mut out) }
+    let _ = std.hot.try_box_put(h, move d)
 }
 
 /// Works out what to tell a graphics card to draw the map. How many orders, numbers and shapes that takes is put into `sizes`.

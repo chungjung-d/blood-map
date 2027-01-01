@@ -28,6 +28,9 @@ pub struct Page {
     /// What a graphics card was told to keep and to draw, if there is one.
     stock: bloodmap.scene.Stock
     orders: bloodmap.card.Orders
+    /// What others that draw it have been sent, and the last of that.
+    sent: bloodmap.gfx.Sent
+    mail: Vec<u32>
     /// What is wrong, for people.
     trouble: str
     /// What a call says that says more than a number.
@@ -84,6 +87,8 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         list: bloodmap.gfx.List.new(0, 0)
         stock: bloodmap.scene.Stock.new()
         orders: bloodmap.card.Orders.new()
+        sent: bloodmap.gfx.Sent.new()
+        mail: []
         trouble: ""
         answer: ""
     }
@@ -209,6 +214,41 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.
     if f.px.len() * 4 == out.len() { f.lay(beyond(e.world.roundness(cam)), mut out) }
     p.last = f
     p.engine = .Some(move e)
+}
+
+/// The same for a crew of `Drawer`s, as words in `mail` that each of them needs all of. `anew` if it is another crew than
+/// the last time.
+pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tasks.Tasks } {
+    p.mail.clear()
+    let .Some(e) = std.mem.take(mut p.engine) else { return }
+    let cam = p.cam.grown(margin)
+    e.trim(cam)
+    e.tick(now + 1.0)
+    e.world.rehearse(cam)
+    e.world.recompose(cam, mut p.list)
+    if anew {
+        p.sent = bloodmap.gfx.Sent.new()
+        p.last = bloodmap.gfx.Frame.none()
+    }
+    let (r, g, b) = beyond(e.world.roundness(cam))
+    p.mail.push(r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16))
+    bloodmap.gfx.send(p.list, e.world.assets, mut p.sent, mut p.mail)
+    p.engine = .Some(move e)
+}
+
+/// One of several that draw a map together, none of which can see the memory of another.
+pub struct Drawer { assets: bloodmap.gfx.Assets, last: bloodmap.gfx.Frame }
+
+pub fn Drawer.new() -> Drawer { Drawer { assets: bloodmap.gfx.Assets.new(), last: bloodmap.gfx.Frame.none() } }
+
+/// Draws what `mail`, from `Page.post`, says: the bands of `share`, one below the other.
+pub fn Drawer.draw(mut d: Drawer, mail: [u32], share: bloodmap.soft.Share, mut out: [u8]) needs { std.tasks.Tasks } {
+    if mail.is_empty() { return }
+    let from = bloodmap.gfx.Parcel { words: mail.to_vec(), at: 1 }
+    let list = bloodmap.gfx.receive(mut from, mut d.assets)
+    let f = bloodmap.soft.picture(list, d.assets, std.mem.replace(mut d.last, bloodmap.gfx.Frame.none()), share)
+    if f.px.len() * 4 == out.len() { f.lay(((mail[0] & 255).to_u8(), ((mail[0] >> 8) & 255).to_u8(), ((mail[0] >> 16) & 255).to_u8()), mut out) }
+    d.last = f
 }
 
 /// The same as orders for a graphics card.
@@ -349,6 +389,12 @@ test "a map asks for what it needs, and draws what it gets" {
         p.draw(1200.0, 0, mut out.view_of_mut())
         // Land to the right of the meridian, and none to the left.
         assert out[5 * 80 + 4 * 2] == 0 && out[5 * 80 + 4 * 2 + 1] == 255 && out[5 * 80 + 4 * 17] == 255 && out[5 * 80 + 4 * 17 + 1] == 0
+        // Drawers that are told the same draw the same.
+        p.post(1200.0, 0, true)
+        let d = Drawer.new()
+        let same: Vec<u8> = Vec.filled(out.len(), 0)
+        d.draw(p.mail, bloodmap.soft.WHOLE, mut same.view_of_mut())
+        assert same == out
         assert p.found(17.0, 5.0).contains("\"layer\":\"a\"") && p.found(2.0, 5.0) == "[]"
         assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
         assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")

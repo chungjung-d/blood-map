@@ -140,3 +140,46 @@ test "nearer faces win in any order, and shared edges leave no seam" {
         }
     }
 }
+
+test "renderers that are sent a list draw their parts of the same picture" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let assets = bloodmap.gfx.Assets.new()
+        assets.textures.push(bloodmap.gfx.Texture { w: 2, h: 2, px: [0xff00_00ff, 0xff00_ff00, 0xffff_0000, 0] })
+        assets.glyphs.push(bloodmap.gfx.Sdf { w: 3, h: 3, dist: [0, 90, 0, 120, 255, 200, 0, 190, 7] })
+        let l = bloodmap.gfx.List.new(9, 110)
+        let p = pen(boxed(0.0, 0.0, 9.0, 110.0))
+        let all = bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 9.0, y1: 110.0 }
+        let by = bloodmap.gfx.Mat3 { a: 0.4, b: 0.0, c: 0.0, d: 0.0, e: 0.03, f: 0.0, g: 0.0, h: 0.0, i: 1.0 }
+        l.cmds.push(.Clear(bloodmap.color.from_hex(0xfff0e0)))
+        p.ring(mut l, [at(1.0, 3.0), at(8.5, 20.0), at(4.0, 107.3)])
+        l.fill(0, RED)
+        l.cmds.push(.Image { texture: 0, src: bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: 2.0, h: 2.0 }, inv: by, bounds: all, opacity: 0.5, tiled: true })
+        l.cmds.push(.Glyph { glyph: 0, inv: by, bounds: all, color: RED, scale: 1.0, grow: 0.0, blur: 0.0, hollow: false })
+        l.cmds.push(.Begin { opacity: 0.7, solid: true })
+        let from = l.mark()
+        p.ring(mut l, [at(5.0, 50.0), at(9.0, 50.0), at(9.0, 90.0), at(5.0, 90.0)])
+        l.face(from, RED, flat(0.5))
+        l.cmds.push(.End)
+        let whole = picture(l, assets)
+        let sent = bloodmap.gfx.Sent.new()
+        let words: Vec<u32> = []
+        bloodmap.gfx.send(l, assets, mut sent, mut words)
+        let (first, rows) = (words.clone(), 0u64)
+        for part in 0..3 {
+            let there = bloodmap.gfx.Assets.new()
+            let share = Share { part, of: 3 }
+            let f = picture(bloodmap.gfx.receive(mut bloodmap.gfx.Parcel { words: first.clone() }, mut there), there, bloodmap.gfx.Frame.none(), share)
+            assert f.height == share.rows(110) && f.px.len() == f.height * 9
+            for i in 0..f.px.len() {
+                let band = i / 9 / BAND
+                assert f.px[i] == whole.px[i + (band * 2 + part) * BAND * 9]
+            }
+            rows += f.height
+            // The same once more is only the list.
+            words.clear()
+            bloodmap.gfx.send(l, assets, mut sent, mut words)
+            assert words.len() < first.len() && picture(bloodmap.gfx.receive(mut bloodmap.gfx.Parcel { words: words.clone() }, mut there), there, bloodmap.gfx.Frame.none(), share).px == f.px
+        }
+        assert rows == 110
+    }
+}

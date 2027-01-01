@@ -538,6 +538,23 @@ priv fn grid_at(f: bloodmap.gfx.Field, u: f64, v: f64) -> f32 {
 /// Rows per band. Small enough to balance threads, large enough to keep per-band work low.
 const BAND: u64 = 32
 
+/// The bands of a picture that one of several renderers draws: every `of`th, from number `part` on.
+@derive(Copy)
+pub struct Share { pub part: u64, pub of: u64 }
+
+pub const WHOLE: Share = Share { part: 0, of: 1 }
+
+/// How many of the first `n` bands are its.
+priv fn Share.before(s: Share, n: u64) -> u64 { if s.of == 1 { n } else { (n + s.of - 1 - s.part) / s.of } }
+
+/// How many rows of a picture with `height` of them that are.
+pub fn Share.rows(s: Share, height: u64) -> u64 {
+    let n = (height + BAND - 1) / BAND
+    let mine = s.before(n)
+    // The last band may be short.
+    if mine > 0 && (mine - 1) * s.of + s.part == n - 1 { (mine - 1) * BAND + height - (n - 1) * BAND } else { mine * BAND }
+}
+
 /// Shapes sorted into bands together, more or less.
 const GROUP: u64 = 8192
 
@@ -587,16 +604,16 @@ priv struct Item { cmd: u32, from: u32, to: u32 }
 /// What one group of commands asks of one band, in paint order.
 priv struct Bin { items: Vec<Item>, runs: Vec<u32> }
 
-/// The bands that rows `y0..y1` touch, of `n`.
-priv fn bands(y0: f64, y1: f64, n: u64) -> (u64, u64) {
+/// Those of the `n` bands of a share that rows `y0..y1` touch.
+priv fn bands(y0: f64, y1: f64, s: Share, n: u64) -> (u64, u64) {
     let from = std.f64.max(y0, 0.0) / BAND.to_f64()
     let to = std.f64.ceil(std.f64.max(y1, 0.0) / BAND.to_f64())
-    (from.to_u64(), std.num.min(to.to_u64(), n))
+    (s.before(from.to_u64()), std.num.min(s.before(to.to_u64()), n))
 }
 
 /// Notes that contour, dot or stamp `i` of command `cmd` touches rows `y0..y1`.
-priv fn note(mut out: Vec<Bin>, cmd: u32, i: u64, y0: f64, y1: f64) {
-    let (b0, b1) = bands(y0, y1, out.len())
+priv fn note(mut out: Vec<Bin>, s: Share, cmd: u32, i: u64, y0: f64, y1: f64) {
+    let (b0, b1) = bands(y0, y1, s, out.len())
     for b in b0..b1 {
         let at = out[b].runs.len().to_u32()
         let last = out[b].items.len()
@@ -609,8 +626,8 @@ priv fn note(mut out: Vec<Bin>, cmd: u32, i: u64, y0: f64, y1: f64) {
     }
 }
 
-/// Sorts the commands of `p` into `n` bands.
-priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
+/// Sorts the commands of `p` into the `n` bands of `s`.
+priv fn sorted(list: bloodmap.gfx.List, p: Piece, s: Share, n: u64) -> Vec<Bin> {
     let out: Vec<Bin> = [Bin { items: [], runs: [] } for _ in 0..n]
     for k in p.from..p.to {
         let cmd = k.to_u32()
@@ -620,27 +637,27 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, n: u64) -> Vec<Bin> {
             }
             .Heat { .. } => { for i in 0..n { out[i].items.push(Item { cmd, from: 0, to: 0 }) } }
             .Image { bounds, .. } | .Glyph { bounds, .. } | .Relief { bounds, .. } => {
-                let (b0, b1) = bands(bounds.y0, bounds.y1, n)
+                let (b0, b1) = bands(bounds.y0, bounds.y1, s, n)
                 for i in b0..b1 { out[i].items.push(Item { cmd, from: 0, to: 0 }) }
             }
             .Fill { from: c0, to: c1, .. } | .Pattern { from: c0, to: c1, .. } | .Along { from: c0, to: c1, .. } => {
-                for c in c0..c1 { note(mut out, cmd, c, list.contours[c].y0.to_f64(), list.contours[c].y1.to_f64()) }
+                for c in c0..c1 { note(mut out, s, cmd, c, list.contours[c].y0.to_f64(), list.contours[c].y1.to_f64()) }
             }
             .Dots { from: d0, to: d1 } => {
                 for i in std.num.max(d0, p.lo)..std.num.min(d1, p.hi) {
                     let d = list.dots[i]
                     let r = d.r + d.rim
-                    note(mut out, cmd, i, (d.y - r).to_f64(), (d.y + r).to_f64())
+                    note(mut out, s, cmd, i, (d.y - r).to_f64(), (d.y + r).to_f64())
                 }
             }
             .Faces { from: f0, to: f1 } => {
-                for i in std.num.max(f0, p.lo)..std.num.min(f1, p.hi) { note(mut out, cmd, i, list.faces[i].y0.to_f64(), list.faces[i].y1.to_f64()) }
+                for i in std.num.max(f0, p.lo)..std.num.min(f1, p.hi) { note(mut out, s, cmd, i, list.faces[i].y0.to_f64(), list.faces[i].y1.to_f64()) }
             }
             .Land { from: g0, to: g1 } => {
-                for i in std.num.max(g0, p.lo)..std.num.min(g1, p.hi) { note(mut out, cmd, i, list.folds[i].y0.to_f64(), list.folds[i].y1.to_f64()) }
+                for i in std.num.max(g0, p.lo)..std.num.min(g1, p.hi) { note(mut out, s, cmd, i, list.folds[i].y0.to_f64(), list.folds[i].y1.to_f64()) }
             }
             .Stamps { from: s0, to: s1, .. } => {
-                for i in std.num.max(s0, p.lo)..std.num.min(s1, p.hi) { note(mut out, cmd, i, list.stamps[i].y0.to_f64(), list.stamps[i].y1.to_f64()) }
+                for i in std.num.max(s0, p.lo)..std.num.min(s1, p.hi) { note(mut out, s, cmd, i, list.stamps[i].y0.to_f64(), list.stamps[i].y1.to_f64()) }
             }
         }
     }
@@ -719,15 +736,17 @@ priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets
     if !split.is_empty() { act(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split) }
 }
 
-/// Draws `list`, for those who have no use for a service, into the memory of `room` if that is large enough.
-pub fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, move room: bloodmap.gfx.Frame = bloodmap.gfx.Frame.none()) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
+/// Draws `list`, for those who have no use for a service, into the memory of `room` if that is large enough. Of a
+/// `share`, its bands are in the picture, one below the other.
+pub fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, move room: bloodmap.gfx.Frame = bloodmap.gfx.Frame.none(), share: Share = WHOLE) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
     let w = list.width
-    let n = (list.height + BAND - 1) / BAND
+    let height = share.rows(list.height)
+    let n = (height + BAND - 1) / BAND
     let scenes: Vec<Cloth> = []
     for s in list.scenes { scenes.push(cloth_of(picture(s, assets))) }
     let pieces = cuts(list)
-    let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, n) })
-    let px = bloodmap.gfx.sized(std.mem.take(mut room.px), w * list.height, 0)
+    let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, share, n) })
+    let px = bloodmap.gfx.sized(std.mem.take(mut room.px), w * height, 0)
     let loads: Vec<u64> = Vec.filled(n, 0)
     let all: u64 = 0
     for b in bins { for i in 0..n { loads[i] += b[i].runs.len() } }
@@ -742,13 +761,14 @@ pub fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, move room: 
     let covered = !list.tally && !list.cmds.is_empty() && list.cmds[0] is .Clear(_)
     std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * BAND, { i, mut part =>
         if !covered { for k in 0..part.len() { part[k] = 0 } }
+        let top = (i * share.of + share.part) * BAND
         if loads[i] <= crowd {
-            paint(mut part, w, i * BAND, list, assets, scenes, bins, i, false, layered)
+            paint(mut part, w, top, list, assets, scenes, bins, i, false, layered)
         } else {
-            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, i * BAND + k * STRIP, list, assets, scenes, bins, i, true, layered) })
+            std.tasks.par_for_chunks_mut(mut part, w * STRIP, { k, mut strip => paint(mut strip, w, top + k * STRIP, list, assets, scenes, bins, i, true, layered) })
         }
     })
-    bloodmap.gfx.Frame { width: w, height: list.height, px }
+    bloodmap.gfx.Frame { width: w, height, px }
 }
 
 /// Renders on every core.

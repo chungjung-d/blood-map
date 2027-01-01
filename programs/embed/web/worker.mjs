@@ -1,6 +1,7 @@
 // The thread that owns the map: it fetches what the map asks for and draws it, and never holds up the page.
 import { load } from './map.mjs'
 import { Card } from './gl.mjs'
+import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
 
 /** Pixels drawn beyond every edge of the view while it moves, for the page to move the picture by. */
@@ -20,6 +21,9 @@ const CHANCES = 5
 const SOON = 5000
 
 let map
+let code // the compiled module, for others
+let crews // those who draw in place of a card
+let alone = false // whether that did not work out
 let card // what draws on a graphics card, if there is a good one
 let canvas // what it draws on
 let chances = CHANCES
@@ -50,6 +54,7 @@ const now = () => performance.now() - started
 
 const actions = {
   async open({ module, url, options, gpu, ideographs, lang, width, height, scale }) {
+    code = module
     const core = await load(module)
     try {
       pen = new Pen(ideographs, lang)
@@ -94,6 +99,7 @@ const actions = {
     postMessage({ kind: 'found', id, found: map.find(x, y) })
   },
   close() {
+    crews?.close()
     map?.free()
     close()
   },
@@ -136,6 +142,20 @@ function fire(why) {
   map.forget()
 }
 
+/** Has others draw the map in place of a card that is not there. */
+function gather() {
+  const lost = why => {
+    console.warn(`blood-map draws on one thread: ${why}`)
+    crews = undefined
+    alone = true
+    // What they were at does not come any more.
+    dirty = true
+    soon()
+  }
+  crews = crew(code, lost)
+  alone = !crews
+}
+
 /** Takes a turn once everything that is waiting was heard. */
 function soon() {
   if (queued) return
@@ -157,7 +177,7 @@ function tell() {
   const early = told + 250 - performance.now()
   if (early > 0) return (telling = setTimeout(tell, early))
   told = performance.now()
-  postMessage({ kind: 'used', ...used, memory: map.memory, gpu: !!card, gpuMemory: card?.memory ?? 0 })
+  postMessage({ kind: 'used', ...used, memory: map.memory + (crews?.memory ?? 0), threads: 1 + (crews?.threads.length ?? 0), gpu: !!card, gpuMemory: card?.memory ?? 0 })
 }
 
 function fetchMore() {
@@ -185,6 +205,7 @@ function fetchMore() {
 const same = (a, b) => a && b && a.every((x, i) => x === b[i])
 
 function turn() {
+  if (!card && chances <= 0 && !crews && !alone) gather()
   if (view.cam) map.look(view.cam)
   // Work what came into the map, but let the page be heard now and then.
   const start = performance.now()
@@ -225,10 +246,10 @@ function turn() {
   clearTimeout(later)
   const wanted = dirty || state.moving || !shown || !same(shown.cam, cam) || (still && !full) || (news && rest <= 0)
   if (held) lag = performance.now() - begun
-  held = wanted && !!card?.busy
-  // Pictures that pile up before the card would only be late.
+  held = wanted && !!(card ?? crews)?.busy
+  // Pictures that pile up before the card would only be late. A crew says when it is done.
   if (held) {
-    later = setTimeout(soon, 1)
+    if (card) later = setTimeout(soon, 1)
     if (more) soon()
     return
   }
@@ -251,7 +272,10 @@ function draw(cam0, still, state) {
   const margin = still ? 0 : MARGIN
   // Panning only moves the picture, which may then be as sharp as it is when the map is still.
   const pans = !shown || [2, 3, 4, 5].every(i => shown.cam[i] === cam0[i])
-  const scale = still || pans || cost < SLOW ? view.scale : Math.max(1, view.scale / 2)
+  const together = !card && !!crews?.ready
+  // A crew begins with the next picture while it is at one.
+  const each = together ? cost / 2 : cost
+  const scale = still || pans || each < SLOW ? view.scale : Math.max(1, view.scale / 2)
   const cam = still ? cam0 : ahead(cam0)
   if (!still) map.look(cam)
   if (scale !== map.scale) map.size(view.width, view.height, scale)
@@ -259,15 +283,21 @@ function draw(cam0, still, state) {
   const start = (begun = performance.now())
   const picture = paint(margin)
   if (!picture) return
-  if (scale === view.scale) cost = Math.max(performance.now() - start, lag)
-  else map.size(view.width, view.height, view.scale)
+  if (scale !== view.scale) map.size(view.width, view.height, view.scale)
+  else if (!together) cost = Math.max(performance.now() - start, lag)
   lag = 0
   dirty = news = false
   shown = { cam, scale, margin }
   drawn = performance.now()
-  const took = drawn - start
-  picture.then(picture =>
-    postMessage({ kind: 'picture', picture, cam, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture]))
+  let took = drawn - start
+  picture.then(picture => {
+    if (together) {
+      took = performance.now() - start
+      if (scale === view.scale) cost = took
+      soon()
+    }
+    postMessage({ kind: 'picture', picture, cam, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes }, [picture])
+  })
 }
 
 /** The picture of the map as it is now, or nothing if the card went away over it. */
@@ -286,6 +316,10 @@ function paint(margin) {
       if (card.gl.isContextLost()) return
       fire(e)
     }
+  }
+  if (crews?.ready) {
+    const [width, height] = map.pixels(margin, view.width, view.height)
+    return crews.draw(map.post(now(), margin, crews.fresh), width, height).then(data => createImageBitmap(new ImageData(data, width, height)))
   }
   const { width, height, data } = map.draw(now(), margin, view.width, view.height)
   return createImageBitmap(new ImageData(data, width, height))

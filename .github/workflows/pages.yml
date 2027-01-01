@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir _site
           cp -r site/. _site
-          cp programs/embed/web/{blood-map.mjs,map.mjs,worker.mjs,gl.mjs,pen.mjs,blood-map.wasm} _site
+          cp programs/embed/web/{blood-map.mjs,map.mjs,worker.mjs,crew.mjs,drawer.mjs,gl.mjs,pen.mjs,blood-map.wasm} _site
           cp docs/brand/{logo-light.svg,logo-dark.svg,icon.svg,social.jpg} _site
       - name: Add MapLibre GL JS, which the map page compares with
         run: |
