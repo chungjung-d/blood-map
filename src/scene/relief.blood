@@ -119,7 +119,9 @@ priv fn lay_tiles(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, b
         let .Some(relief): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
         let side = w.assets.reliefs[relief].side.to_f64()
         let mat = shot.ground.after(p.id.to_world(side))
-        list.cmds.push(.Relief { relief, inv: mat.inverse(), bounds: covers(mat, p.part, side, side, list), by, lut, opacity, sharp })
+        // Only the drawable part, so that a stand-in does not reach over its neighbours.
+        let src = bloodmap.gfx.Texels { x: p.part.x0 * side, y: p.part.y0 * side, w: (p.part.x1 - p.part.x0) * side, h: (p.part.y1 - p.part.y0) * side }
+        list.cmds.push(.Relief { relief, src, inv: mat.inverse(), bounds: covers(mat, p.part, side, side, list), by, lut, opacity, sharp })
     }
 }
 

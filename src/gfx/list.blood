@@ -89,8 +89,9 @@ pub enum Cmd {
     Image { texture: u64, src: Texels, inv: Mat3, bounds: Bounds, opacity: f64, tiled: bool, tone: u32 = 0, sharp: bool = false, ink: u32 = 0, edge: Edge = SHARP }
     /// Paints the shape of the ground with the colours from `inks[lut]` on. `inv` maps device pixels
     /// to samples.
-    Relief { relief: u64, inv: Mat3, bounds: Bounds, by: ReliefBy, lut: u64, opacity: f64, sharp: bool }
-    /// Paints a field with 256 colours from `inks[lut]` on, for values from 0 to 1.
+    Relief { relief: u64, src: Texels, inv: Mat3, bounds: Bounds, by: ReliefBy, lut: u64, opacity: f64, sharp: bool }
+    /// Paints a field with 256 colours from `inks[lut]` on, for values from 0 to 1: over the ground of `Land`, where
+    /// there is one.
     Heat { field: u64, lut: u64, opacity: f64 }
     /// Paints `dots[from..to]` in order.
     Dots { from: u64, to: u64 }
@@ -386,7 +387,7 @@ pub fn List.append(mut l: List, other: List) {
                 opacity,
             }
             .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => .Image { texture, src, inv, bounds, opacity, tiled, tone: if tone > 0 { tone + tones.to_u32() } else { 0 }, sharp, ink, edge }
-            .Relief { relief, inv, bounds, by, lut, opacity, sharp } => .Relief { relief, inv, bounds, by, lut: lut + inks, opacity, sharp }
+            .Relief { relief, src, inv, bounds, by, lut, opacity, sharp } => .Relief { relief, src, inv, bounds, by, lut: lut + inks, opacity, sharp }
             .Heat { field, lut, opacity } => .Heat { field: field + fields, lut: lut + inks, opacity }
             .Rows { from, count, turn, bare } => .Rows { from: from + tints, count, turn, bare }
             .Dots { from, to } => .Dots { from: from + dots, to: to + dots }

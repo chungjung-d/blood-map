@@ -224,7 +224,7 @@ priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: S
 /// What the labels of the frame need that is not here yet: glyph ranges that are not in `loaded`, and groups.
 pub fn World.letters(w: World, on: Stage, loaded: Set<GlyphRange>) -> Letters needs { std.tasks.Tasks } {
     let shown = w.shown(on.cam)
-    let air = w.air(on.cam)
+    let air = w.air(on)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()
         let groups: Set<Group> = Set.new()

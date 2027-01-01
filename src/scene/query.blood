@@ -129,7 +129,8 @@ pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, o
     let x = x0 * cam.scale
     let y = y0 * cam.scale
     let ground = stage.pick(w, x, y)
-    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: cam.width.to_f64() * cam.scale, height: cam.height.to_f64() * cam.scale, air: w.air(cam), above: false }
+    let air = w.air(stage)
+    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: cam.width.to_f64() * cam.scale, height: cam.height.to_f64() * cam.scale, air, above: false }
     let symbols = [i for i in shown if w.style.layers[i].kind is .Symbol]
     let notes = if symbols.is_empty() { Map.new() } else { w.trace_labels(shot, symbols) }
     let out: Vec<Hit> = []

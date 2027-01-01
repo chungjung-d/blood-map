@@ -558,7 +558,7 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
     let stage = e.world.stage(cam)
     for o in e.opening { if !e.failed.contains(o.need.key) { out.push(if e.hasty && o.need.fresh == .Current { Need { fresh: .Fixed, ..o.need.clone() } } else { o.need.clone() }) } }
     let names: Vec<str> = []
-    if e.world.style.terrain is .Some((source, _)) { names.push(source.clone()) }
+    if e.world.style.terrain is .Some((source, _)) { if e.world.source(source) is .Some(s) { if !s.tiles.is_empty() { for t in bloodmap.scene.covered_land(s, stage) { e.want_tile(s, t, cam.scale, mut out) } } } }
     for i in e.world.shown(cam) { names.push(e.world.style.layers[i].source.clone()) }
     for name in names {
         if name.is_empty() || !done.insert(name.clone()) { continue }

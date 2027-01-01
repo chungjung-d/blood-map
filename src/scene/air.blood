@@ -5,13 +5,18 @@
 /// that just stops at the edge of its tiles looks broken.
 namespace bloodmap.scene
 
-/// The air of one frame. Depths run from 0 at the centre of the view to 1 at the horizon, evenly
+/// The air of one frame. Depths run from 0 at the centre of the view to 1 where the ground ends, evenly
 /// up the screen.
 @derive(Copy)
 pub struct Air {
     pub sky: bloodmap.color.Rgba
     pub horizon: bloodmap.color.Rgba
     pub fog: bloodmap.color.Rgba
+    /// How far away depth 0 is, 1 being the centre of the view: as far as the camera sees through the centre
+    /// to sea level.
+    pub near: f64 = 1.0
+    /// How many times as far away depth 1 is.
+    pub far: f64 = LIMIT
     /// Where haze over the ground begins.
     pub start: f64
     /// Where haze begins to take the horizon's colour.
@@ -27,7 +32,9 @@ pub struct Air {
 }
 
 /// How far up to the true horizon the ground is shown: beyond that it is too crowded to look at.
-const EDGE: f64 = 0.85
+pub const EDGE: f64 = 0.85
+/// How far away that is on level ground, the centre of the view being 1 away.
+pub const LIMIT: f64 = 1.0 / 0.15
 
 priv fn smooth(x0: f64) -> f64 {
     let x = std.f64.clamp(x0, 0.0, 1.0)
@@ -38,20 +45,23 @@ priv fn smooth(x0: f64) -> f64 {
 priv fn past(x: f64, from: f64) -> f64 { if from >= 1.0 { 0.0 } else { (x - from) / (1.0 - from) } }
 
 /// The depth of ground `w` times as far away as the centre of the view.
-priv fn depth_of(w: f64) -> f64 { std.f64.clamp(1.0 - 1.0 / std.f64.max(w, 0.1), 0.0, 1.0) }
+pub fn Air.depth(a: Air, w: f64) -> f64 { std.f64.clamp((1.0 - a.near / std.f64.max(w, 0.1)) * a.far / (a.far - 1.0), 0.0, 1.0) }
 
 /// How much haze hides at `depth`, 0 to 1.
-pub fn Air.cover(a: Air, depth: f64) -> f64 { smooth(past(depth, a.start)) * a.haze }
+pub fn Air.cover(a: Air, depth: f64) -> f64 {
+    let x = std.f64.clamp(past(depth, a.start), 0.0, 1.0)
+    x * x * a.haze
+}
 
 /// How much of something on the ground still shows, `w` times as far away as the centre.
-pub fn Air.clear(a: Air, w: f64) -> f64 { 1.0 - a.cover(depth_of(w)) }
+pub fn Air.clear(a: Air, w: f64) -> f64 { 1.0 - a.cover(a.depth(w)) }
 
 /// The haze's colour at `depth`.
-pub fn Air.tint(a: Air, depth: f64) -> bloodmap.color.Rgba { a.fog.mix(a.horizon, smooth(past(depth, a.turn))) }
+pub fn Air.tint(a: Air, depth: f64) -> bloodmap.color.Rgba { bloodmap.color.mix_light(a.fog, a.horizon, smooth(past(depth, a.turn))) }
 
 /// Colour `c` as seen through the haze, `w` times as far away as the centre.
 pub fn Air.through(a: Air, c: bloodmap.color.Rgba, w: f64) -> bloodmap.color.Rgba {
-    let depth = depth_of(w)
+    let depth = a.depth(w)
     let k = a.cover(depth)
     if k <= 0.0 { return c }
     let t = a.tint(depth)
@@ -69,14 +79,17 @@ priv fn paper(w: World, m: bloodmap.style.Moment) -> bloodmap.color.Rgba {
 }
 
 /// The air of a frame as `cam` sees it.
-pub fn World.air(w: World, cam: Camera) -> Air {
+pub fn World.air(w: World, stage: Stage) -> Air {
+    let cam = stage.cam
     let m = w.moment(cam)
     let white = bloodmap.color.from_hex(0xffffff)
     let blue = bloodmap.color.from_hex(0x88c6fc)
     let p = Props.of(w.style.sky, w.style.sky_fades, m, w.nowhere)
     let round = w.roundness(cam)
     let dip = if round > 0.0 { std.f64.acos(1.0 / (1.0 + std.f64.max(cam.rise(), 0.0))) } else { 0.0 }
-    let air = Air { sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, dip, round }
+    let near = stage.to_sea()
+    let far = stage.to_low() / near * LIMIT
+    let air = Air { near, far, sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, dip, round }
     if w.style.sky.is_empty() && !w.dressed { return Air { start: 1.0, haze: 0.0, open: false, ..air } }
     if w.style.sky.is_empty() {
         let base = paper(w, m)
@@ -95,7 +108,7 @@ pub fn World.air(w: World, cam: Camera) -> Air {
         rise: std.f64.clamp(p.num("sky-horizon-blend", air.rise, 0, w.nowhere), 0.0, 1.0),
         // Looking down there is no haze.
         haze: std.f64.clamp((cam.pitch - 60.0) / 10.0, 0.0, 1.0),
-        open: true, dip, round
+        open: true, near, far, dip, round
     }
 }
 
@@ -127,11 +140,11 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
         horizon += (rim - horizon) * a.round
     }
     // The top row is the farthest one can see.
-    if 1.0 - middle + most * down <= std.f64.min(a.start, EDGE) && most < horizon { return }
+    if 1.0 - middle + most * down <= a.start * EDGE && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []
     for y in 0..count {
         let up = most - y.to_f64() - 0.5
-        let depth = 1.0 - middle + up * down
+        let depth = (1.0 - middle + up * down) / EDGE
         if up < horizon {
             rows.push(bloodmap.color.Rgba { a: a.cover(depth) * strength, ..a.tint(std.f64.max(depth, 0.0)) })
             continue
@@ -151,7 +164,7 @@ priv fn plain() -> Air {
 
 test "haze starts past the middle distance and is solid at the horizon" {
     let a = plain()
-    assert a.clear(1.0) == 1.0 && a.clear(2.0) == 1.0
+    assert a.clear(1.0) == 1.0 && a.clear(1.7) == 1.0
     assert a.clear(4.0) < 1.0 && a.clear(4.0) > a.clear(8.0)
     assert a.clear(1.0e6) < 0.001
     assert a.through(bloodmap.color.BLACK, 1.5) == bloodmap.color.BLACK
