@@ -72,6 +72,61 @@ pub fn Hold.nudged(h: Hold, dx: f64, dy: f64) -> bloodmap.scene.Camera {
     h.sized(h.kept(h.cam.at(p)))
 }
 
+/// What is left of a move that takes a moment, for the map not to jump where a key or the step of a wheel goes far.
+@derive(Copy)
+pub struct Glide {
+    /// Levels to zoom by, and the point of the view where the ground stays.
+    zoom: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// CSS pixels to move by.
+    right: f64 = 0.0
+    down: f64 = 0.0
+    /// Degrees to turn and tilt by.
+    turn: f64 = 0.0
+    tilt: f64 = 0.0
+}
+
+/// After so many milliseconds a twentieth of it is left.
+priv const LAG: f64 = 160.0
+
+/// Zooms by `by` levels more, around another point from here on. Going back does not wait for what was left.
+pub fn Glide.zoom_by(mut g: Glide, by: f64, x: f64, y: f64) {
+    g.zoom = if g.zoom * by > 0.0 { g.zoom + by } else { by }
+    g.x = x
+    g.y = y
+}
+
+pub fn Glide.move_by(mut g: Glide, right: f64, down: f64) {
+    g.right += right
+    g.down += down
+}
+
+/// Turns from `c` to a bearing, the shorter way around, and tilts to a pitch.
+pub fn Glide.turn_to(mut g: Glide, c: bloodmap.scene.Camera, bearing: f64, pitch: f64) {
+    g.turn = std.f64.rem_euclid(bearing - c.bearing + 180.0, 360.0) - 180.0
+    g.tilt = pitch - c.pitch
+}
+
+/// Whether the map has arrived.
+pub fn Glide.is_over(g: Glide) -> bool { g.zoom == 0.0 && g.right == 0.0 && g.down == 0.0 && g.turn == 0.0 && g.tilt == 0.0 }
+
+/// How much of `left` goes now, which is all of it once nobody could see the rest.
+priv fn share(left: f64, part: f64, least: f64) -> f64 { if std.f64.abs(left) <= least { left } else { left * part } }
+
+/// The view `ms` milliseconds on.
+pub fn Glide.step(mut g: Glide, h: Hold, ms: f64) -> bloodmap.scene.Camera {
+    let part = 1.0 - std.f64.exp(-std.f64.max(ms, 0.0) * 3.0 / LAG)
+    let (turn, tilt) = (share(g.turn, part, 0.05), share(g.tilt, part, 0.05))
+    let (zoom, right, down) = (share(g.zoom, part, 0.002), share(g.right, part, 0.25), share(g.down, part, 0.25))
+    g = Glide { zoom: g.zoom - zoom, right: g.right - right, down: g.down - down, turn: g.turn - turn, tilt: g.tilt - tilt, ..g }
+    let now = h
+    if turn != 0.0 || tilt != 0.0 { now.cam = bloodmap.scene.Camera { bearing: now.cam.bearing + turn, pitch: now.cam.pitch + tilt, ..now.cam }.sane() }
+    if zoom != 0.0 { now.cam = now.zoomed(zoom, g.x, g.y) }
+    if right != 0.0 || down != 0.0 { now.cam = now.nudged(right, down) }
+    now.cam
+}
+
 pub fn turned(c: bloodmap.scene.Camera, from: Grab, x: f64, y: f64) -> bloodmap.scene.Camera {
     let .Turn { x: x0, y: y0, bearing, pitch } = from else { return c }
     bloodmap.scene.Camera { bearing: bearing + (x - x0) * 0.5, pitch: std.f64.min(pitch - (y - y0) * 0.4, std.f64.max(bloodmap.scene.MAX_PITCH, c.pitch)), ..c }.sane()
@@ -111,6 +166,24 @@ test "zoom and tilt stop at their limits" {
     let g = Grab.Turn { x: 0.0, y: 0.0, bearing: 350.0, pitch: 10.0 }
     let c = turned(seoul(), g, 40.0, -1000.0)
     assert c.pitch == bloodmap.scene.MAX_PITCH && c.bearing == 10.0
+}
+
+test "a glide arrives where it should, and not at once" {
+    let h = Hold { cam: seoul(), round: 0.0 }
+    let g = Glide {}
+    assert g.is_over()
+    g.zoom_by(1.0, 700.0, 420.0)
+    g.turn_to(h.cam, 350.0, 0.0)
+    let at = h
+    at.cam = g.step(at, 16.0)
+    assert at.cam.zoom > 14.1 && at.cam.zoom < 14.6 && at.cam.bearing < 30.0 && at.cam.pitch > 20.0 && !g.is_over()
+    for _ in 0..100 { at.cam = g.step(at, 16.0) }
+    assert g.is_over() && std.f64.abs(at.cam.zoom - 15.0) < 1.0e-9 && std.f64.abs(at.cam.bearing - 350.0) < 1.0e-9 && std.f64.abs(at.cam.pitch) < 1.0e-9
+    // The other way around nothing is waited for.
+    g.zoom_by(1.0, 0.0, 0.0)
+    g.zoom_by(-0.5, 0.0, 0.0)
+    for _ in 0..100 { at.cam = g.step(at, 16.0) }
+    assert std.f64.abs(at.cam.zoom - 14.5) < 1.0e-9
 }
 
 test "a globe turns with the pointer" {
