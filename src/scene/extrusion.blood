@@ -106,30 +106,6 @@ const BLOCKS: u64 = 256
 /// to find out which.
 const SKYLINE: f64 = 100.0
 
-/// The sheet with everything on it moved by `by` CSS pixels on the ground, as `*-translate` says.
-priv fn Sheet.shifted(s: Sheet, by: (f64, f64), shot: Shot) -> Sheet {
-    if by.0 == 0.0 && by.1 == 0.0 { return Sheet { key: s.key.clone(), layer: s.layer, fit: s.fit } }
-    let fit = s.fit
-    let ws = shot.cam.world()
-    let to_world = bloodmap.gfx.Mat3 { c: fit.to_world.c + by.0 / ws, f: fit.to_world.f + by.1 / ws, ..fit.to_world }
-    let dx = by.0 / fit.unit
-    let dy = by.1 / fit.unit
-    let v = fit.view
-    let view = bloodmap.tile.Box2 { x0: v.x0 - dx, y0: v.y0 - dy, x1: v.x1 - dx, y1: v.y1 - dy }.within(fit.clip)
-    Sheet { key: s.key.clone(), layer: s.layer, fit: Fit { mat: shot.ground.after(to_world), to_world, view, ..fit } }
-}
-
-/// The sheets of an extrusion layer, where the layer puts them.
-priv fn plots(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Vec<Sheet> {
-    let (x, y) = props.pair("fill-extrusion-translate", 0, w.nowhere)
-    let by = (x, y)
-    if props.text("fill-extrusion-translate-anchor", "map", 0, w.nowhere) == "viewport" {
-        let (sin, cos) = std.f64.sin_cos(shot.cam.bearing * std.f64.PI / 180.0)
-        by = (x * cos - y * sin, x * sin + y * cos)
-    }
-    [s.shifted(by, shot) for s in w.sheets(l, shot)]
-}
-
 priv fn build_of(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot) -> Build {
     Build {
         top: props.dial("fill-extrusion-height", 0.0)
@@ -171,7 +147,7 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     // Opacity that differs between buildings goes with their colours.
     let opacity = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
     if opacity <= 0.0 { return }
-    let sheets = plots(w, l, props, shot)
+    let sheets = w.plots(l, props, "fill-extrusion", shot)
     // Tall buildings just off screen can still lean into it.
     let ids = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => w.picked(s, l, shot, 200.0) })
     let shares: Vec<(u64, u64)> = []
@@ -423,7 +399,7 @@ pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     let strength = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
     let gloom = std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere), 0.0, 1.0) * strength
     let reach = props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere)
-    let sheets = plots(w, l, props, shot)
+    let sheets = w.plots(l, props, "fill-extrusion", shot)
     if how.lamp.shadow * strength > 0.0 {
         let ink = bloodmap.color.Rgba { a: how.lamp.shadow * strength * 0.7, ..bloodmap.color.BLACK }
         let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>

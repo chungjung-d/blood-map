@@ -132,7 +132,7 @@ pub fn code_points(s: str) -> Vec<u32> {
 
 /// Scripts that may wrap between any two characters. Hangul is not one: it wraps at spaces.
 priv fn wraps_anywhere(c: u32) -> bool {
-    (c >= 0x2e80 && c <= 0x312f) || (c >= 0x3190 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff)
+    (c >= 0x2e80 && c <= 0x312f) || (c >= 0x3190 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x20000 && c <= 0x3ffff)
 }
 
 /// Whether a line may end after character `i`, and how bad that would be.
@@ -248,7 +248,13 @@ pub struct Setting {
 
 /// Puts `text` in its place; `.None` when none of it can be shown.
 pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
-    let ends = wrap(text, s)
+    // Lines end where they would if the text did not run down.
+    let ends = wrap(text, Setting { down: false, ..s })
+    // Where text runs to the left, a separator of paragraphs ends the line as well.
+    if text.any({ c => c.level > 0 }) {
+        for i in 0..text.len() { if text[i].cp >= 0x1c && text[i].cp <= 0x1e || text[i].cp == 0x85 || text[i].cp == 0x2029 { if !ends.contains(i + 1) { ends.push(i + 1) } } }
+        ends.sort()
+    }
     let spots: Vec<Spot> = []
     // First spot, width, middle and lower end of every line.
     let lines: Vec<(u64, f64)> = []
@@ -273,7 +279,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
         most_high = std.f64.max(most_high, height)
         // Where the em box of the line begins.
         let top = tall + over + s.line_height / 2.0 - 17.0
-        let row = top + 17.0 * most
+        // In text that runs down everything is in the middle of the line, which what is large pushes aside by half.
+        let row = if s.down { tall + std.f64.max(over, (most - 1.0) * EM) / 2.0 + (most - 1.0) * EM + s.line_height / 2.0 } else { top + 17.0 * most }
         let x = 0.0
         let first = spots.len()
         let order: Vec<u64> = []
@@ -289,9 +296,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
             if c.picture > 0 {
                 any = true
                 let mid = x + (if s.down { c.h } else { c.w }) / 2.0
-                // Upright in text that runs down, it is as wide there as it is high here.
-                let y = top + HANG + if s.down { (EM * most - c.w) * c.align + c.w / 2.0 - c.h / 2.0 } else { (EM * most - c.h) * c.align }
-                spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row: if s.down { y + c.h / 2.0 } else { row }, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
+                let y = if s.down { row - c.h / 2.0 } else { top + HANG + (EM * most - c.h) * c.align }
+                spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
             } else if c.glyph is .Some(g) {
                 any = true
                 let stands = if s.down { stands_down(c.cp) } else { stands_upright(c.cp) }
@@ -308,7 +314,7 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
                     spots.push(Spot {
                         sdf,
                         x: x + slack + (g.left - BORDER) * c.scale,
-                        y: top + (most - c.scale) * EM * c.align - (g.top + BORDER) * c.scale,
+                        y: (if s.down { row - 17.0 * c.scale } else { top + (most - c.scale) * EM * c.align }) - (g.top + BORDER) * c.scale,
                         w: g.w + BORDER * 2.0,
                         h: g.h + BORDER * 2.0,
                         mid: x + slack + g.advance * c.scale / 2.0,
@@ -323,8 +329,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
             }
             x += room
         }
+        if stop > i { x -= s.spacing }
         i = end
-        if x > 0.0 { x -= s.spacing }
         widest = std.f64.max(widest, x)
         tall += height
         lines.push((first, x))

@@ -30,7 +30,6 @@ priv struct LineLook {
 }
 
 pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
-    let by = shift_of(w, props, "line-translate", shot.cam)
     let whole = std.f64.floor(shot.cam.zoom)
     let look = LineLook {
         color: props.tint("line-color", bloodmap.color.BLACK),
@@ -52,13 +51,13 @@ pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, m
         even: if (props.has("line-dasharray") || props.has("line-pattern")) && whole != shot.cam.zoom { Props.new(l, bloodmap.style.Moment { zoom: whole, ..w.moment(shot.cam) }, w.nowhere).dial("line-width", 1.0) } else { props.dial("line-width", 1.0) },
         grown: std.f64.exp2(shot.cam.zoom - whole),
     }
-    let sheets = w.sheets(l, shot)
+    let sheets = w.plots(l, props, "line", shot)
     let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
         let part = bloodmap.gfx.List.new(list.width, list.height)
         let src = w.on(s)
         let fit = s.fit
         let run = Run { from: 0, color: .None }
-        let mat = moved(fit.mat, by, shot.cam.scale)
+        let mat = fit.mat
         let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, fit.unit * shot.cam.scale)
         // Lines that are seen through are painted one by one, each up to the edge of its tile.
         let past = src.extent * BEYOND

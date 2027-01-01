@@ -44,12 +44,10 @@ pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     let cam = shot.cam
     let s = cam.scale
     let keep = keep_of(w, l, shot.cam)
-    for sheet in w.sheets(l, shot) {
+    for sheet in w.plots(l, props, "circle", shot) {
         let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
         let src = tile.layers[sheet.layer]
         let fit = sheet.fit
-        let by = shift_of(w, props, "circle-translate", shot.cam)
-        let mat = moved(fit.mat, by, s)
         let found = nearby(tile, sheet.layer, l, fit.view.grow(64.0 / fit.unit), cam.zoom)
         let ids = in_order(found.ids, props, "circle-sort-key", src)
         let sifted = found.sifted
@@ -59,7 +57,7 @@ pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
             for k in from..std.num.min(from + DOTS, ids.len()) {
                 let f = ids[k].to_u64()
                 if !sifted && !passes(keep, cam.zoom, f, src) { continue }
-                circles(w, src, f, look, shot, fit, mat, by, mut part)
+                circles(w, src, f, look, shot, fit, mut part)
             }
             part
         })
@@ -77,8 +75,6 @@ priv fn circles(
     look: Look,
     shot: Shot,
     fit: Fit,
-    level: bloodmap.gfx.Mat3,
-    by: (f64, f64),
     mut list: bloodmap.gfx.List,
 ) {
     let zoom = shot.cam.zoom
@@ -93,12 +89,12 @@ priv fn circles(
     for part in feature.parts.0..feature.parts.1 {
         for q in src.part(part) {
             if !(q.x >= fit.clip.x0 && q.x < fit.clip.x1 && q.y >= fit.clip.y0 && q.y < fit.clip.y1) { continue }
-            let mat = level
+            let mat = fit.mat
             if hilly {
                 let (u, v) = fit.to_world.apply(q.x, q.y)
                 let p = bloodmap.tile.Pt { x: u, y: v }
                 if shot.stage.hides(w, p, 0.0) { continue }
-                mat = moved(shot.stage.above(w, p, 0.0).after(fit.to_world), by, shot.cam.scale)
+                mat = shot.stage.above(w, p, 0.0).after(fit.to_world)
             }
             let far = mat.w(q.x, q.y)
             if far < 0.1 { continue }

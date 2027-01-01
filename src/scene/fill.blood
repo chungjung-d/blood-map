@@ -2,7 +2,7 @@
 namespace bloodmap.scene
 
 pub fn fill_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
-    let sheets = w.sheets(l, shot)
+    let sheets = w.plots(l, props, "fill", shot)
     let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => areas(w, l, s, props, shot, list) })
     list.reserve(parts)
     for part in parts { list.join(part) }
@@ -18,7 +18,7 @@ priv fn areas(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot: S
     let run = Run { from: 0, color: .None }
     let src = w.on(s)
     let fit = s.fit
-    let mat = moved(fit.mat, shift_of(w, props, "fill-translate", shot.cam), shot.cam.scale)
+    let mat = fit.mat
     let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, fit.unit * shot.cam.scale)
     // What is seen through is painted feature by feature, so that those on top of others show.
     let past = src.extent * BEYOND
@@ -95,7 +95,7 @@ priv fn outlines(w: World, l: bloodmap.style.Layer, s: Sheet, props: Props, shot
     let run = Run { from: 0, color: .None }
     let src = w.on(s)
     let fit = s.fit
-    let mat = moved(fit.mat, shift_of(w, props, "fill-translate", shot.cam), shot.cam.scale)
+    let mat = fit.mat
     let px = fit.unit * shot.cam.scale
     let pen = bloodmap.gfx.Pen.new(mat, fit.clip, fit.view, px)
     let line = bloodmap.gfx.Stroke { half: 0.5 / px, cap: .Butt, join: .Bevel }

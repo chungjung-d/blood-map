@@ -28,12 +28,14 @@ pub struct Tried { pub space: Space, pub shown: bool }
 
 /// When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
 /// looked at.
-pub struct Taken { priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
+pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
 
-pub fn Taken.new(width: f64, height: f64) -> Taken {
+/// A screen of this size. What has no part within `beside` pixels of it finds no room at all.
+pub fn Taken.new(width: f64, height: f64, beside: f64) -> Taken {
     let cols = std.f64.ceil(width / CELL).to_u64() + 1
     let rows = std.f64.ceil(height / CELL).to_u64() + 1
-    Taken { cols, rows, cells: Vec.from_fn(cols * rows, { _ => [] }), spaces: [] }
+    let around = bloodmap.gfx.Bounds { x0: -beside, y0: -beside, x1: width + beside, y1: height + beside }
+    Taken { all: around, cols, rows, cells: Vec.from_fn(cols * rows, { _ => [] }), spaces: [] }
 }
 
 /// Cells a box touches: first and last column, first and last row.
@@ -58,6 +60,7 @@ priv fn meets(p: Space, q: Space) -> bool {
 }
 
 pub fn Taken.is_free(t: Taken, b: Space, how: Overlap) -> bool {
+    if b.box.x1 < t.all.x0 || b.box.y1 < t.all.y0 || b.box.x0 >= t.all.x1 || b.box.y0 >= t.all.y1 { return false }
     if how is .Always { return true }
     let (c0, c1, r0, r1) = reach(t, b.box)
     for r in r0..=r1 {
@@ -84,7 +87,7 @@ pub fn Taken.add(mut t: Taken, b: Space, how: Overlap) {
 }
 
 test "boxes collide only when they overlap" {
-    let t = Taken.new(500.0, 500.0)
+    let t = Taken.new(500.0, 500.0, 100.0)
     let b = Space { box: bloodmap.gfx.Bounds { x0: 10.0, y0: 10.0, x1: 200.0, y1: 30.0 } }
     assert t.is_free(b, .Never)
     t.add(b, .Cooperative)
@@ -96,7 +99,7 @@ test "boxes collide only when they overlap" {
 }
 
 test "round things can be nearer at their corners" {
-    let t = Taken.new(500.0, 500.0)
+    let t = Taken.new(500.0, 500.0, 100.0)
     t.add(Space.circle(100.0, 100.0, 10.0), .Never)
     assert t.is_free(Space.circle(115.0, 115.0, 10.0), .Never) && !t.is_free(Space.circle(113.0, 113.0, 10.0), .Never)
     let box = bloodmap.gfx.Bounds { x0: 108.0, y0: 108.0, x1: 150.0, y1: 150.0 }
