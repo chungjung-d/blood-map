@@ -92,7 +92,7 @@ pub fn Ball.new(cam: Camera, round: f64) -> Ball {
     let up_north = std.f64.sin(std.f64.clamp(cam.lat, -89.99, 89.99) * std.f64.PI / 180.0)
     let (u, e, s) = on_sphere(bloodmap.tile.Pt { y: 0.5 - std.f64.ln((1.0 + up_north) / (1.0 - up_north)) / (4.0 * std.f64.PI), ..at })
     let long = std.f64.sqrt(dot(e, e))
-    let radius = ws / (std.f64.TAU * cam.girth())
+    let radius = cam.radius()
     let by_e = V3 { x: g.a / ws, y: g.d / ws, z: g.g / ws }
     let by_s = V3 { x: g.b / ws, y: g.e / ws, z: g.h / ws }
     let by_u = V3 { x: up.c - g.c, y: up.f - g.f, z: up.i - g.i }
@@ -155,6 +155,17 @@ pub fn Ball.faces(b: Ball, p: bloodmap.tile.Pt) -> bool {
     if b.round < 1.0 { return true }
     let (n, _, _) = on_sphere(p)
     dot(n, b.eye) >= 1.0
+}
+
+/// Whether the ball stands between the camera and a point `up` CSS pixels above `p`.
+pub fn Ball.hides(b: Ball, p: bloodmap.tile.Pt, up: f64) -> bool {
+    if b.round < 1.0 || b.faces(p) { return false }
+    if up <= 0.0 { return true }
+    let (n, _, _) = on_sphere(p)
+    let way = plus(times(n, 1.0 + up / b.radius), times(b.eye, -1.0))
+    let t = -dot(b.eye, way) / dot(way, way)
+    let next = plus(b.eye, times(way, t))
+    t < 1.0 && dot(next, next) < 1.0
 }
 
 /// What the air around the ball is painted by, on a picture of that size. The sun is on the other side
@@ -302,18 +313,12 @@ pub fn Stage.shrunk(s: Stage, y: f64) -> f64 {
     1.0 + (std.f64.max(middle / own, 0.02) - 1.0) * b.round
 }
 
-/// How high the camera is, in radii of the earth.
+/// How high the camera is above a ball, in radii of it.
 pub fn Camera.rise(cam: Camera) -> f64 {
-    cam.distance() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / (cam.world() / std.f64.TAU / cam.girth())
-}
-
-/// How much of a sky there is: all of it on a flat map and deep in the air of a ball, none in space.
-pub fn World.skyward(w: World, cam: Camera) -> f64 {
-    let round = w.roundness(cam)
-    if round <= 0.0 { return 1.0 }
-    // Some 85 kilometres up there is no blue left overhead.
-    let t = std.f64.clamp(cam.rise() / 0.0134, 0.0, 1.0)
-    1.0 - t * t * (3.0 - 2.0 * t) * round
+    let d = cam.distance() / cam.radius()
+    // The same as the root of `1 + more`, less 1, without losing digits close to the ground.
+    let more = d * (2.0 * std.f64.cos(cam.pitch * std.f64.PI / 180.0) + d)
+    more / (std.f64.sqrt(std.f64.max(1.0 + more, 0.0)) + 1.0)
 }
 
 /// How much there is to see of the air around the ball, which nobody sees who is in it.
@@ -330,9 +335,9 @@ priv fn ball_like(name: str, zoom: f64) -> f64 {
 
 /// The ground as `cam` sees it, with whatever elevation has arrived.
 pub fn World.stage(w: World, cam1: Camera) -> Stage {
-    let cam0 = Camera { chart: w.style.chart(), ..cam1 }
-    let round = w.roundness(cam0.sane())
-    let cam = if round > 0.0 { cam0.sane() } else { cam0.sane().inside() }
+    let cam0 = Camera { chart: w.style.chart(), ..cam1 }.sane()
+    let round = w.roundness(cam0)
+    let cam = (if round > 0.0 { cam0 } else { cam0.inside() }).tilted(round)
     let terrain = if w.style.terrain is .Some((source, lift)) { lift > 0.0 && w.source(source).is_some() } else { false }
     // Over real ground the camera looks at the ground, not at sea level.
     let out = Stage.flat(if terrain { Camera { altitude: 0.0, ..cam } } else { cam })
@@ -363,9 +368,6 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
     out.land = .Some(move land)
     out
 }
-
-/// How far above the ground the camera stays, as a share of its distance to what it looks at.
-const CLEARANCE: f64 = 0.04
 
 /// The camera that looks at the same place from right above the `ground` it would be in: metres above
 /// sea level, like the `base` of the centre. `.None` when it is above it already.
@@ -440,7 +442,7 @@ pub fn Stage.above(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bloodmap
 
 /// Whether anything of the ground stands between the camera and a point `up` metres above `p`.
 pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
-    if s.ball is .Some(b) { if !b.faces(p) { return true } }
+    if s.ball is .Some(b) { if b.hides(p, (s.height(w, p) + up) * s.metre) { return true } }
     let .Some(land) = s.land else { return false }
     if s.cam.pitch < 5.0 { return false }
     // Walk from the point towards the camera, over the ground.
@@ -631,4 +633,13 @@ test "the camera climbs out of a mountain" {
     // It is still over the same spot, and high enough there.
     assert std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) < 1.0e-9 && c.pitch < 80.0
     assert c.distance() / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
+}
+
+test "what is high enough shows from behind a ball" {
+    let b = Ball.new(Camera { lng: 0.0, lat: 0.0, zoom: 4.0, width: 400, height: 400 }, 1.0)
+    let here = bloodmap.tile.Pt { x: 0.5, y: 0.5 }
+    let aside = bloodmap.tile.Pt { x: 0.65, y: 0.5 }
+    assert !b.hides(here, 0.0) && b.hides(aside, 0.0)
+    assert b.hides(aside, b.radius * 0.005) && !b.hides(aside, b.radius)
+    assert b.hides(bloodmap.tile.Pt { x: 0.0, y: 0.5 }, b.radius * 5.0)
 }

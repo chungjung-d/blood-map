@@ -49,23 +49,26 @@ priv fn Lamp.falls(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, s
     let bright = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
     let low = (if l.apart { l.ambient } else { l.ambient * (1.0 - facing) }) * shade
     let high = (if l.apart { l.intensity } else { std.f64.max(1.0 - bright + l.intensity, 1.0) }) * facing * shade
-    // Coloured light leaves some of the colours it lacks, so that nothing goes black.
-    (
-        std.f64.max(l.glow.r * low + l.color.r * high, 0.3 * (1.0 - l.color.r)),
-        std.f64.max(l.glow.g * low + l.color.g * high, 0.3 * (1.0 - l.color.g)),
-        std.f64.max(l.glow.b * low + l.color.b * high, 0.3 * (1.0 - l.color.b)),
-    )
+    (l.glow.r * low + l.color.r * high, l.glow.g * low + l.color.g * high, l.glow.b * low + l.color.b * high)
 }
+
+/// Coloured light leaves some of the colours it lacks, so that nothing goes black.
+priv fn least(lit: f64, light: f64) -> f64 { std.f64.max(lit, 0.3 * (1.0 - light)) }
 
 pub fn Lamp.lit(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> bloodmap.color.Rgba {
     let (r, g, b) = l.falls(c, nx, ny, nz, shade)
-    bloodmap.color.Rgba { r: std.f64.clamp((c.r + 0.03) * r, 0.0, 1.0), g: std.f64.clamp((c.g + 0.03) * g, 0.0, 1.0), b: std.f64.clamp((c.b + 0.03) * b, 0.0, 1.0), a: c.a }
+    bloodmap.color.Rgba {
+        r: std.f64.min(least((c.r + 0.03) * r, l.color.r), 1.0)
+        g: std.f64.min(least((c.g + 0.03) * g, l.color.g), 1.0)
+        b: std.f64.min(least((c.b + 0.03) * b, l.color.b), 1.0)
+        a: c.a
+    }
 }
 
 /// The same as a factor for the colours of a picture.
 pub fn Lamp.on_picture(l: Lamp, nx: f64, ny: f64, nz: f64, shade: f64) -> (f32, f32, f32) {
     let (r, g, b) = l.falls(bloodmap.color.from_hex(0x808080), nx, ny, nz, shade)
-    (r.to_f32(), g.to_f32(), b.to_f32())
+    (least(r, l.color.r).to_f32(), least(g, l.color.g).to_f32(), least(b, l.color.b).to_f32())
 }
 
 /// Where the shadow of something a metre high falls: metres east and south.

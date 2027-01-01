@@ -26,8 +26,7 @@ pub struct Air {
     /// How strong the haze is, and whether there is a sky.
     pub haze: f64
     pub open: bool
-    /// How far below eye level the ground ends, in radians, because it is round; and how round.
-    pub dip: f64 = 0.0
+    /// How round the ground is.
     pub round: f64 = 0.0
 }
 
@@ -86,10 +85,9 @@ pub fn World.air(w: World, stage: Stage) -> Air {
     let blue = bloodmap.color.from_hex(0x88c6fc)
     let p = Props.of(w.style.sky, w.style.sky_fades, m, w.nowhere)
     let round = w.roundness(cam)
-    let dip = if round > 0.0 { std.f64.acos(1.0 / (1.0 + std.f64.max(cam.rise(), 0.0))) } else { 0.0 }
     let near = stage.to_sea()
     let far = stage.to_low() / near * LIMIT
-    let air = Air { near, far, sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, dip, round }
+    let air = Air { near, far, sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, round }
     if w.style.sky.is_empty() && !w.dressed { return Air { start: 1.0, haze: 0.0, open: false, ..air } }
     if w.style.sky.is_empty() {
         let base = paper(w, m)
@@ -108,18 +106,41 @@ pub fn World.air(w: World, stage: Stage) -> Air {
         rise: std.f64.clamp(p.num("sky-horizon-blend", air.rise, 0, w.nowhere), 0.0, 1.0),
         // Looking down there is no haze.
         haze: std.f64.clamp((cam.pitch - 60.0) / 10.0, 0.0, 1.0),
-        open: true, near, far, dip, round
+        open: true, near, far, round
     }
 }
 
 /// The same air without any haze.
 pub fn still(a: Air) -> Air { Air { start: 1.0, ..a } }
 
-/// Lays haze over the ground drawn so far, and the sky above it, `strength` of 1 strong. When the
-/// list knows where the ground is, that is left alone (`bare`).
-pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: bloodmap.gfx.List) {
+/// The sky over a ball, as `cam` sees it from inside its air; `.None` from outside.
+pub fn Air.dome(a: Air, cam: Camera) -> Option<bloodmap.gfx.Dome> {
+    let strength = 1.0 - cam.beyond_air()
+    if !a.open || (strength <= 0.0 && a.round >= 1.0) { return .None }
+    let half = cam.height.to_f64() * cam.scale / 2.0
+    // How steeply the camera looks up or down from where it is, which is not how the map is tilted.
+    let steep = std.f64.sin(cam.pitch * std.f64.PI / 180.0) / (1.0 + cam.rise())
+    let (sin, cos) = std.f64.sin_cos(cam.roll * std.f64.PI / 180.0)
+    let (mx, my) = (cam.middle().0 * cam.scale, cam.middle().1 * cam.scale)
+    .Some(bloodmap.gfx.Dome {
+        sky: a.sky, horizon: a.tint(1.0), strength
+        fade: 1.0 / std.f64.max(a.rise * half, 1.0)
+        lean: 1.0 / std.f64.max(steep, 1.0e-3)
+        flat: 1.0 - a.round
+        level: (-sin, -cos, mx * sin + my * cos - cam.skyline())
+    })
+}
+
+/// Where the sky begins over flat ground, in device pixels above the middle of the map.
+priv fn Camera.skyline(cam: Camera) -> f64 {
+    let up = (90.0 - cam.pitch) * std.f64.PI / 180.0
+    cam.distance() * cam.scale * std.f64.min(std.f64.tan(up - 0.75 * std.f64.PI / 180.0), EDGE * std.f64.tan(up))
+}
+
+/// Lays haze over the level ground drawn so far, and the sky above it. When the list knows where the
+/// ground is, that is left alone (`bare`).
+pub fn Air.paint(a: Air, cam: Camera, bare: bool, mut list: bloodmap.gfx.List) {
     if !a.open { return }
-    let reach = cam.distance() * cam.scale
     let half = cam.height.to_f64() * cam.scale / 2.0
     // The middle of the map may be off the middle of the picture.
     let (mx, my) = (cam.middle().0 * cam.scale, cam.middle().1 * cam.scale)
@@ -132,13 +153,7 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
     let (top, step) = cam.nearness()
     let middle = top + step * my / cam.scale
     let down = step / cam.scale
-    // Where the sky begins, in pixels above the middle.
-    let horizon = reach * std.f64.min(std.f64.tan((89.25 - cam.pitch) * std.f64.PI / 180.0), EDGE * std.f64.tan((90.0 - cam.pitch) * std.f64.PI / 180.0))
-    if a.round > 0.0 {
-        // A ball is seen up to its rim.
-        let rim = reach * std.f64.tan((90.0 - cam.pitch) * std.f64.PI / 180.0 - a.dip)
-        horizon += (rim - horizon) * a.round
-    }
+    let horizon = cam.skyline()
     // The top row is the farthest one can see.
     if 1.0 - middle + most * down <= a.start * EDGE && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []
@@ -146,13 +161,13 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
         let up = most - y.to_f64() - 0.5
         let depth = (1.0 - middle + up * down) / EDGE
         if up < horizon {
-            rows.push(bloodmap.color.Rgba { a: a.cover(depth) * strength, ..a.tint(std.f64.max(depth, 0.0)) })
+            rows.push(bloodmap.color.Rgba { a: a.cover(depth), ..a.tint(std.f64.max(depth, 0.0)) })
             continue
         }
         let above = up - horizon
         let low = 1.0 - above / std.f64.max(a.rise * half, 1.0)
         let k = if low > 0.0 { low * low } else { 0.0 }
-        rows.push(bloodmap.color.Rgba { a: strength, ..a.sky.mix(a.tint(1.0), k) })
+        rows.push(bloodmap.color.Rgba { a: 1.0, ..a.sky.mix(a.tint(1.0), k) })
     }
     let turn = if cam.roll == 0.0 { bloodmap.gfx.UPRIGHT } else { (sin, cos, most - mx * sin - my * cos) }
     list.rows(rows, turn, bare)
@@ -173,9 +188,9 @@ test "haze starts past the middle distance and is solid at the horizon" {
 test "only a steep view reaches the sky" {
     let cam = Camera { lng: 0.0, lat: 0.0, zoom: 10.0, pitch: 40.0, width: 60, height: 40 }
     let list = bloodmap.gfx.List.new(60, 40)
-    plain().paint(cam, 1.0, false, mut list)
+    plain().paint(cam, false, mut list)
     assert list.cmds.is_empty()
-    plain().paint(Camera { pitch: 80.0, ..cam }, 1.0, false, mut list)
+    plain().paint(Camera { pitch: 80.0, ..cam }, false, mut list)
     assert list.cmds.len() == 1 && list.tints.len() == 40
     // Sky at the top, bare ground at the bottom.
     assert list.tints[0].a == 1.0 && list.tints[0].b > list.tints[0].r && list.tints[39].a == 0.0

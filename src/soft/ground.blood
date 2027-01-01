@@ -16,11 +16,14 @@ const NOWHERE: Floor = Floor { z: 0.0, u: 0.0, v: 0.0, grain: 0 }
 @derive(Copy)
 pub struct Grain { level: u32, count: u32, u: f32, v: f32 }
 
+/// Whether a pixel covers about one texel, or less.
+pub fn Grain.is_fine(g: Grain) -> bool { g.level == 0 && g.count == 1 }
+
 /// Reads at most this many places for a pixel.
 const MOST: f32 = 6.0
 
 /// The grain where one pixel to the right is `(ax, ay)` texels on, and one pixel down `(bx, by)`.
-priv fn grain_of(ax: f32, ay: f32, bx: f32, by: f32) -> Grain {
+pub fn grain_of(ax: f32, ay: f32, bx: f32, by: f32) -> Grain {
     let a = std.f32.sqrt(ax * ax + ay * ay)
     let b = std.f32.sqrt(bx * bx + by * by)
     let long = std.f32.max(std.f32.max(a, b), 1.0e-6)
@@ -37,14 +40,6 @@ pub struct Cloth { sizes: Vec<bloodmap.gfx.Texture> }
 /// How many smaller copies there are.
 const LEVELS: u64 = 4
 
-/// The average of four premultiplied pixels.
-@overflow(wrap)
-priv fn blended(a: u32, b: u32, c: u32, d: u32) -> u32 {
-    let rb = (a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x20002
-    let ga = ((a >> 8) & 0xff00ff) + ((b >> 8) & 0xff00ff) + ((c >> 8) & 0xff00ff) + ((d >> 8) & 0xff00ff) + 0x20002
-    ((rb >> 2) & 0xff00ff) | (((ga >> 2) & 0xff00ff) << 8)
-}
-
 pub fn cloth_of(move f: bloodmap.gfx.Frame) -> Cloth needs { std.tasks.Tasks } {
     let out: Vec<bloodmap.gfx.Texture> = [bloodmap.gfx.Texture { w: f.width, h: f.height, px: f.px }]
     for k in 0..LEVELS {
@@ -56,7 +51,7 @@ pub fn cloth_of(move f: bloodmap.gfx.Frame) -> Cloth needs { std.tasks.Tasks } {
         std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * 32, { i, mut part =>
             for y in 0..part.len() / w {
                 let at = (i * 32 + y) * 2 * up.w
-                for x in 0..w { part[y * w + x] = blended(up.px[at + x * 2], up.px[at + x * 2 + 1], up.px[at + up.w + x * 2], up.px[at + up.w + x * 2 + 1]) }
+                for x in 0..w { part[y * w + x] = bloodmap.gfx.blended(up.px[at + x * 2], up.px[at + x * 2 + 1], up.px[at + up.w + x * 2], up.px[at + up.w + x * 2 + 1]) }
             }
         })
         out.push(bloodmap.gfx.Texture { w, h, px })
@@ -194,6 +189,16 @@ priv fn averaged(t: bloodmap.gfx.Texture, u: f32, v: f32, du: f32, dv: f32, n: u
     let g = ((ga & 0xffff) + half) / n
     let a = ((ga >> 16) + half) / n
     r | (g << 8) | (b << 16) | (a << 24)
+}
+
+/// The colour of `t` at `(u, v)` where a pixel covers `g`.
+pub fn read(t: bloodmap.gfx.Texture, u: f32, v: f32, g: Grain) -> u32 {
+    let k = std.num.min(g.level.to_u64(), t.halves.len())
+    if k == 0 { return if g.count == 1 { texel_at(t, u, v) } else { averaged(t, u, v, g.u, g.v, g.count) } }
+    let h = t.halves[k - 1]
+    let sx = h.w.to_f32() / t.w.to_f32()
+    let sy = h.h.to_f32() / t.h.to_f32()
+    if g.count == 1 { texel_at(h, u * sx, v * sy) } else { averaged(h, u * sx, v * sy, g.u * sx, g.v * sy, g.count) }
 }
 
 /// Lays a picture over the ground.
@@ -380,6 +385,40 @@ priv fn ray_at(g: bloodmap.gfx.Glow, far: f64, fx: f64, fy: f64) -> ((f64, f64, 
     (d, std.f64.sqrt(std.f64.max(far - t * t, 0.0)))
 }
 
+/// How long the ray through a pixel is before it becomes a unit vector.
+priv fn length_at(g: bloodmap.gfx.Glow, fx: f64, fy: f64) -> f64 {
+    let v = (g.from.0 + g.right.0 * fx + g.down.0 * fy, g.from.1 + g.right.1 * fx + g.down.1 * fy, g.from.2 + g.right.2 * fx + g.down.2 * fy)
+    std.f64.sqrt(product(v, v))
+}
+
+/// Paints the sky around a globe as someone in its air sees it, behind the smooth edge that `trim` leaves.
+pub fn dome(b: Band, mut px: [u32], g: bloodmap.gfx.Glow, d: bloodmap.gfx.Dome) {
+    let far = product(g.eye, g.eye)
+    let high = std.f64.sqrt(far)
+    let step = std.f64.sqrt(product(g.right, g.right))
+    // How far below eye level the ground ends, as the sine of the angle.
+    let dip = std.f64.sqrt(std.f64.max(1.0 - 1.0 / far, 0.0))
+    for y in 0..b.h {
+        for x in 0..b.w {
+            let at = y * b.w + x
+            let behind = !b.floor.is_empty() && b.floor[at].z > 0.0
+            if behind && px[at] >> 24 == 255 { continue }
+            let (fx, fy) = (x.to_f64() + 0.5, (b.top + y).to_f64() + 0.5)
+            let (ray, past) = ray_at(g, far, fx, fy)
+            if behind && past < 0.99 { continue }
+            let low = (std.f64.clamp((if past > 1.0e6 { high } else { past }) - 1.0, 0.0, REACH - 1.0)) / (REACH - 1.0)
+            let round = (1.0 - low * low * (3.0 - 2.0 * low)) * d.strength
+            let alpha = round + (1.0 - round) * d.flat
+            if alpha <= 0.0 { continue }
+            let above = (product(ray, g.eye) / high + dip) * length_at(g, fx, fy) / step * d.lean
+            if d.flat > 0.0 { above += (d.level.0 * fx + d.level.1 * fy + d.level.2 - above) * d.flat }
+            let k = std.f64.clamp(1.0 - above * d.fade, 0.0, 1.0)
+            let c = pack(d.sky.mix(d.horizon, k * k))
+            px[at] = if behind { lay(over(0, c, weight(alpha.to_f32())), px[at], 256) } else { over(px[at], c, weight(alpha.to_f32())) }
+        }
+    }
+}
+
 /// Smooths the edge of a globe: pixels at its rim that it covers only in part.
 pub fn trim(b: Band, mut px: [u32], g: bloodmap.gfx.Glow) {
     let far = product(g.eye, g.eye)
@@ -391,8 +430,7 @@ pub fn trim(b: Band, mut px: [u32], g: bloodmap.gfx.Glow) {
             let (_, near) = ray_at(g, far, x.to_f64() + 0.5, (b.top + y).to_f64() + 0.5)
             if near < 0.9 { continue }
             // How long a pixel is where the ray passes.
-            let v = (g.from.0 + g.right.0 * x.to_f64() + g.down.0 * (b.top + y).to_f64(), g.from.1 + g.right.1 * x.to_f64() + g.down.1 * (b.top + y).to_f64(), g.from.2 + g.right.2 * x.to_f64() + g.down.2 * (b.top + y).to_f64())
-            let long = std.f64.sqrt(std.f64.max(far - near * near, 0.0)) / std.f64.sqrt(product(v, v)) * step
+            let long = std.f64.sqrt(std.f64.max(far - near * near, 0.0)) / length_at(g, x.to_f64(), (b.top + y).to_f64()) * step
             let inside = std.f64.clamp((1.0 - near) / std.f64.max(long, 1.0e-12) + 0.5, 0.0, 1.0)
             if inside < 1.0 { px[at] = over(0, px[at], weight(inside.to_f32())) }
         }

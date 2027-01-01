@@ -61,7 +61,7 @@ pub fn Hold.nudged(h: Hold, dx: f64, dy: f64) -> bloodmap.scene.Camera {
 
 pub fn turned(c: bloodmap.scene.Camera, from: Grab, x: f64, y: f64) -> bloodmap.scene.Camera {
     let .Turn { x: x0, y: y0, bearing, pitch } = from else { return c }
-    bloodmap.scene.Camera { bearing: bearing + (x - x0) * 0.5, pitch: pitch - (y - y0) * 0.4, ..c }.sane()
+    bloodmap.scene.Camera { bearing: bearing + (x - x0) * 0.5, pitch: std.f64.min(pitch - (y - y0) * 0.4, std.f64.max(bloodmap.scene.MAX_PITCH, c.pitch)), ..c }.sane()
 }
 
 priv fn seoul() -> bloodmap.scene.Camera {
