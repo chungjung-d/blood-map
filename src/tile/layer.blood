@@ -8,7 +8,7 @@ pub struct Pt { pub x: f64, pub y: f64 }
 pub enum Kind { Point, Line, Polygon }
 
 /// Tile-unit bounding box.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Box2 { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
 
 pub fn Box2.empty() -> Box2 { Box2 { x0: 1.0e300, y0: 1.0e300, x1: -1.0e300, y1: -1.0e300 } }
@@ -154,5 +154,12 @@ pub struct Tile {
 }
 
 pub fn Tile.new(move layers: Vec<Layer>) -> Tile { Tile { layers, picks: Map.new() } }
+
+/// About how many bytes it takes.
+pub fn Tile.size(t: Tile) -> u64 {
+    let sum: u64 = 0
+    for l in t.layers { sum += l.pts.len() * 16 + l.tags.len() * 4 + l.features.len() * 88 + l.parts.len() * 8 + (l.keys.len() + l.values.len()) * 48 + l.heights.len() * 8 + l.spans.len() * 2 }
+    sum
+}
 
 pub fn Tile.layer_index(t: Tile, name: str) -> Option<u64> { t.layers.find_index({ l => l.name == name }) }

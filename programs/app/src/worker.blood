@@ -207,12 +207,12 @@ pub fn draw_loop(
             }
         }
         drawn = now
-        e.trim(c)
         e.tick(now + 1.0)
         let level = c.pitch == 0.0 && e.world.roundness(c) == 0.0
         let part = if moving || restless { share } else { 1.0 }
         let wide = if moving && level { c.grown(MARGIN) } else { c }
         let view = bloodmap.scene.Camera { scale: c.scale * part, ..wide }
+        e.trim(view)
         let halves = std.tasks.par_map_dynamic([0u64, 1u64], 1, { i =>
             if i == 0 { Half.List(e.world.compose(view)) } else { Half.Needs(e.wants(view)) }
         })
@@ -327,6 +327,7 @@ priv fn Start.engine(s: Start, bytes: [u8]) -> Result<bloodmap.host.Engine, str>
         .Ok(style) => {
             let e = bloodmap.host.Engine.around(s.url, move style)
             e.hasty = true
+            e.roams = true
             e.world.dressed = true
             if s.globe { e.set_globe(true) }
             if s.markers > 0 { scatter(mut e, s.markers) }

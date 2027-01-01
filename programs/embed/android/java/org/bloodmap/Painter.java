@@ -156,6 +156,8 @@ final class Painter {
     private void fetch() {
         while (flying < AT_ONCE && !waiting.isEmpty()) {
             String url = waiting.removeFirst();
+            // The view may have moved on.
+            if (!Core.wants(map, bytes(url))) continue;
             flying++;
             net.execute(() -> {
                 int status = 0;

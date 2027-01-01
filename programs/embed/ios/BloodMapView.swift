@@ -146,6 +146,9 @@ private final class Painter {
     private func fetch() {
         while !waiting.isEmpty, flying < Self.atOnce {
             let text = waiting.removeFirst()
+            // The view may have moved on.
+            let name = Array(text.utf8)
+            guard map_wants(map, name, name.count) == 1 else { continue }
             guard let url = URL(string: text) else { give(text, Data(), 404); continue }
             flying += 1
             URLSession.shared.dataTask(with: url) { [weak self] data, response, _ in

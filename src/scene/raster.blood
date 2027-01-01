@@ -77,28 +77,18 @@ pub fn raster_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     }
     let span = props.num("raster-fade-duration", 300.0, 0, w.nowhere)
     for p in w.places(l.source, shot.stage) {
-        let grown = w.grown(p.key, span)
-        if grown < 1.0 { if w.behind(l.source, p) is .Some(under) { lay_tile(w, under, shot, opacity, tone, sharp, mut list) } else {
-                // After zooming out the finer ones are still there.
-                let finer: Vec<Place> = []
-                inside(l.source, p.id, 2, { key => w.holds(.Raster, key) }, mut finer)
-                for q in finer { lay_tile(w, q, shot, opacity, tone, sharp, mut list) }
-            } }
+        // What only stands in for others is there at once.
+        let grown = if p.part == WHOLE { w.grown(p.key, span) } else { 1.0 }
+        if grown < 1.0 { for q in w.behind(l.source, p) { lay_tile(w, q, shot, opacity, tone, sharp, mut list) } }
         lay_tile(w, p, shot, opacity * grown, tone, sharp, mut list)
     }
 }
 
-/// The part of the nearest loaded tile above `p` that `p` covers: what shows while `p` fades in.
-priv fn World.behind(w: World, source: str, p: Place) -> Option<Place> {
-    let .Some(up) = p.id.parent() else { return .None }
-    let .Some(q) = resolve(source, up, { key => w.holds(.Raster, key) }) else { return .None }
-    // Which part of that tile lies under this one.
-    let mine = p.id.to_world(1.0)
-    let its = q.id.to_world(1.0)
-    let k = mine.a / its.a
-    let x = (mine.c - its.c) / its.a
-    let y = (mine.f - its.f) / its.a
-    .Some(Place { part: bloodmap.tile.Box2 { x0: x, y0: y, x1: x + k, y1: y + k }, ..q })
+/// What shows while `p` fades in: what was there before it came.
+priv fn World.behind(w: World, source: str, p: Place) -> Vec<Place> {
+    let out: Vec<Place> = []
+    stand_in(source, p.id, { key => key != p.key && w.holds(.Raster, key) }, mut out)
+    out
 }
 
 /// Where every texel covers a whole number of pixels, moves them onto the pixels: half a pixel off they would all blur.
