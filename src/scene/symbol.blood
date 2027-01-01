@@ -116,7 +116,7 @@ priv fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { 
     if props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
     // A text that may go to any side of its anchor has more chances.
     let ways = std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, w.nowhere).len(), props.texts("text-variable-anchor-offset", 0, w.nowhere).len() / 2), 1, 16).to_u8()
-    if points && is_strict(props, w.nowhere) { thin(out, cols * ((height / patch).to_u64() + 1), RIVALS * ways) } else { out }
+    if points && is_strict(props, w.nowhere) && !w.marks.rooms { thin(out, cols * ((height / patch).to_u64() + 1), RIVALS * ways) } else { out }
 }
 
 /// Leaves out symbols that stand no chance: those with several earlier ones in the same small patch.
@@ -541,7 +541,7 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
 
 priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
     let .Some(h) = hang(s, box, box, a, d) else { return }
-    if heeded && !d.icon.quiet { taken.boxes.push(Held { box: h.room, strict: d.icon_over is .Never }) }
+    if heeded && !d.icon.quiet { taken.spaces.push(Held { space: Space { box: h.room }, strict: d.icon_over is .Never }) }
     w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
     if order is .Down { ink.note(a.y) }
 }
@@ -661,7 +661,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
             let ink = Inked.new()
             let taken = Taken.new(1.0, 1.0)
             w.stamp_all(d, s, wanted[from..std.num.min(from + share, wanted.len())], order, !alone, mut taken, mut ink)
-            return (out, ink, move taken.boxes)
+            return (out, ink, move taken.spaces)
         }
         for i in from..std.num.min(from + SYMBOLS, wanted.len()) {
             let line: Option<Vec<bloodmap.tile.Pt>> = if lines.is_empty() { .None } else { lines[i].clone() }
@@ -677,7 +677,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
             settle(w, out, d, order, mut taken, mut ink)
             out = []
         }
-        (out, ink, move taken.boxes)
+        (out, ink, move taken.spaces)
     })
     let all: Vec<Ready> = []
     let ink = Inked.new()
@@ -703,8 +703,9 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, false, i == layers[0]) })
+    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, w.marks.rooms, i == layers[0]) })
     let taken = Taken.new(shot.width, shot.height)
+    taken.tracing = w.marks.rooms
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
         let i = layers.len() - 1 - k
@@ -712,11 +713,12 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
             .Waiting { all: some, desk, order } => {
                 let ink = Inked.new()
                 settle(w, some, desk, order, mut taken, mut ink)
+                ink.tried = std.mem.take(mut taken.tried)
                 out.insert(layers[i], if order is .Down { ink.downwards(shot.height) } else { ink })
             }
             .Placed { ink, boxes } => {
                 // Nobody asks after the bottom layer.
-                if i > 0 { for b in boxes { taken.add(b.box, if b.strict { .Never } else { .Cooperative }) } }
+                if i > 0 { for b in boxes { taken.add(b.space, if b.strict { .Never } else { .Cooperative }) } }
                 out.insert(layers[i], ink)
             }
             .Nothing => ()

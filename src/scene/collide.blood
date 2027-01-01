@@ -12,17 +12,28 @@ pub enum Overlap {
     Always
 }
 
-/// A box on screen and whether what is in it minds others over it.
+/// Room on screen: a box, or the circle that fills it.
 @derive(Copy)
-pub struct Held { pub box: bloodmap.gfx.Bounds, pub strict: bool }
+pub struct Space { pub box: bloodmap.gfx.Bounds, pub round: bool = false }
 
-/// When it is `watched`, `notes` says which feature is where.
-pub struct Taken { priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub boxes: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [] }
+pub fn Space.circle(x: f64, y: f64, r: f64) -> Space { Space { box: bloodmap.gfx.Bounds { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, round: true } }
+
+/// Room that is taken, and whether what is there minds others over it.
+@derive(Copy)
+pub struct Held { pub space: Space, pub strict: bool }
+
+/// Room that something asked for, and whether it is there.
+@derive(Copy)
+pub struct Tried { pub space: Space, pub shown: bool }
+
+/// When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
+/// looked at.
+pub struct Taken { priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
 
 pub fn Taken.new(width: f64, height: f64) -> Taken {
     let cols = std.f64.ceil(width / CELL).to_u64() + 1
     let rows = std.f64.ceil(height / CELL).to_u64() + 1
-    Taken { cols, rows, cells: Vec.from_fn(cols * rows, { _ => [] }), boxes: [] }
+    Taken { cols, rows, cells: Vec.from_fn(cols * rows, { _ => [] }), spaces: [] }
 }
 
 /// Cells a box touches: first and last column, first and last row.
@@ -34,26 +45,36 @@ priv fn reach(t: Taken, b: bloodmap.gfx.Bounds) -> (u64, u64, u64, u64) {
     (c0, c1, r0, r1)
 }
 
-priv fn meets(a: bloodmap.gfx.Bounds, b: bloodmap.gfx.Bounds) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
+priv fn meets(p: Space, q: Space) -> bool {
+    let (a, b) = (p.box, q.box)
+    if a.x0 >= b.x1 || b.x0 >= a.x1 || a.y0 >= b.y1 || b.y0 >= a.y1 { return false }
+    if !p.round && !q.round { return true }
+    // The point of one that is nearest the middle of the other, and how near it has to be.
+    let (round, other) = if p.round { (a, q) } else { (b, p) }
+    let (x, y, r) = ((round.x0 + round.x1) / 2.0, (round.y0 + round.y1) / 2.0, (round.x1 - round.x0) / 2.0)
+    let o = other.box
+    if other.round { return std.f64.hypot((o.x0 + o.x1) / 2.0 - x, (o.y0 + o.y1) / 2.0 - y) < r + (o.x1 - o.x0) / 2.0 }
+    std.f64.hypot(std.f64.clamp(x, o.x0, o.x1) - x, std.f64.clamp(y, o.y0, o.y1) - y) < r
+}
 
-pub fn Taken.is_free(t: Taken, b: bloodmap.gfx.Bounds, how: Overlap) -> bool {
+pub fn Taken.is_free(t: Taken, b: Space, how: Overlap) -> bool {
     if how is .Always { return true }
-    let (c0, c1, r0, r1) = reach(t, b)
+    let (c0, c1, r0, r1) = reach(t, b.box)
     for r in r0..=r1 {
         for c in c0..=c1 {
             for i in t.cells[r * t.cols + c] {
-                let there = t.boxes[i.to_u64()]
-                if (there.strict || how is .Never) && meets(there.box, b) { return false }
+                let there = t.spaces[i.to_u64()]
+                if (there.strict || how is .Never) && meets(there.space, b) { return false }
             }
         }
     }
     true
 }
 
-pub fn Taken.add(mut t: Taken, b: bloodmap.gfx.Bounds, how: Overlap) {
-    let (c0, c1, r0, r1) = reach(t, b)
-    let id = t.boxes.len().to_u32()
-    t.boxes.push(Held { box: b, strict: how is .Never })
+pub fn Taken.add(mut t: Taken, b: Space, how: Overlap) {
+    let (c0, c1, r0, r1) = reach(t, b.box)
+    let id = t.spaces.len().to_u32()
+    t.spaces.push(Held { space: b, strict: how is .Never })
     for r in r0..=r1 {
         for c in c0..=c1 {
             let at = r * t.cols + c
@@ -64,12 +85,20 @@ pub fn Taken.add(mut t: Taken, b: bloodmap.gfx.Bounds, how: Overlap) {
 
 test "boxes collide only when they overlap" {
     let t = Taken.new(500.0, 500.0)
-    let b = bloodmap.gfx.Bounds { x0: 10.0, y0: 10.0, x1: 200.0, y1: 30.0 }
+    let b = Space { box: bloodmap.gfx.Bounds { x0: 10.0, y0: 10.0, x1: 200.0, y1: 30.0 } }
     assert t.is_free(b, .Never)
     t.add(b, .Cooperative)
-    let near = bloodmap.gfx.Bounds { x0: 190.0, y0: 20.0, x1: 300.0, y1: 40.0 }
+    let near = Space { box: bloodmap.gfx.Bounds { x0: 190.0, y0: 20.0, x1: 300.0, y1: 40.0 } }
     assert !t.is_free(near, .Never) && t.is_free(near, .Cooperative) && t.is_free(near, .Always)
-    assert t.is_free(bloodmap.gfx.Bounds { x0: 200.0, y0: 10.0, x1: 300.0, y1: 40.0 }, .Never)
+    assert t.is_free(Space { box: bloodmap.gfx.Bounds { x0: 200.0, y0: 10.0, x1: 300.0, y1: 40.0 } }, .Never)
     t.add(b, .Never)
     assert !t.is_free(near, .Cooperative) && t.is_free(near, .Always)
+}
+
+test "round things can be nearer at their corners" {
+    let t = Taken.new(500.0, 500.0)
+    t.add(Space.circle(100.0, 100.0, 10.0), .Never)
+    assert t.is_free(Space.circle(115.0, 115.0, 10.0), .Never) && !t.is_free(Space.circle(113.0, 113.0, 10.0), .Never)
+    let box = bloodmap.gfx.Bounds { x0: 108.0, y0: 108.0, x1: 150.0, y1: 150.0 }
+    assert t.is_free(Space { box }, .Never) && !t.is_free(Space { box: bloodmap.gfx.Bounds { y0: 95.0, ..box } }, .Never)
 }

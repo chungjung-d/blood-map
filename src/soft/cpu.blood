@@ -112,6 +112,23 @@ priv fn fenced_rows(q: (bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2, blood
     out
 }
 
+/// Counts in `px` the pixels that `cmd` paints, an eighth of white each time.
+priv fn tally(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
+    // Groups that are blended as a whole only count what is in them.
+    if cmd is .Begin { solid, .. } { if !solid { return } }
+    if cmd is .End { if b.solid.px.is_empty() || b.saved.is_empty() { return } }
+    let sheet: Vec<u32> = Vec.filled(px.len(), 0)
+    run(mut b, mut sheet.view_of_mut(), list, assets, scenes, cmd, runs)
+    for i in 0..px.len() {
+        let now = px[i] & 255
+        if sheet[i] >> 24 > 0 { now = std.num.min(now + 32, 255) }
+        px[i] = now * 0x010101 | (255 << 24)
+    }
+}
+
+/// Runs a command, or counts it.
+priv fn act(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) { if list.tally { tally(mut b, mut px, list, assets, scenes, cmd, runs) } else { run(mut b, mut px, list, assets, scenes, cmd, runs) } }
+
 priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
     let w = b.w
     let top = b.top.to_f64()
@@ -667,24 +684,24 @@ priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets
         let bin = bins[g][i]
         for it in bin.items {
             if !split.is_empty() && it.cmd != last {
-                run(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split)
+                act(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split)
                 split.clear()
             }
             let cmd = list.cmds[it.cmd.to_u64()]
             let runs = bin.runs[it.from.to_u64()..it.to.to_u64()]
             if it.from == it.to {
-                run(mut b, mut rows, list, assets, scenes, cmd, runs)
+                act(mut b, mut rows, list, assets, scenes, cmd, runs)
                 continue
             }
             if !sift && !is_split(cmd) {
-                run(mut b, mut rows, list, assets, scenes, cmd, runs)
+                act(mut b, mut rows, list, assets, scenes, cmd, runs)
                 continue
             }
             for r in runs { if !sift || touches(list, cmd, r, y0, y1) { split.push(r) } }
             last = it.cmd
         }
     }
-    if !split.is_empty() { run(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split) }
+    if !split.is_empty() { act(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split) }
 }
 
 priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {

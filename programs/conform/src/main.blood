@@ -35,15 +35,12 @@ priv layer Assets(move root: str): bloodmap.host.Files needs { std.sys.Fs } {
 
 /// What tests need that cannot be here: programs of their own, other servers, drawings for
 /// debugging.
-priv const OUT_OF_REACH: [(str, str); 9] = [
-    ("\"custom\"", "draws with a program of its own")
+priv const OUT_OF_REACH: [(str, str); 6] = [
+    ("\"type\": \"custom\"", "draws with a program of its own")
     ("addCustomLayer", "draws with a program of its own")
     ("\"canvas\"", "shows a canvas")
     ("\"video\"", "shows a video")
     ("\"identity\", \"", "uses another projection")
-    ("collisionDebug", "shows debugging marks")
-    ("\"debug\"", "shows debugging marks")
-    ("showOverdrawInspector", "shows debugging marks")
     ("https://", "needs the network")
 ]
 
@@ -92,6 +89,10 @@ priv fn compared(f: bloodmap.gfx.Frame, want: image.Image) -> (f64, f64) {
     (off.to_f64() / (w * h).to_f64(), far.to_f64() / (w * h).to_f64())
 }
 
+priv fn asks(j: std.json.Value, key: str) -> bool { if j.get_view(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+
+priv fn padding_in(j: std.json.Value) -> bloodmap.scene.Padding { bloodmap.scene.Padding { top: num_in(j, "top", 0.0), right: num_in(j, "right", 0.0), bottom: num_in(j, "bottom", 0.0), left: num_in(j, "left", 0.0) } }
+
 /// What came of a test: the share of pixels that are off, or why it says nothing.
 priv enum Verdict { Off(f64), Skipped(str), Broken(str) }
 
@@ -118,6 +119,10 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
         height: num_in(spec, "height", 512.0).to_u64()
         scale: num_in(spec, "pixelRatio", 1.0)
     }.sane()
+    e.world.marks = bloodmap.scene.Marks { tiles: asks(spec, "debug"), rooms: asks(spec, "collisionDebug"), padding: asks(spec, "showPadding"), overdraw: asks(spec, "showOverdrawInspector") }
+    // Whether the centre of the view stays on the ground, and how high it is if not.
+    let held = true
+    let high = 0.0
     let now = 1000.0
     e.tick(now)
     e.prepare(cam)
@@ -133,6 +138,7 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
             let s = a.as_str() ?? ""
             now += 1.0
             e.tick(now)
+            if !held { cam.altitude = high }
             match name {
                 "wait" | "idle" | "sleep" | "redraw" => {
                     e.prepare(cam)
@@ -155,6 +161,13 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
                 "removeFeatureState" => e.remove_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" })
                 "setZoom" => { cam.zoom = a.as_f64() ?? 0.0 }
                 "setPitch" => { cam.pitch = a.as_f64() ?? 0.0 }
+                "setPadding" => { cam.padding = padding_in(a) }
+                "easeTo" => { if a.get_view("padding") is .Some(p) { cam.padding = padding_in(p) } }
+                "setVerticalFieldOfView" => { cam.fov = a.as_f64() ?? cam.fov }
+                "setCenterClampedToGround" => { held = a.as_bool() ?? true }
+                "setCenterElevation" => { high = a.as_f64() ?? 0.0 }
+                // Nothing here is asked for twice.
+                "pauseTiles" => ()
                 "setBearing" => { cam.bearing = a.as_f64() ?? 0.0 }
                 "setCenter" => { if bloodmap.Value.from_json(a) is .List(xs) { if xs.len() > 1 { if xs[0] is .Num(x) && xs[1] is .Num(y) {
                     cam.lng = x
@@ -181,6 +194,7 @@ priv fn run(dir: str, out: str) -> Verdict needs { bloodmap.host.Files, std.sys.
             }
         }
     }
+    if !held { cam.altitude = high }
     cam = cam.sane()
     e.prepare(cam)
     if !timed { now += 5000.0 }

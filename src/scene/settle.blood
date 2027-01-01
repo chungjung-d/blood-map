@@ -26,15 +26,17 @@ pub struct Inked {
     /// order depends on it.
     priv rows: Vec<f32>
     priv ends: Vec<Ends>
+    /// The room that was asked for, when that is to be shown.
+    pub tried: Vec<Tried>
 }
 
 @derive(Copy)
 pub struct Ends { rims: u32, icons: u32, plates: u32, halos: u32, texts: u32 }
 
-pub fn Inked.new() -> Inked { Inked { rims: [], icons: [], plates: [], halos: [], texts: [], rows: [], ends: [] } }
+pub fn Inked.new() -> Inked { Inked { rims: [], icons: [], plates: [], halos: [], texts: [], rows: [], ends: [], tried: [] } }
 
 /// Whether nothing is to be drawn.
-pub fn Inked.is_empty(k: Inked) -> bool { k.rims.is_empty() && k.icons.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() }
+pub fn Inked.is_empty(k: Inked) -> bool { k.rims.is_empty() && k.icons.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() && k.tried.is_empty() }
 
 pub fn Inked.ends_now(k: Inked) -> Ends { Ends { rims: k.rims.len().to_u32(), icons: k.icons.len().to_u32(), plates: k.plates.len().to_u32(), halos: k.halos.len().to_u32(), texts: k.texts.len().to_u32() } }
 
@@ -82,6 +84,7 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
         starts[s] += 1
     }
     let out = Inked.new()
+    out.tried.append_copy(k.tried)
     if k.icons.len() == n && k.rims.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() {
         // One stamp each: many hands can deal them out.
         out.icons = Vec.filled(n, k.icons[0])
@@ -201,8 +204,45 @@ priv fn kept_in(fence: (bloodmap.gfx.Mat3, bloodmap.tile.Box2), b: bloodmap.gfx.
     true
 }
 
-/// Where a text is, and the boxes it takes.
-pub struct Laid { marks: Vec<Mark>, boxes: Vec<bloodmap.gfx.Bounds> }
+/// Where a text is, and the room it takes.
+pub struct Laid { marks: Vec<Mark>, spaces: Vec<Space> }
+
+/// How far off the screen a text on a line still counts.
+const AROUND: f64 = 100.0
+
+/// The room of a text that follows `road` from `from` to `to`, where the middles of its first and last
+/// character are: circles of radius `r` side by side, as far as they are on a `width` by `height`
+/// screen or close to it.
+priv fn beads(road: Road, plane: bloodmap.gfx.Mat3, from: f64, to: f64, r: f64, width: f64, height: f64, mut out: Vec<Space>) {
+    let pts: Vec<bloodmap.tile.Pt> = []
+    let path = road.path
+    let (x0, y0, _) = path.point(from)
+    let (x1, y1, _) = path.point(to)
+    pts.push(bloodmap.tile.Pt { x: x0, y: y0 })
+    for i in 0..path.pts.len() { if path.at[i] > from && path.at[i] < to { pts.push(path.pts[i]) } }
+    pts.push(bloodmap.tile.Pt { x: x1, y: y1 })
+    let near = bloodmap.tile.Box2 { x0: -AROUND, y0: -AROUND, x1: width + AROUND, y1: height + AROUND }
+    for i in 0..pts.len() {
+        let p = pts[i]
+        if plane.w(p.x, p.y) < 0.05 { return }
+        let (x, y) = plane.apply(p.x, p.y)
+        pts[i] = bloodmap.tile.Pt { x, y }
+    }
+    let inner = r * 0.25
+    for run in pieces_in(pts.view_of(), near) {
+        let .Some(way) = Path.new(run.view_of()) else { continue }
+        let total = way.at[way.at.len() - 1]
+        let free = std.f64.max(total - inner * 2.0, 0.0)
+        // They may be a little farther apart than they are wide.
+        let n = if total <= 0.5 * r { 1.0 } else { std.f64.ceil(free / (r * 2.5)) + 1.0 }
+        let i = 0.0
+        while i < n {
+            let (x, y, _) = way.point(inner + i / std.f64.max(n - 1.0, 1.0) * free)
+            out.push(Space.circle(x, y, r))
+            i += 1.0
+        }
+    }
+}
 
 /// Lays option `s` of the text of `r` out at `a`; `.None` when it cannot go there.
 priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
@@ -216,13 +256,21 @@ priv fn lay_text(r: Ready, s: Shaped, a: Anchor, d: Desk) -> Option<Laid> {
             let plane = moved(if how.lies { a.mat } else { bloodmap.gfx.IDENTITY }, how.by, 1.0)
             let .Some(road) = (if how.lies { a.flat } else { a.seen }) else { return .None }
             let .Some(marks) = follow(s, road, plane, k, grain, how, r.turn, bearing) else { return .None }
-            return .Some(Laid { boxes: [m.bounds for m in marks], marks })
+            let spaces: Vec<Space> = []
+            if !marks.is_empty() {
+                let (a, b) = (road.at + s.spots[0].mid * k, road.at + s.spots[s.spots.len() - 1].mid * k)
+                beads(road, plane, std.f64.min(a, b), std.f64.max(a, b), std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain + r.text_pad, d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale, mut spaces)
+            }
+            return .Some(Laid { spaces, marks })
         }
     }
     let (base, grain) = d.base(a, how, if s.down { r.turn + QUARTER } else { r.turn }, r.size)
     let .Some(room) = bounds_of(shift(base, s.x0, s.y0), s.x1 - s.x0, s.y1 - s.y0) else { return .None }
-    .Some(Laid { marks: upright_marks(s, base, grain), boxes: [pad(room, r.text_pad)] })
+    .Some(Laid { marks: upright_marks(s, base, grain), spaces: [Space { box: pad(room, r.text_pad) }] })
 }
+
+/// The least height of a text, in glyph units, as far as its room is concerned.
+const LEAST: f64 = 10.0
 
 /// The icon at an anchor: its transform, device pixels to a unit, and the box it fills.
 @derive(Copy)
@@ -269,7 +317,7 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
                 let over: Overlap = if twice && turn < some { .Never } else { d.text_over }
                 match move lay_text(r, r.options[i], a, d) {
                     .Some(l) => {
-                        fits = l.boxes.all({ b => taken.is_free(b, over) }) && (if r.fence is .Some(f) { l.boxes.all { b => kept_in(f, b) } } else { true })
+                        fits = l.spaces.all({ b => taken.is_free(b, over) }) && (if r.fence is .Some(f) { l.spaces.all { b => kept_in(f, b.box) } } else { true })
                         laid = .Some(move l)
                         chosen = i
                     }
@@ -286,30 +334,34 @@ priv fn settle(w: World, all: Vec<Ready>, d: Desk, order: Order, mut taken: Take
                     let box = around.around(r.options[chosen], r.size, d.fit, d.fit_pad)
                     hung = hang(around, box, w.outside(around, box), a, d)
                 } else { hung = hang(s, s.box(), s.box(), a, d) }
-                if hung is .Some(h) { icon_fits = taken.is_free(h.room, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
+                if hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
             }
             // Both parts must fit, unless the one that does not is optional.
             let has_text = !r.options.is_empty()
             let has_icon = r.sign.is_some()
             let text_shown = has_text && fits && (!has_icon || icon_fits || d.icon.optional)
             let icon_shown = has_icon && icon_fits && (!has_text || fits || d.text.optional)
+            if taken.tracing {
+                if laid is .Some(l) { for b in l.spaces { taken.tried.push(Tried { space: b, shown: text_shown }) } }
+                if hung is .Some(h) { taken.tried.push(Tried { space: Space { box: h.room }, shown: icon_shown }) }
+            }
             if !text_shown && !icon_shown { continue }
             if icon_shown {
                 if hung is .Some(h) {
-                    if !d.icon.quiet { taken.add(h.room, d.icon_over) }
+                    if !d.icon.quiet { taken.add(Space { box: h.room }, d.icon_over) }
                     if r.sign is .Some(s) { w.paint_sign(if fits_icon && has_text { s.fitted(r.options[chosen]) } else { s }, h, a.clear, fits_icon && has_text, order is .Woven, mut ink) }
                 }
             }
             if text_shown {
                 if laid is .Some(l) {
-                    if !d.text.quiet { for b in l.boxes { taken.add(b, d.text_over) } }
+                    if !d.text.quiet { for b in l.spaces { taken.add(b, d.text_over) } }
                     w.paint_text(r, r.options[chosen], l.marks, d, a.clear, order is .Woven, mut ink)
                 }
             }
             if taken.watched {
                 let (place, sheet, feature) = r.origin
                 if icon_shown && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature }) }
-                if text_shown && laid is .Some(l) { for b in l.boxes { taken.notes.push(Note { box: b, place, sheet, feature }) } }
+                if text_shown && laid is .Some(l) { for b in l.spaces { taken.notes.push(Note { box: b.box, place, sheet, feature }) } }
             }
             if order is .Down { ink.note(a.y) }
         }
@@ -430,6 +482,7 @@ pub fn World.draw_labels(w: World, ink: Inked, mut list: bloodmap.gfx.List) {
     list.cmds.append_copy(ink.plates)
     list.cmds.append_copy(ink.halos)
     list.cmds.append_copy(ink.texts)
+    for t in ink.tried { outline_space(t, mut list) }
 }
 
 test "symbols further down cover those further up" {

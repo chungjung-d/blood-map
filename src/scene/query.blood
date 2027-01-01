@@ -25,7 +25,7 @@ pub fn Stage.pick(s: Stage, w: World, x: f64, y: f64) -> Option<bloodmap.tile.Pt
     let .Some(p) = s.under(x, y) else { return .None }
     if s.land.is_none() || s.ball.is_some() { return .Some(p) }
     // Down the line of sight until it is under the ground.
-    let far = DISTANCE * s.cam.height.to_f64() / s.metre * std.f64.cos(s.cam.pitch * std.f64.PI / 180.0)
+    let far = s.cam.distance() / s.metre * std.f64.cos(s.cam.pitch * std.f64.PI / 180.0)
     let above = s.base + far * 0.98
     let below = above
     let least = s.base - 2000.0

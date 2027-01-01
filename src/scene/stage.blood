@@ -264,7 +264,7 @@ pub fn Stage.shrunk(s: Stage, y: f64) -> f64 {
 
 /// How high the camera is, in radii of the earth.
 pub fn Camera.rise(cam: Camera) -> f64 {
-    DISTANCE * cam.height.to_f64() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / (cam.world() / std.f64.TAU / cam.girth())
+    cam.distance() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / (cam.world() / std.f64.TAU / cam.girth())
 }
 
 /// How much of a sky there is: all of it on a flat map and deep in the air of a ball, none in space.
@@ -327,7 +327,7 @@ const CLEARANCE: f64 = 0.04
 /// sea level, like the `base` of the centre. `.None` when it is above it already.
 priv fn above_ground(cam: Camera, base: f64, metre: f64, ground: f64) -> Option<Camera> {
     let (sin, cos) = std.f64.sin_cos(cam.pitch * std.f64.PI / 180.0)
-    let far = DISTANCE * cam.height.to_f64() / metre
+    let far = cam.distance() / metre
     let least = ground - base + far * CLEARANCE
     if far * cos >= least { return .None }
     let now = std.f64.hypot(far * sin, least)
@@ -391,7 +391,7 @@ pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
     let from = s.height(w, p) + up
     let (sb, cb) = std.f64.sin_cos(s.cam.bearing * std.f64.PI / 180.0)
     let (sp, cp) = std.f64.sin_cos(s.cam.pitch * std.f64.PI / 180.0)
-    let far = DISTANCE * s.cam.height.to_f64()
+    let far = s.cam.distance()
     let at = bloodmap.tile.mercator(s.cam.lng, s.cam.lat)
     let ws = s.cam.world()
     let dx = at.x - sb * far * sp / ws - p.x
@@ -430,7 +430,7 @@ priv fn Stage.cover_ball(s: Stage, b: Ball, tile_size: f64, min_zoom: u64, max_z
     let width = s.cam.width.to_f64() * s.cam.scale
     let height = s.cam.height.to_f64() * s.cam.scale
     // For pictures: how large a piece of ground seen from the camera is, next to one at the centre.
-    let across = DISTANCE * s.cam.height.to_f64() / (s.cam.world() / std.f64.TAU * (1.0 / own))
+    let across = s.cam.distance() / (s.cam.world() / std.f64.TAU * (1.0 / own))
     let tall = std.f64.sqrt(dot(b.eye, b.eye))
     let foot = s.cam.foot()
     let found: Vec<(f64, TileId)> = []
@@ -573,5 +573,5 @@ test "the camera climbs out of a mountain" {
     let (a, b) = (cam.foot(), c.foot())
     // It is still over the same spot, and high enough there.
     assert std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) < 1.0e-9 && c.pitch < 80.0
-    assert DISTANCE * 600.0 / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
+    assert c.distance() / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
 }

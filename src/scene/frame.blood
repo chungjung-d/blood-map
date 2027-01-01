@@ -237,6 +237,7 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
         out
     })
     let list = bloodmap.gfx.List.new(width.to_u64(), height.to_u64())
+    list.tally = w.marks.overdraw
     let labels: Map<u64, Inked> = Map.new()
     let parts: Vec<bloodmap.gfx.List> = []
     for d in move done {
@@ -272,6 +273,7 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
         }
         over.flush(mut list)
         if rim == shown.len() { w.surround(shot, mut list) }
+        w.mark(shot, mut list)
         return list
     }
     list.reserve(parts)
@@ -281,6 +283,7 @@ pub fn World.compose(w: World, cam0: Camera) -> bloodmap.gfx.List needs { std.ta
         if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) }
     }
     if rim == shown.len() { air.paint(cam, 1.0, false, mut list) }
+    w.mark(shot, mut list)
     list
 }
 

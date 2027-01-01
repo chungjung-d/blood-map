@@ -278,6 +278,7 @@ priv fn decoded(n: Need, got: Result<Vec<u8>, LoadError>, how: Recipe) -> Loaded
                 let t: Option<bloodmap.tile.Tile> = if how.sources[i].mlt { try bloodmap.tile.decode_mlt(bytes) } else { try bloodmap.tile.decode(bytes) }
                 match move t {
                     .Some(t) => {
+                        t.weight = bytes.len()
                         bloodmap.scene.locate(mut t, how.sources[i], n.id)
                         bloodmap.scene.sort_out(mut t, n.source, how.sifts.view_of())
                         .Tile(move t)

@@ -142,11 +142,13 @@ pub struct List {
     pub glows: Vec<Glow>
     /// Pictures that this one uses.
     pub scenes: Vec<List>
+    /// Show how often every pixel is painted instead of with what.
+    pub tally: bool
     priv open: u64
 }
 
 pub fn List.new(width: u64, height: u64) -> List {
-    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], open: 0 }
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], tally: false, open: 0 }
 }
 
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }

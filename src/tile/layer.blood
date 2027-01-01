@@ -148,6 +148,8 @@ pub struct Tile {
     /// The features each style layer shows, by the layer's serial number, worked out once when the
     /// tile arrives. Filters that depend on more than the feature are left out.
     pub picks: Map<u64, Vec<u32>>
+    /// How many bytes it came in.
+    pub weight: u64 = 0
 }
 
 pub fn Tile.new(move layers: Vec<Layer>) -> Tile { Tile { layers, picks: Map.new() } }

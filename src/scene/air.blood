@@ -106,25 +106,32 @@ pub fn still(a: Air) -> Air { Air { start: 1.0, ..a } }
 /// list knows where the ground is, that is left alone (`bare`).
 pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: bloodmap.gfx.List) {
     if !a.open { return }
-    let tan = std.f64.tan(cam.pitch * std.f64.PI / 180.0)
-    let reach = DISTANCE * cam.height.to_f64() * cam.scale
+    let reach = cam.distance() * cam.scale
     let half = cam.height.to_f64() * cam.scale / 2.0
+    // The middle of the map may be off the middle of the picture.
+    let (mx, my) = (cam.middle().0 * cam.scale, cam.middle().1 * cam.scale)
+    let (aside, off) = (mx - list.width.to_f64() / 2.0, my - list.height.to_f64() / 2.0)
     // A view turned by an angle has rows from corner to corner.
     let count = if cam.roll == 0.0 { list.height } else { std.f64.ceil(std.f64.hypot(list.width.to_f64(), list.height.to_f64())).to_u64() }
-    let most = count.to_f64() / 2.0
+    let (sin, cos) = std.f64.sin_cos(cam.roll * std.f64.PI / 180.0)
+    let most = count.to_f64() / 2.0 + if cam.roll == 0.0 { off } else { aside * sin + off * cos }
+    // How much nearer the ground gets with every pixel down from the top of the view.
+    let (top, step) = cam.nearness()
+    let middle = top + step * my / cam.scale
+    let down = step / cam.scale
     // Where the sky begins, in pixels above the middle.
-    let horizon = std.f64.min(reach / tan * EDGE, reach * std.f64.tan((89.25 - cam.pitch) * std.f64.PI / 180.0))
+    let horizon = reach * std.f64.min(std.f64.tan((89.25 - cam.pitch) * std.f64.PI / 180.0), EDGE * std.f64.tan((90.0 - cam.pitch) * std.f64.PI / 180.0))
     if a.round > 0.0 {
         // A ball is seen up to its rim.
         let rim = reach * std.f64.tan((90.0 - cam.pitch) * std.f64.PI / 180.0 - a.dip)
         horizon += (rim - horizon) * a.round
     }
     // The top row is the farthest one can see.
-    if most / reach * tan <= std.f64.min(a.start, EDGE) && most < horizon { return }
+    if 1.0 - middle + most * down <= std.f64.min(a.start, EDGE) && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []
     for y in 0..count {
         let up = most - y.to_f64() - 0.5
-        let depth = up / reach * tan
+        let depth = 1.0 - middle + up * down
         if up < horizon {
             rows.push(bloodmap.color.Rgba { a: a.cover(depth) * strength, ..a.tint(std.f64.max(depth, 0.0)) })
             continue
@@ -134,8 +141,7 @@ pub fn Air.paint(a: Air, cam: Camera, strength: f64, bare: bool, mut list: blood
         let k = if low > 0.0 { low * low } else { 0.0 }
         rows.push(bloodmap.color.Rgba { a: strength, ..a.sky.mix(a.tint(1.0), k) })
     }
-    let (sin, cos) = std.f64.sin_cos(cam.roll * std.f64.PI / 180.0)
-    let turn = if cam.roll == 0.0 { bloodmap.gfx.UPRIGHT } else { (sin, cos, most - list.width.to_f64() / 2.0 * sin - list.height.to_f64() / 2.0 * cos) }
+    let turn = if cam.roll == 0.0 { bloodmap.gfx.UPRIGHT } else { (sin, cos, most - mx * sin - my * cos) }
     list.rows(rows, turn, bare)
 }
 

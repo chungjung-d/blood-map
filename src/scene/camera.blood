@@ -17,14 +17,23 @@ pub struct Camera {
     pub width: u64
     pub height: u64
     pub scale: f64 = 1.0
+    /// Degrees from the lower to the upper edge of the view.
+    pub fov: f64 = FOV
+    /// The part of the view that something else covers: the centre is in the middle of the rest.
+    pub padding: Padding = Padding {}
 }
+
+/// CSS pixels at each side of a view.
+@derive(Copy, Eq)
+pub struct Padding { pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0, pub left: f64 = 0.0 }
 
 /// One tile as placed on the map: `x` may lie outside the world where it repeats.
 @derive(Copy, Eq)
 pub struct TileId { pub z: u64, pub x: i64, pub y: i64 }
 
-/// The camera's distance from the map in viewport heights: a 36.87 degree field of view.
-pub const DISTANCE: f64 = 1.5
+/// The usual field of view, for which the camera is 1.5 heights of the view from the map.
+pub const FOV: f64 = 36.869_897_645_844_02
+/// The steepest view of something on the ground. What has an `altitude` can also be looked up at.
 pub const MAX_PITCH: f64 = 85.0
 /// Below 0 the whole world is less than one tile wide.
 pub const MIN_ZOOM: f64 = -2.0
@@ -45,14 +54,22 @@ pub fn Camera.sane(c: Camera) -> Camera {
         lat: std.f64.clamp(c.lat, -90.0, 90.0),
         zoom: std.f64.clamp(c.zoom, MIN_ZOOM, 22.0),
         bearing: std.f64.rem_euclid(c.bearing, 360.0),
-        pitch: std.f64.clamp(c.pitch, 0.0, MAX_PITCH),
+        pitch: std.f64.clamp(c.pitch, 0.0, if c.altitude > 0.0 { 180.0 } else { MAX_PITCH }),
         roll: std.f64.rem_euclid(c.roll + 180.0, 360.0) - 180.0,
         altitude: c.altitude,
         width: std.num.clamp(c.width, 1, 8192),
         height: std.num.clamp(c.height, 1, 8192),
         scale: std.f64.clamp(c.scale, 0.25, 16.0),
+        fov: std.f64.clamp(c.fov, 0.1, 150.0),
+        padding: c.padding,
     }
 }
+
+/// CSS pixels from the camera to what it looks at.
+pub fn Camera.distance(c: Camera) -> f64 { if c.fov == FOV { 1.5 * c.height.to_f64() } else { c.height.to_f64() / 2.0 / std.f64.tan(c.fov * std.f64.PI / 360.0) } }
+
+/// The CSS pixel that the centre of the map is on.
+pub fn Camera.middle(c: Camera) -> (f64, f64) { ((c.width.to_f64() + c.padding.left - c.padding.right) / 2.0, (c.height.to_f64() + c.padding.top - c.padding.bottom) / 2.0) }
 
 /// The nearest view of a flat map that shows nothing beyond the top and the bottom of the world.
 pub fn Camera.inside(c: Camera) -> Camera {
@@ -85,10 +102,10 @@ pub fn Camera.matrix(c: Camera, up: f64) -> bloodmap.gfx.Mat3 {
     let (sp, cp) = std.f64.sin_cos(c.pitch * std.f64.PI / 180.0)
     let ws = c.world()
     let at = bloodmap.tile.mercator(c.lng, c.lat)
-    let d = DISTANCE * c.height.to_f64()
+    let d = c.distance()
     let s = c.scale
-    let cx = c.width.to_f64() * s / 2.0
-    let cy = c.height.to_f64() * s / 2.0
+    let (mx, my) = c.middle()
+    let (cx, cy) = (mx * s, my * s)
     // Turned ground position (px, py), then depth, then the perspective divide.
     let px = bloodmap.gfx.Mat3 { a: cb * ws, b: sb * ws, c: -(at.x * cb + at.y * sb) * ws, ..bloodmap.gfx.IDENTITY }
     let pa = -sb * ws
@@ -109,7 +126,7 @@ pub fn Camera.matrix(c: Camera, up: f64) -> bloodmap.gfx.Mat3 {
 /// The world position right below the camera.
 pub fn Camera.foot(c: Camera) -> bloodmap.tile.Pt {
     let at = bloodmap.tile.mercator(c.lng, c.lat)
-    let back = DISTANCE * c.height.to_f64() / c.world() * std.f64.sin(c.pitch * std.f64.PI / 180.0)
+    let back = c.distance() / c.world() * std.f64.sin(c.pitch * std.f64.PI / 180.0)
     let (sb, cb) = std.f64.sin_cos(c.bearing * std.f64.PI / 180.0)
     bloodmap.tile.Pt { x: at.x - sb * back, y: at.y + cb * back }
 }
@@ -130,10 +147,17 @@ pub fn Camera.at(c: Camera, p: bloodmap.tile.Pt) -> Camera {
 
 /// The highest CSS-pixel row where the ground is near enough to matter, 0 unless the horizon shows.
 pub fn Camera.far_row(c: Camera) -> f64 {
-    let tan = std.f64.tan(c.pitch * std.f64.PI / 180.0)
-    let h = c.height.to_f64()
-    if tan <= 0.0 { return 0.0 }
-    std.f64.max(h / 2.0 - DISTANCE * h * (1.0 - 1.0 / FAR) / tan, 0.0)
+    let (top, step) = c.nearness()
+    // Nothing there gets farther up the screen.
+    if step <= 0.0 { return 0.0 }
+    std.f64.max((1.0 / FAR - top) / step, 0.0)
+}
+
+/// How near the ground is, 1 being the centre of an ordinary view: at the top edge of the screen, and
+/// what every CSS pixel down adds to it. At 0 it is at the horizon. For a view that is not rolled.
+pub fn Camera.nearness(c: Camera) -> (f64, f64) {
+    let inv = Camera { roll: 0.0, ..c }.matrix(0.0).inverse()
+    (inv.i, inv.h * c.scale)
 }
 
 /// The visible ground as a convex outline in world units.
@@ -192,6 +216,12 @@ priv fn overlaps(ring: Vec<bloodmap.tile.Pt>, b: bloodmap.tile.Box2) -> bool {
     true
 }
 
+/// Up to this pitch all tiles are of one level, as the far ones are not much smaller than the others.
+pub fn Camera.leaning(c: Camera) -> f64 { std.f64.clamp(78.5 - c.fov / 2.0, 0.0, 60.0) }
+
+/// By how much tiles are finer because the edges of the view are farther away than its middle.
+pub fn Camera.widening(c: Camera) -> f64 { -std.f64.log2(std.f64.max(std.f64.cos(c.fov * std.f64.PI / 360.0), 0.5)) }
+
 /// Ground this much farther away than the centre of the view still gets tiles of the full level.
 pub const SHARP: f64 = 2.4
 
@@ -214,9 +244,12 @@ pub fn Camera.cover_with(c: Camera, slack: f64, tile_size: f64, min_zoom: u64, m
     for p in ring { view = view.with(p) }
     let ground = c.matrix(0.0)
     let at = bloodmap.tile.mercator(c.lng, c.lat)
-    let far = DISTANCE * tall / c.world()
-    let cp = std.f64.cos(c.pitch * std.f64.PI / 180.0)
+    let far = c.distance() / c.world()
+    // How high the camera is, as a share of its distance.
+    let cp = std.f64.max(std.f64.cos(c.pitch * std.f64.PI / 180.0) + c.altitude * c.per_metre() / c.distance(), 0.087)
     let eye = c.foot()
+    let level_all = slack == 0.0 && c.pitch <= c.leaning()
+    let wide = c.widening()
     let found: Vec<(f64, TileId)> = []
     let open: Vec<TileId> = []
     let x = std.f64.floor(view.x0)
@@ -237,11 +270,11 @@ pub fn Camera.cover_with(c: Camera, slack: f64, tile_size: f64, min_zoom: u64, m
             std.f64.min(ground.w(cell.x0, cell.y0), ground.w(cell.x1, cell.y0)),
             std.f64.min(ground.w(cell.x0, cell.y1), ground.w(cell.x1, cell.y1)),
         )
-        let want = if even {
+        let want = if level_all { level } else if even {
             let aside = std.f64.hypot(std.f64.clamp(eye.x, cell.x0, cell.x1) - eye.x, std.f64.clamp(eye.y, cell.y0, cell.y1) - eye.y) / far
             let away = std.f64.hypot(aside, cp)
             // Twice as far is half as large both ways, and a slant takes some more off the height.
-            level - std.f64.log2(away) - std.f64.log2(away / cp) / 2.0 + 0.075
+            level - std.f64.log2(away) - std.f64.log2(away / cp) / 2.0 + wide
         } else { level - std.f64.log2(std.f64.max(near / SHARP, 1.0)) }
         if t.z >= std.num.clamp(std.f64.floor(std.f64.max(want, 0.0)).to_u64(), min_zoom, if even { max_zoom } else { top }) {
             found.push((std.f64.hypot(x0 + s / 2.0 - at.x, y0 + s / 2.0 - at.y), t))
