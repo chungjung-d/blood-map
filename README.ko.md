@@ -12,6 +12,8 @@
 
 [English README](README.md)
 
+**[브라우저에서 바로 보기](https://chungjung-d.github.io/blood-map/)**
+
 ![기울여 본 서울](docs/seoul.jpg)
 
 | | |

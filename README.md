@@ -10,7 +10,7 @@ A map renderer written from scratch in [Blood](https://github.com/anomalyco/bloo
 native window. It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and rasterizer
 are all here.
 
-[한국어 README](README.ko.md)
+**[Try it in your browser](https://chungjung-d.github.io/blood-map/)** · [한국어 README](README.ko.md)
 
 ![Seoul, tilted, with buildings, haze and labels](docs/seoul.jpg)
 
