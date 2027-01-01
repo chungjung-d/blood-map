@@ -1,0 +1,8 @@
+Package {
+    name: "bloodmap.embed"
+    version: "0.1.1"
+    deps: [
+        Dep { name: "bloodmap", caps: [] },
+    ]
+    ffi: Ffi { symbols: ["map_*", "view_*"] }
+}

@@ -22,8 +22,10 @@
 
 > [!WARNING]
 > 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
-> `workspace.blood`에 0.0.30로 고정해 두었습니다. 라이브러리와 테스트, 데모는 Apple Silicon macOS와 x86-64
-> Linux에서 돌고, 나온 그림도 픽셀까지 같습니다. 창은 macOS에서만 돌려 봤습니다.
+> `workspace.blood`에 0.0.30로 고정해 두었습니다.
+
+macOS, Linux, Windows에서 돌고, 웹 페이지와 아이폰, 안드로이드 앱에도 들어갑니다. macOS, Linux, Windows,
+WebAssembly에서 그린 그림은 픽셀까지 같습니다.
 
 ## 실행
 
@@ -68,6 +70,29 @@ std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 
 실행 중에 소스, 레이어, 필터, 속성, 조명, 하늘, 지형을 바꾸고 화면의 피처를 조회할 수 있습니다. 네트워크 없이
 코드만으로 지도를 만드는 예제가 [`programs/demo`](programs/demo/src/main.blood)에 있습니다.
+
+## 웹 페이지와 앱에서 쓰기
+
+[`programs/embed`](programs/embed)는 같은 지도를 다른 언어에서 부를 수 있게 만든 라이브러리이고, 웹, iOS,
+안드로이드용 뷰가 함께 있습니다. 그리기는 별도 스레드에서 하고, 새 그림이 나올 때까지는 마지막 그림을 옮기고
+돌리고 기울여서 손가락을 따라갑니다.
+
+```sh
+# 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.
+blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+python3 -m http.server -d programs/embed/web      # http://localhost:8000 을 엽니다
+
+programs/embed/ios/build.sh                       # 아이폰 시뮬레이터용 앱. Xcode가 필요합니다
+programs/embed/android/build.sh                   # APK. 안드로이드 SDK와 NDK가 필요합니다
+```
+
+```js
+import { BloodMap } from './blood-map.mjs'
+const map = new BloodMap(element, { style: 'https://tiles.openfreemap.org/styles/liberty', center: [126.978, 37.5665], zoom: 14 })
+```
+
+Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/BloodMapView.swift)와
+[`BloodMapView.java`](programs/embed/android/java/org/bloodmap/BloodMapView.java) 맨 위에 있습니다.
 
 ## 어디까지 되나
 

@@ -1,0 +1,274 @@
+package org.bloodmap;
+
+import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+/** The half that owns the map: it fetches what the map asks for and draws it, all on a thread of its own. */
+final class Painter {
+    /** A picture of the map, and what it shows. */
+    static final class Shot {
+        Bitmap picture;
+        double[] cam;
+        double margin;
+        double scale;
+        double round;
+        String credit;
+        int waiting;
+    }
+
+    interface Listener {
+        void opened(double[] cam);
+        void drew(Shot shot);
+        void failed(String what);
+    }
+
+    /** Pixels drawn beyond every edge of the view while it moves, for the view to move the picture by. */
+    private static final double MARGIN = 64;
+    private static final int AT_ONCE = 16;
+    /** Milliseconds after which a picture counts as slow, and is drawn with fewer pixels while the map turns. */
+    private static final long SLOW = 45;
+
+    private final HandlerThread thread = new HandlerThread("blood-map");
+    private final Handler work;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService net = Executors.newFixedThreadPool(AT_ONCE);
+    private final ArrayDeque<String> waiting = new ArrayDeque<>();
+    private final Listener listener;
+    private final long started = SystemClock.uptimeMillis();
+    private final Runnable turn = this::turn;
+
+    private long map;
+    private double width;
+    private double height;
+    private double scale;
+    private double[] cam;
+    private boolean moving;
+    private boolean dirty = true;
+    private Shot last;
+    private long cost;
+    private int flying;
+    private ByteBuffer pixels;
+
+    Painter(Listener listener) {
+        this.listener = listener;
+        thread.start();
+        work = new Handler(thread.getLooper());
+    }
+
+    private static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String text(byte[] b) {
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    void open(String style, JSONObject options, double width, double height, double scale) {
+        work.post(() -> {
+            try {
+                options.put("scale", scale);
+            } catch (JSONException e) {
+                throw new IllegalArgumentException(e);
+            }
+            map = Core.open(bytes(style), bytes(options.toString()));
+            resize(width, height, scale);
+        });
+    }
+
+    void size(double width, double height, double scale) {
+        work.post(() -> resize(width, height, scale));
+    }
+
+    private void resize(double width, double height, double scale) {
+        this.width = width;
+        this.height = height;
+        this.scale = scale;
+        Core.size(map, (int) width, (int) height, scale);
+        dirty = true;
+        soon();
+    }
+
+    void look(double[] cam, boolean moving) {
+        work.post(() -> {
+            this.cam = cam;
+            this.moving = moving;
+            soon();
+        });
+    }
+
+    void change(JSONObject what, Consumer<String> done) {
+        work.post(() -> {
+            String wrong = text(Core.change(map, bytes(what.toString())));
+            dirty = true;
+            soon();
+            main.post(() -> done.accept(wrong));
+        });
+    }
+
+    void find(double x, double y, Consumer<JSONArray> done) {
+        work.post(() -> {
+            JSONArray found;
+            try {
+                found = new JSONArray(text(Core.find(map, x, y)));
+            } catch (JSONException e) {
+                found = new JSONArray();
+            }
+            JSONArray all = found;
+            main.post(() -> done.accept(all));
+        });
+    }
+
+    void close() {
+        net.shutdownNow();
+        work.post(() -> {
+            work.removeCallbacksAndMessages(null);
+            Core.free(map);
+            thread.quit();
+        });
+    }
+
+    /** Takes a turn once everything that is waiting was heard. */
+    private void soon() {
+        work.removeCallbacks(turn);
+        work.post(turn);
+    }
+
+    private void fetch() {
+        while (flying < AT_ONCE && !waiting.isEmpty()) {
+            String url = waiting.removeFirst();
+            flying++;
+            net.execute(() -> {
+                int status = 0;
+                byte[] body = new byte[0];
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(15_000);
+                    c.setReadTimeout(30_000);
+                    status = c.getResponseCode();
+                    if (status / 100 == 2) {
+                        try (InputStream in = c.getInputStream()) {
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            byte[] part = new byte[16_384];
+                            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+                            body = out.toByteArray();
+                        }
+                    }
+                } catch (IOException | ClassCastException e) {
+                    status = 0;
+                }
+                int said = status;
+                byte[] got = body;
+                work.post(() -> {
+                    flying--;
+                    Core.give(map, bytes(url), got, said);
+                    fetch();
+                    soon();
+                });
+            });
+        }
+    }
+
+    private double now() {
+        return SystemClock.uptimeMillis() - started;
+    }
+
+    private void turn() {
+        if (map == 0) return;
+        if (cam != null) Core.look(map, cam);
+        // Work what came into the map, but let others be heard now and then.
+        long start = SystemClock.uptimeMillis();
+        boolean more = false;
+        while (Core.take(map)) {
+            dirty = true;
+            if (SystemClock.uptimeMillis() - start > 12) {
+                more = true;
+                break;
+            }
+        }
+        String asks = text(Core.asks(map, now()));
+        if (!asks.isEmpty()) {
+            // What the newest view needs comes first.
+            String[] urls = asks.split("\n");
+            for (int i = urls.length - 1; i >= 0; i--) waiting.addFirst(urls[i]);
+        }
+        fetch();
+        JSONObject state;
+        try {
+            state = new JSONObject(text(Core.state(map)));
+        } catch (JSONException e) {
+            return;
+        }
+        if (cam == null) {
+            if (!state.optBoolean("open")) {
+                String what = state.optString("trouble");
+                if (!what.isEmpty()) main.post(() -> listener.failed(what));
+                return;
+            }
+            double[] first = {state.optDouble("lng"), state.optDouble("lat"), state.optDouble("zoom"), state.optDouble("bearing"), state.optDouble("pitch"), state.optDouble("roll"), width, height};
+            cam = first;
+            dirty = true;
+            main.post(() -> listener.opened(first.clone()));
+        }
+        double[] view = cam.clone();
+        view[6] = width;
+        view[7] = height;
+        boolean still = !moving && !more;
+        boolean animated = state.optBoolean("moving");
+        boolean same = last != null && Arrays.equals(last.cam, view);
+        boolean full = same && last.margin == 0 && last.scale == scale;
+        if (dirty || animated || !same || (still && !full)) draw(view, still, state);
+        // When the network fails, the map knows when to ask again.
+        if (more || animated) soon();
+        else if (state.optInt("waiting") > 0 && flying == 0) work.postDelayed(turn, 1000);
+    }
+
+    private void draw(double[] view, boolean still, JSONObject state) {
+        double margin = still ? 0 : MARGIN;
+        boolean pans = last == null || (last.cam[2] == view[2] && last.cam[3] == view[3] && last.cam[4] == view[4]);
+        double fine = still || pans || cost < SLOW ? scale : Math.max(1, scale / 2);
+        if (fine != scale) Core.size(map, (int) width, (int) height, fine);
+        int w = (int) Math.round((width + margin * 2) * fine);
+        int h = (int) Math.round((height + margin * 2) * fine);
+        int size = w * h * 4;
+        if (pixels == null || pixels.capacity() < size) pixels = ByteBuffer.allocateDirect(size);
+        long start = SystemClock.uptimeMillis();
+        Core.draw(map, now(), (int) margin, pixels, size);
+        if (fine == scale) cost = SystemClock.uptimeMillis() - start;
+        else Core.size(map, (int) width, (int) height, scale);
+        dirty = false;
+        Shot shot = new Shot();
+        shot.picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        pixels.rewind();
+        pixels.limit(size);
+        shot.picture.copyPixelsFromBuffer(pixels);
+        pixels.clear();
+        shot.cam = view;
+        shot.margin = margin;
+        shot.scale = fine;
+        shot.round = state.optDouble("round");
+        shot.credit = state.optString("credit");
+        shot.waiting = state.optInt("waiting");
+        last = shot;
+        main.post(() -> listener.drew(shot));
+    }
+}

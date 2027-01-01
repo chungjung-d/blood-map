@@ -1,0 +1,13 @@
+#!/bin/sh
+# Builds the library and the small app for the simulator: programs/embed/ios/build.sh [DIRECTORY]
+# Then: xcrun simctl install booted DIRECTORY/BloodMap.app && xcrun simctl launch booted org.bloodmap.example
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/build}
+mkdir -p "$out/BloodMap.app"
+cd "$here/../../.."
+blood build --release bloodmap.embed --target ios-sim-arm64 --emit staticlib --emit-header "$out/bloodmap.h" -o "$out/libbloodmap.a"
+xcrun --sdk iphonesimulator swiftc -O -target arm64-apple-ios17.4-simulator -import-objc-header "$out/bloodmap.h" \
+  "$here/BloodMapView.swift" "$here/main.swift" "$out/libbloodmap.a" -o "$out/BloodMap.app/BloodMap"
+cp "$here/Info.plist" "$out/BloodMap.app/Info.plist"
+echo "$out/BloodMap.app"

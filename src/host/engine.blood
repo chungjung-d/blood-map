@@ -286,6 +286,9 @@ pub struct Fonts { files: Map<str, Vec<u8>>, size: u64, missing: Set<str> }
 
 pub fn Fonts.new() -> Fonts { Fonts { files: Map.new(), size: 0, missing: Set.new() } }
 
+/// Whether the font at `url` is here, or known not to be anywhere.
+pub fn Fonts.has(f: Fonts, url: str) -> bool { f.files.contains(url) || f.missing.contains(url) }
+
 /// Bytes of fonts that are kept.
 const FONTS_KEPT: u64 = 1 << 27
 

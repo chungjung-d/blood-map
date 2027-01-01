@@ -1,0 +1,28 @@
+/// Who is to be named beside the map.
+namespace bloodmap.style
+
+/// Whom the data of all sources comes from, without markup.
+pub fn Style.credits(style: Style) -> str {
+    let out = ""
+    for s in style.sources {
+        let text = plain(s.attribution)
+        if text.is_empty() || out.contains(text) { continue }
+        out = if out.is_empty() { text } else { "$out  $text" }
+    }
+    out
+}
+
+/// Attribution text without its HTML tags.
+priv fn plain(html: str) -> str {
+    let out = ""
+    // Every tag ends at `>`; what follows it up to the next `<` is text.
+    for part in html.split("<") {
+        let end: Option<u64> = try part.find_from(">", 0)
+        out = if end is .Some(i) { "$out${part[i + 1..]}" } else if out.is_empty() { part.clone() } else { "$out<$part" }
+    }
+    out.replace("&copy;", "©").replace("&nbsp;", " ").trim()
+}
+
+test "attribution loses its markup" {
+    assert plain("<a href=\"https://x.org\">&copy; OpenMapTiles</a> Data") == "© OpenMapTiles Data"
+}

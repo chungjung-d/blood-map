@@ -11,3 +11,5 @@
 .DS_Store
 /map.png
 /demo-*.png
+programs/embed/web/blood-map.wasm
+programs/embed/*/build/

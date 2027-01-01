@@ -22,9 +22,10 @@ are all here.
 
 > [!WARNING]
 > This is young, and so is the language: Blood is pre-alpha and changes without backward compatibility. The
-> compiler version is pinned in `workspace.blood` (0.0.30). The library, its tests and the demo run on macOS on
-> Apple Silicon and on Linux on x86-64, with the same pictures down to the pixel. The window has only been run on
-> macOS.
+> compiler version is pinned in `workspace.blood` (0.0.30).
+
+It runs on macOS, Linux and Windows, in web pages, and in apps for iPhones and Android, with the same pictures down
+to the pixel where they have been compared (macOS, Linux, Windows and WebAssembly).
 
 ## Try it
 
@@ -93,6 +94,35 @@ for hit in engine.world.features_at(camera, 400.0, 300.0, 4.0, []) { … }   // 
 [`programs/demo`](programs/demo/src/main.blood) builds a map this way without any network. To keep a window
 responsive, `Engine.wants` says what a view still lacks and `Engine.accept` takes it in when it has arrived;
 [`programs/app`](programs/app/src/worker.blood) draws and loads on two threads with them.
+
+## In web pages and in apps
+
+[`programs/embed`](programs/embed) is the same map as a library for other languages, with a view for each place it
+goes to. All of them draw on a thread of their own and move, turn and tilt the last picture until the next is there.
+
+```sh
+# A web page. WebAssembly needs wasm-ld, from LLVM.
+blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+python3 -m http.server -d programs/embed/web      # then open http://localhost:8000
+
+programs/embed/ios/build.sh                       # the app for the iPhone simulator; needs Xcode
+programs/embed/android/build.sh                   # the app as an APK; needs the Android SDK and NDK
+```
+
+```js
+import { BloodMap } from './blood-map.mjs'
+const map = new BloodMap(element, { style: 'https://tiles.openfreemap.org/styles/liberty', center: [126.978, 37.5665], zoom: 14 })
+```
+
+```swift
+let map = BloodMapView(style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
+map.start = .init(center: (126.978, 37.5665), zoom: 14)
+```
+
+```java
+BloodMapView map = new BloodMapView(context, "https://tiles.openfreemap.org/styles/liberty");
+map.startAt(126.978, 37.5665, 14, 0, 0);
+```
 
 ## What it covers
 

@@ -1,0 +1,38 @@
+// A small app with nothing but a map.
+import UIKit
+
+final class Screen: UIViewController {
+    private let map = BloodMapView(style: URL(string: "https://tiles.openfreemap.org/styles/liberty")!)
+
+    override func loadView() {
+        map.start = .init(center: (126.978, 37.5665), zoom: 14, pitch: ProcessInfo.processInfo.arguments.contains("--tilted") ? 60 : 0)
+        view = map
+        let keys = UIStackView(arrangedSubviews: [key("plus") { $0.zoom(by: 1) }, key("minus") { $0.zoom(by: -1) }, key("location.north") { $0.turn(bearing: 0, pitch: 0) }, key("cube") { $0.turn(bearing: 0, pitch: $0.pitch > 1 ? 0 : 60) }])
+        keys.axis = .vertical
+        keys.backgroundColor = UIColor.white.withAlphaComponent(0.9)
+        keys.layer.cornerRadius = 8
+        keys.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(keys)
+        NSLayoutConstraint.activate([keys.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8), keys.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12)])
+    }
+
+    private func key(_ symbol: String, _ does: @escaping (BloodMapView) -> Void) -> UIButton {
+        let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: symbol)) { [map] _ in does(map) })
+        b.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        b.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        return b
+    }
+}
+
+final class App: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+
+    func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        window = UIWindow(frame: UIScreen.main.bounds)
+        window?.rootViewController = Screen()
+        window?.makeKeyAndVisible()
+        return true
+    }
+}
+
+UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(App.self))

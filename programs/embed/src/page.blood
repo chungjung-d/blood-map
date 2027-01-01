@@ -1,0 +1,281 @@
+/// `bloodmap.embed`: the map as a library for web pages and for apps on phones. The host calls what is exported here,
+/// fetches the addresses the map asks for, and shows the pictures it draws. `web`, `ios` and `android` are hosts.
+namespace bloodmap.embed
+
+/// A map, and what its host has to do for it.
+pub struct Page {
+    url: str
+    look: bloodmap.host.Look
+    /// `.None` until the style is here.
+    engine: Option<bloodmap.host.Engine>
+    scale: f64
+    cam: bloodmap.scene.Camera
+    fonts: bloodmap.host.Fonts
+    /// What the host has fetched and nobody has used yet: the bytes, or why there are none.
+    here: Map<str, Result<Vec<u8>, str>>
+    /// Addresses the host is busy with.
+    asked: Set<str>
+    todo: Vec<bloodmap.host.Need>
+    /// When to ask again for what the network did not deliver, and how long to wait the time after that.
+    again: Option<f64>
+    pause: f64
+    /// What is wrong, for people.
+    trouble: str
+    /// What a call says that says more than a number.
+    answer: str
+}
+
+/// How long to wait before asking again, at first and at most, in milliseconds.
+const FIRST_PAUSE: f64 = 1000.0
+const LAST_PAUSE: f64 = 30_000.0
+
+/// Answers from what the host has fetched.
+layer Given(move here: Map<str, Result<Vec<u8>, str>>): bloodmap.host.Files {
+    fn load(urls: Vec<str>, _how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
+        let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
+        for u in urls {
+            match here.get_cloned(u) ?? .Err("HTTP 404") {
+                .Ok(b) => out.push(.Ok(b))
+                .Err(why) => out.push(.Err(bloodmap.host.LoadError { url: u.clone(), why }))
+            }
+        }
+        out
+    }
+}
+
+/// Option `key` as it would be typed: numbers as they are, lists without brackets.
+priv fn typed(options: std.json.Value, key: str) -> str {
+    let .Some(v) = options.get_view(key) else { return "" }
+    if v.is_null() { "" } else { v.as_str() ?? "$v".replace("[", "").replace("]", "") }
+}
+
+pub fn Page.new(url: str, options: std.json.Value) -> Page {
+    Page {
+        url: url.clone()
+        look: bloodmap.host.Look { center: typed(options, "center"), zoom: typed(options, "zoom"), bearing: typed(options, "bearing"), pitch: typed(options, "pitch"), roll: typed(options, "roll") }
+        engine: .None
+        scale: bloodmap.style.number_of(options, "scale", 1.0)
+        cam: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, width: 1, height: 1, zoom: 0.0 }
+        fonts: bloodmap.host.Fonts.new()
+        here: Map.new()
+        asked: Set.new()
+        todo: []
+        again: .None
+        pause: FIRST_PAUSE
+        trouble: ""
+        answer: ""
+    }
+}
+
+/// Opens the style in `bytes`.
+priv fn Page.open(mut p: Page, bytes: [u8]) {
+    let read: Result<bloodmap.style.Style, bloodmap.style.Error> = try bloodmap.style.read(bytes)
+    match move read {
+        .Err(e) => { p.trouble = "${p.url}: ${e.message()}" }
+        .Ok(style) => match try p.look.camera(style, p.cam.width, p.cam.height, p.scale) {
+            .Err(e) => { p.trouble = e.what }
+            .Ok(cam) => {
+                p.cam = cam
+                let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
+                e.world.dressed = true
+                p.engine = .Some(move e)
+                p.trouble = ""
+            }
+        }
+    }
+}
+
+/// Takes what the host fetched from `url`. `status` is what the server said, 0 when there was no answer.
+pub fn Page.give(mut p: Page, url: str, bytes: [u8], status: u32) {
+    p.asked.remove(url)
+    let got: Result<Vec<u8>, str> = if status == 200 || status == 204 || status == 206 { .Ok(bytes.to_vec()) } else if status == 0 { .Err("no answer") } else { .Err("HTTP $status") }
+    if p.engine.is_none() && url == p.url {
+        match got {
+            .Ok(b) => p.open(b)
+            .Err(why) => { p.trouble = "$url: $why" }
+        }
+        return
+    }
+    p.here.insert(url.clone(), got)
+}
+
+/// What a need takes that only the host can fetch.
+priv fn sources_of(n: bloodmap.host.Need, fonts: bloodmap.host.Fonts) -> Vec<str> {
+    let out: Vec<str> = [u.clone() for u in n.urls]
+    for f in n.fonts { if !fonts.has(f.url) { out.push(f.url.clone()) } }
+    out
+}
+
+/// Works out what the view is lacking, and names the addresses among it that are new, one a line.
+pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
+    let fresh: Vec<str> = []
+    if std.mem.take(mut p.engine) is .Some(e) {
+        if p.again is .Some(t) {
+            if t <= now {
+                e.retry()
+                p.again = .None
+                p.pause = std.f64.min(p.pause * 2.0, LAST_PAUSE)
+            }
+        } else if e.is_lacking() { p.again = .Some(now + p.pause) } else { p.pause = FIRST_PAUSE }
+        p.todo = e.wants(p.cam)
+        for n in p.todo { for u in sources_of(n, p.fonts) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
+        // What nobody wants any more is not kept for ever.
+        if p.here.len() > 400 { p.here = Map.new() }
+        p.engine = .Some(move e)
+    } else if p.trouble.is_empty() && p.asked.insert(p.url.clone()) { fresh.push(p.url.clone()) }
+    std.text.join(fresh, "\n")
+}
+
+/// One of the things the view is lacking for which all is here, with what the host fetched for it.
+pub fn Page.ready(mut p: Page) -> Option<(bloodmap.host.Need, Map<str, Result<Vec<u8>, str>>)> {
+    for i in 0..p.todo.len() {
+        let need = p.todo[i].clone()
+        let urls = sources_of(need, p.fonts)
+        if !urls.all({ u => p.here.contains(u) }) { continue }
+        let _ = try p.todo.remove(i)
+        let given: Map<str, Result<Vec<u8>, str>> = Map.new()
+        for u in urls { if p.here.remove(u) is .Some(got) { given.insert(u.clone(), got) } }
+        return .Some((need, given))
+    }
+    .None
+}
+
+/// Takes `need` into the map.
+pub fn Page.take(mut p: Page, need: bloodmap.host.Need) needs { bloodmap.host.Files, std.tasks.Tasks } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return }
+    let got = bloodmap.host.fetch([need.clone()], e.recipe(), mut p.fonts)
+    e.accept(need, std.mem.replace(mut got[0], .Absent))
+    p.engine = .Some(move e)
+}
+
+/// Draws the map as the camera sees it, with `margin` more CSS pixels all around, into `out`, four bytes a pixel.
+pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.tasks.Tasks } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return }
+    let cam = p.cam.grown(margin)
+    e.trim(cam)
+    e.tick(now + 1.0)
+    let f = bloodmap.soft.picture(e.world.compose(cam), e.world.assets)
+    let t = std.f64.clamp(e.world.roundness(cam), 0.0, 1.0)
+    // Paper around a flat map, the dark of space around a globe.
+    let rgba = f.over(((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8()))
+    if rgba.len() == out.len() { let _ = out.copy_bytes(rgba) }
+    p.engine = .Some(move e)
+}
+
+/// How a map is doing.
+@derive(std.Json)
+pub struct State {
+    lng: f64
+    lat: f64
+    zoom: f64
+    bearing: f64
+    pitch: f64
+    roll: f64
+    /// How much of a ball the world is.
+    round: f64
+    /// Whether the style is here, how much is still missing, and whether the picture changes by itself.
+    open: bool
+    waiting: u64
+    moving: bool
+    credit: str
+    trouble: str
+    notes: Vec<str>
+}
+
+pub fn Page.state(p: Page) -> State {
+    let c = p.cam
+    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, open: false, waiting: p.todo.len(), moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
+    if p.engine is .Some(e) {
+        s.open = true
+        s.round = e.world.roundness(c)
+        s.moving = e.world.is_restless() || e.next_picture().is_some()
+        s.credit = e.world.style.credits()
+        s.notes = e.notes.clone()
+    }
+    s
+}
+
+/// Keeps `text` for the host to copy out, and says how many bytes that is.
+fn Page.say(mut p: Page, move text: str) -> u32 {
+    p.answer = move text
+    p.answer.len().to_u32()
+}
+
+/// The features at a place, as JSON.
+pub fn Page.found(p: Page, x: f64, y: f64) -> str needs { std.tasks.Tasks } {
+    let out: Vec<str> = []
+    if p.engine is .Some(e) {
+        for h in e.world.features_at(p.cam, x, y, 3.0, []) {
+            let tags: Vec<str> = ["${std.json.encode(k)}:${std.json.encode(v.text())}" for (k, v) in h.tags]
+            let id = if h.id is .Some(n) { bloodmap.Value.Num(n).text() } else { "null" }
+            out.push("{\"layer\":${std.json.encode(h.layer)},\"source\":${std.json.encode(h.source)},\"sourceLayer\":${std.json.encode(h.source_layer)},\"id\":$id,\"properties\":{${std.text.join(tags, ",")}}}")
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Does what `j` says to the style. The answer is empty, or what is wrong.
+pub fn Page.change(mut p: Page, j: std.json.Value) -> str {
+    let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
+    let done: Result<(), bloodmap.host.ControlError> = try change(mut e, j)
+    p.engine = .Some(move e)
+    match done {
+        .Ok(_) => ""
+        .Err(x) => x.message()
+    }
+}
+
+priv fn word(j: std.json.Value, key: str) -> str { bloodmap.style.text_of(j, key) }
+
+priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.host.ControlError } {
+    let (source, layer, sheet, id, key, before) = (word(j, "source"), word(j, "layer"), word(j, "source_layer"), word(j, "id"), word(j, "key"), word(j, "before"))
+    let value: std.json.Value = if j.get_view("value") is .Some(v) { v.to_owned() } else { .Null }
+    match word(j, "do") {
+        "add_source" => e.add_source(source, value)?
+        "remove_source" => e.remove_source(source)
+        "set_data" => e.set_data(source, value)?
+        "add_layer" => e.add_layer(value, before)?
+        "remove_layer" => e.remove_layer(layer)?
+        "move_layer" => e.move_layer(layer, before)?
+        "set_filter" => e.set_filter(layer, value)?
+        "set_property" => e.set_property(layer, key, value)?
+        "set_zoom_range" => e.set_zoom_range(layer, bloodmap.style.number_of(j, "least", 0.0), bloodmap.style.number_of(j, "most", 24.0))?
+        "set_feature_state" => e.set_feature_state(source, sheet, id, value)
+        "remove_feature_state" => e.remove_feature_state(source, sheet, id)
+        "set_global_state" => e.set_global_state(key, value)
+        "set_light" => e.set_light(value)
+        "set_sky" => e.set_sky(value)
+        "set_terrain" => e.set_terrain(value)?
+        "set_projection" => e.set_projection(value)
+        "play" => e.play(source)
+        "pause" => e.pause(source)
+        other => fail .Bad("`$other`")
+    }
+}
+
+test "a map asks for what it needs, and draws what it gets" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[0,0],"zoom":1}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 20, height: 10, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        assert p.asks(0.0) == "https://m.org/style.json" && p.asks(0.0) == ""
+        p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{"a":{"type":"geojson","data":"a.json"}},"layers":[
+            {"id":"b","type":"background","paint":{"background-color":"#00ff00"}},{"id":"a","type":"fill","source":"a","paint":{"fill-color":"#ff0000"}}]}"##), 200)
+        assert p.cam.zoom == 1.0 && p.asks(0.0) == "https://m.org/a.json" && p.ready().is_none()
+        // No answer: it is asked for again a while later.
+        p.give("https://m.org/a.json", [], 0)
+        let .Some((first, nothing)) = p.ready() else { fail std.Malformed { at: 0 } }
+        provide { Given(nothing) } { p.take(first) }
+        assert p.asks(10.0) == "" && p.asks(900.0) == "" && p.asks(1100.0) == "https://m.org/a.json"
+        p.give("https://m.org/a.json", std.bytes.of_str(r#"{"type":"Polygon","coordinates":[[[0,-60],[90,-60],[90,60],[0,60],[0,-60]]]}"#), 200)
+        let .Some((again, given)) = p.ready() else { fail std.Malformed { at: 1 } }
+        provide { Given(given) } { p.take(again) }
+        assert p.asks(1200.0) == "" && p.state().waiting == 0
+        let out: Vec<u8> = Vec.filled(20 * 10 * 4, 0)
+        p.draw(1200.0, 0, mut out.view_of_mut())
+        // Land to the right of the meridian, and none to the left.
+        assert out[5 * 80 + 4 * 2] == 0 && out[5 * 80 + 4 * 2 + 1] == 255 && out[5 * 80 + 4 * 17] == 255 && out[5 * 80 + 4 * 17 + 1] == 0
+        assert p.found(17.0, 5.0).contains("\"layer\":\"a\"") && p.found(2.0, 5.0) == "[]"
+        assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
+        assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
+    }
+}

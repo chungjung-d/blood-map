@@ -709,7 +709,8 @@ priv fn paint(mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets
     if !split.is_empty() { act(mut b, mut rows, list, assets, scenes, list.cmds[last.to_u64()], split) }
 }
 
-priv fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
+/// Draws `list`, for those who have no use for a service.
+pub fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
     let w = list.width
     let n = (list.height + BAND - 1) / BAND
     let scenes: Vec<Cloth> = []

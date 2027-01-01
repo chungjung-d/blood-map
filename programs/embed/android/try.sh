@@ -1,0 +1,26 @@
+#!/bin/bash
+# Starts an emulator, runs the app in it and takes pictures: programs/embed/android/try.sh BloodMap.apk
+set -e
+sdk=$ANDROID_HOME
+# The two tools do not always agree on where emulators are kept.
+export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
+mkdir -p "$ANDROID_AVD_HOME"
+image="system-images;android-34;google_apis;x86_64"
+manager=$(ls "$sdk"/cmdline-tools/*/bin/sdkmanager | tail -1)
+yes | "$manager" --install "$image" emulator platform-tools >/dev/null 2>&1 || true
+echo no | "$(dirname "$manager")/avdmanager" create avd -n map -k "$image" -d pixel_6 --force
+"$sdk/emulator/emulator" -avd map -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 >android-emulator.txt 2>&1 &
+adb=$sdk/platform-tools/adb
+timeout 300 "$adb" wait-for-device || { cat android-emulator.txt; exit 1; }
+until [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+"$adb" install "$1"
+"$adb" shell ping -c 2 tiles.openfreemap.org || true
+"$adb" logcat -c
+"$adb" shell am start -W org.bloodmap.example/.MainActivity
+sleep 60
+"$adb" exec-out screencap -p >android-flat.png
+"$adb" shell am start -W -S --ez tilted true org.bloodmap.example/.MainActivity
+sleep 45
+"$adb" exec-out screencap -p >android-tilted.png
+"$adb" logcat -d -t 400 >android-log.txt
+"$adb" emu kill

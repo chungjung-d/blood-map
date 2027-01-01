@@ -1,0 +1,164 @@
+/// What a page or an app can call. A map is a number from `map_new`, and 0 stands for none. Text is UTF-8. Calls that
+/// have more to say than a number say how long it is, and `map_answer` copies it out. Any thread may call, but
+/// only one at a time for the same map. What begins with `view_` needs no map.
+namespace bloodmap.embed
+
+priv fn text_of(b: [u8]) -> str {
+    let t: Option<str> = try std.bytes.to_str(b)
+    t ?? ""
+}
+
+priv fn json_of(b: [u8]) -> std.json.Value {
+    let j: Option<std.json.Value> = try std.json.Value.parse_bytes(b)
+    j ?? .Null
+}
+
+/// Map `h`, which is gone until it is put back.
+priv fn held(h: u64) -> Option<Page> { std.hot.try_box_take<Page>(h) }
+
+priv fn back(h: u64, move p: Page) { let _ = std.hot.try_box_put(h, move p) }
+
+/// A map in the style at `url`. `options` is JSON: `center` as [longitude, latitude], `zoom`, `bearing`, `pitch`,
+/// `roll`, all where the style starts by default, and `scale`, the device pixels to a CSS pixel.
+@export("map_new")
+pub fn map_new(url: [u8], options: [u8]) -> u64 {
+    match std.hot.try_box_new_shared(Page.new(text_of(url), json_of(options))) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("map_free")
+pub fn map_free(h: u64) { let _ = std.hot.try_box_drop<Page>(h) }
+
+/// The size of the view in CSS pixels.
+@export("map_size")
+pub fn map_size(h: u64, width: u32, height: u32, scale: f64) {
+    let .Some(p) = held(h) else { return }
+    p.cam.width = std.num.max(width, 1).to_u64()
+    p.cam.height = std.num.max(height, 1).to_u64()
+    p.cam.scale = scale
+    p.scale = scale
+    back(h, move p)
+}
+
+/// Points the camera.
+@export("map_look")
+pub fn map_look(h: u64, lng: f64, lat: f64, zoom: f64, bearing: f64, pitch: f64, roll: f64) {
+    let .Some(p) = held(h) else { return }
+    p.cam = bloodmap.scene.Camera { lng, lat, zoom, bearing, pitch, roll, altitude: 0.0, ..p.cam }.sane()
+    back(h, move p)
+}
+
+/// What came from `url`: `status` is what the server said, 0 if there was no answer.
+@export("map_give")
+pub fn map_give(h: u64, url: [u8], bytes: [u8], status: u32) {
+    let .Some(p) = held(h) else { return }
+    p.give(text_of(url), bytes, status)
+    back(h, move p)
+}
+
+/// The addresses to fetch that were not named before, one a line.
+@export("map_asks")
+pub fn map_asks(h: u64, now: f64) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let text = p.asks(now)
+        let n = p.say(move text)
+        back(h, move p)
+        n
+    }
+}
+
+/// Works one of the things that were fetched into the map. 0 when there was none.
+@export("map_take")
+pub fn map_take(h: u64) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let out: u32 = 0
+    if p.ready() is .Some((need, given)) {
+        provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(need) }
+        out = 1
+    }
+    back(h, move p)
+    out
+}
+
+/// Draws the map, with `margin` more CSS pixels on every side, into `out`, which has four bytes for every device pixel.
+@export("map_draw")
+pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) {
+    let .Some(p) = held(h) else { return }
+    provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) }
+    back(h, move p)
+}
+
+/// How the map is doing, as JSON.
+@export("map_state")
+pub fn map_state(h: u64) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let n = p.say(std.json.encode(p.state()))
+    back(h, move p)
+    n
+}
+
+/// What is at a place of the view, topmost first, as JSON.
+@export("map_find")
+pub fn map_find(h: u64, x: f64, y: f64) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let n = p.say(p.found(x, y))
+        back(h, move p)
+        n
+    }
+}
+
+/// Changes the map. `what` is JSON: `{"do": "set_filter", "layer": "roads", ...}`. The answer is empty, or what is wrong.
+@export("map_change")
+pub fn map_change(h: u64, what: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let wrong = p.change(json_of(what))
+    let n = p.say(move wrong)
+    back(h, move p)
+    n
+}
+
+/// Copies out what the last call said.
+@export("map_answer")
+pub fn map_answer(h: u64, mut out: [u8]) {
+    let .Some(p) = held(h) else { return }
+    let _ = out.copy_bytes(std.bytes.of_str(p.answer))
+    back(h, move p)
+}
+
+/// A camera as numbers: longitude, latitude, zoom, bearing, pitch, roll, width and height.
+priv fn camera_of(v: [f64]) -> bloodmap.scene.Camera { bloodmap.scene.Camera { lng: v[0], lat: v[1], zoom: v[2], bearing: v[3], pitch: v[4], roll: v[5], width: v[6].to_u64(), height: v[7].to_u64() } }
+
+priv fn put(c: bloodmap.scene.Camera, mut v: [f64]) { for (i, x) in [(0u64, c.lng), (1, c.lat), (2, c.zoom), (3, c.bearing), (4, c.pitch), (5, c.roll)] { v[i] = x } }
+
+/// The ground under `(x, y)`, in widths of the world, into the first two numbers of `out`. 0 when that is sky.
+@export("view_grip")
+pub fn view_grip(cam: [f64], round: f64, x: f64, y: f64, mut out: [f64]) -> u32 {
+    let .Some(p) = bloodmap.host.Hold { cam: camera_of(cam), round }.grip(x, y) else { return 0 }
+    out[0] = p.x
+    out[1] = p.y
+    1
+}
+
+/// Moves the view so that the ground at `(u, v)` is under `(x, y)`.
+@export("view_drag")
+pub fn view_drag(mut cam: [f64], round: f64, u: f64, v: f64, x: f64, y: f64) { put(bloodmap.host.Hold { cam: camera_of(cam), round }.dragged(bloodmap.tile.Pt { x: u, y: v }, x, y), mut cam) }
+
+/// Zooms by `by` levels, with the ground under `(x, y)` in place.
+@export("view_zoom")
+pub fn view_zoom(mut cam: [f64], round: f64, by: f64, x: f64, y: f64) { put(bloodmap.host.Hold { cam: camera_of(cam), round }.zoomed(by, x, y), mut cam) }
+
+/// How the picture of what `seen` shows lies in the view of `cam`: nine numbers that take a pixel of the former, in
+/// homogeneous coordinates, to one of the latter. `margin` is how far `seen` goes beyond the view on every side.
+/// 0 when the ground is not flat.
+@export("view_over")
+pub fn view_over(cam: [f64], seen: [f64], margin: f64, round: f64, mut out: [f64]) -> u32 {
+    if round > 0.0 { return 0 }
+    let from = camera_of(seen).grown(margin.to_u64())
+    let m = camera_of(cam).matrix(0.0).after(from.matrix(0.0).inverse())
+    for (i, x) in [(0u64, m.a), (1, m.b), (2, m.c), (3, m.d), (4, m.e), (5, m.f), (6, m.g), (7, m.h), (8, m.i)] { out[i] = x }
+    1
+}
