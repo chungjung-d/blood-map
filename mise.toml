@@ -1,0 +1,4 @@
+# `mise install` brings what it takes to work on this; https://mise.jdx.dev
+[tools]
+"github:anomalyco/blood" = "0.0.30" # the same as in workspace.blood
+node = "24" # for what is in programs/embed/web

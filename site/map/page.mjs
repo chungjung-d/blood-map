@@ -175,6 +175,8 @@ async function open(next, view) {
   for (let t = 0; !m.cam && !trouble && t < 400; t++) await wait(50)
   if (open.last !== mine || !m.cam) { m.remove(); box.remove(); if (!m.cam && open.last === mine) { load(0); throw new Error(trouble ?? 'It took too long.') } return }
   await dress(m, next.url).catch(e => say(String(e)))
+  // Should it break down, it comes back undressed.
+  m.addEventListener('open', () => dress(m, next.url).catch(() => {}))
   if (map) for (let t = 0; (t < 3 || waiting) && t < 120; t++) { m.jumpTo(map.view); await wait(50) }
   if (open.last !== mine) { m.remove(); box.remove(); return }
   const old = map

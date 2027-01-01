@@ -25,10 +25,15 @@ class Core {
     bytes.forEach((b, i) => {
       if (typeof b !== 'number') new Uint8Array(this.x.memory.buffer, at[i], sizes[i]).set(new Uint8Array(b.buffer, b.byteOffset, b.byteLength))
     })
+    let broken = false
     try {
       return f(...at.flatMap((p, i) => [p, sizes[i]]))
+    } catch (e) {
+      broken = e instanceof WebAssembly.RuntimeError
+      throw e
     } finally {
-      at.forEach((p, i) => this.x.blood_free(p, Math.max(sizes[i], 1)))
+      // What has broken down would only break down again, and hide why.
+      if (!broken) at.forEach((p, i) => this.x.blood_free(p, Math.max(sizes[i], 1)))
     }
   }
 

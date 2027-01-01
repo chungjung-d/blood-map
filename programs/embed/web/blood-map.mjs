@@ -1,14 +1,25 @@
 // A map in a web page.
 //
-//   import { BloodMap } from './blood-map.mjs'
+//   import { BloodMap } from 'blood-map' // or from where this file is
 //   const map = new BloodMap(document.querySelector('#map'), { style: 'https://tiles.openfreemap.org/styles/liberty' })
 //
 // The map is drawn on a thread of its own. Until a new picture is there, the page moves, turns and tilts the last one.
 import { load } from './map.mjs'
+import { thread } from './thread.mjs'
 
-const here = new URL('.', import.meta.url)
 let compiled
 
+/** The map itself, once for all of them on a page. */
+async function compile() {
+  const from = new URL('./blood-map.wasm', import.meta.url)
+  const answer = await fetch(from)
+  if (!answer.ok) throw new Error(`${from} could not be loaded (${answer.status})`)
+  // Browsers only take it as it comes if the server says what it is, which not every one does.
+  return answer.headers.get('content-type')?.startsWith('application/wasm') ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer())
+}
+
+/** A map that breaks down this many milliseconds after it began, or sooner, would only do so again. */
+const SOON = 10000
 /** How fast a throw fades: the share of its speed that is left after a second. */
 const FADE = 0.02
 
@@ -19,9 +30,11 @@ export class BloodMap extends EventTarget {
    * `gpu` is `false`. Without one several threads do, as many as there are cores for. Chinese,
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
    * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded.
-   * Events: `open`, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
+   * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `place`), `trouble`, and `used`, what the map has
    * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
+   * Should the map break down it starts over where it was, with the style as it is at its address. Then `open` comes once
+   * more, so that is the place to make changes to the style.
    */
   constructor(container, options) {
     super()
@@ -39,24 +52,62 @@ export class BloodMap extends EventTarget {
     container.append(this.box)
     this.round = 0
     this.calls = new Map()
-    this.ready = this.#open(options)
+    this.options = options
+    this.breaks = 0
+    this.ready = this.#open()
+    this.ready.catch(e => this.#heard({ kind: 'trouble', what: e.message }))
   }
 
-  async #open({ style, center, zoom, bearing, pitch, gpu = true, localIdeographFontFamily: ideographs = 'sans-serif' }) {
-    compiled ??= WebAssembly.compileStreaming(fetch(new URL('blood-map.wasm', here)))
-    const module = await compiled
-    this.core = await load(module)
-    this.worker = new Worker(new URL('worker.mjs', here), { type: 'module' })
-    this.worker.onmessage = ({ data }) => this.#heard(data)
-    const url = new URL(style, location.href).href
-    this.worker.postMessage({ kind: 'open', module, url, options: { center, zoom, bearing, pitch }, gpu, ideographs, lang: document.documentElement.lang, ...this.#measure() })
-    new ResizeObserver(() => {
+  async #open() {
+    compiled ??= compile()
+    try {
+      this.module = await compiled
+    } catch (e) {
+      compiled = undefined // The next map may have more luck.
+      throw e
+    }
+    this.core = await load(this.module)
+    if (this.gone) return this
+    const open = new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+    this.#begin()
+    this.watch = new ResizeObserver(() => {
       const size = this.#measure()
       if (this.cam) this.#aim([...this.cam.slice(0, 6), size.width, size.height])
       this.worker.postMessage({ kind: 'size', ...size })
-    }).observe(this.box)
+    })
+    this.watch.observe(this.box)
     this.#listen()
-    return new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+    return open
+  }
+
+  /** Starts the thread that draws, where the map is by now. */
+  #begin() {
+    const { style, center, zoom, bearing, pitch, gpu = true, localIdeographFontFamily: ideographs = 'sans-serif' } = this.options
+    this.began = performance.now()
+    this.worker = thread('./worker.mjs', () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' }))
+    this.worker.onmessage = ({ data }) => this.#heard(data)
+    // Later on the thread says itself when something is wrong.
+    this.alive = false
+    this.worker.onerror = e => this.alive || this.#broke(e.message ?? 'its thread could not be started')
+    this.worker.postMessage({
+      kind: 'open', module: this.module, url: new URL(style, location.href).href, options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
+      gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
+    })
+  }
+
+  /** The map went wrong in a way that it does not recover from. It starts over, the second time in a row without a
+   * graphics card, and then not any more. */
+  #broke(why) {
+    this.worker.terminate()
+    this.breaks = performance.now() - this.began < SOON ? this.breaks + 1 : 1
+    for (const call of this.calls.values()) call.reject(new Error(`the map broke down: ${why}`))
+    this.calls.clear()
+    if (this.breaks > 2) {
+      this.dead = `The map broke down: ${why}`
+      return this.#heard({ kind: 'trouble', what: this.dead })
+    }
+    console.error(`blood-map broke down and starts over: ${why}`)
+    this.#begin()
   }
 
   #measure() {
@@ -64,6 +115,7 @@ export class BloodMap extends EventTarget {
   }
 
   #heard(data) {
+    this.alive = true
     if (data.kind === 'opened') {
       this.cam = data.cam
       this.dispatchEvent(new Event('open'))
@@ -82,6 +134,8 @@ export class BloodMap extends EventTarget {
     } else if (data.kind === 'used') {
       const { kind, ...used } = data
       this.dispatchEvent(new CustomEvent('used', { detail: used }))
+    } else if (data.kind === 'broken') {
+      this.#broke(data.what)
     } else if (data.kind === 'trouble') {
       this.credit.textContent = data.what
       this.dispatchEvent(new CustomEvent('trouble', { detail: data.what }))
@@ -291,6 +345,7 @@ export class BloodMap extends EventTarget {
 
   #call(kind, what) {
     return new Promise((resolve, reject) => {
+      if (this.dead) return reject(new Error(this.dead))
       const id = (this.last = (this.last ?? 0) + 1)
       this.calls.set(id, { resolve, reject })
       this.worker.postMessage({ kind, id, ...what })
@@ -308,6 +363,11 @@ export class BloodMap extends EventTarget {
   }
 
   remove() {
+    this.gone = true
+    this.running = undefined
+    clearTimeout(this.rest)
+    cancelAnimationFrame(this.told)
+    this.watch?.disconnect()
     this.worker?.postMessage({ kind: 'close' })
     this.box.remove()
   }

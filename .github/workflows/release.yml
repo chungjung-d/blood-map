@@ -1,0 +1,109 @@
+# Packs the programs and the web view. A tag `v1.2.3` makes that a release, with what the tag says as its notes.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: [programs/render/**, programs/app/**, programs/embed/web/**, .github/scripts/**, .github/actions/**, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: macos-latest, file: macos-arm64.tar.gz }
+          # The older the system a program is built on, the more of them it runs on.
+          - { on: ubuntu-22.04, file: linux-x64.tar.gz }
+          - { on: ubuntu-22.04-arm, file: linux-arm64.tar.gz }
+          - { on: windows-2025, file: windows-x64.zip }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - name: Build, try and pack
+        shell: bash
+        run: .github/scripts/archive.sh out "blood-map-$(.github/scripts/version.sh)-${{ matrix.file }}"
+      - name: What they need
+        if: runner.os == 'Linux'
+        run: |
+          tar -xzf out/*.tar.gz -C "$RUNNER_TEMP"
+          for program in "$RUNNER_TEMP"/blood-map-*/blood-map*; do
+            ldd "$program"
+            objdump -T "$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.file }}
+          path: out/*
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/blood
+      - run: sudo apt-get install -y -qq lld
+      - run: BLOOD_WASM_LD=$(ls /usr/bin/wasm-ld* | tail -1) blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+      - run: node programs/embed/web/test.mjs
+      - run: .github/scripts/package.sh out
+      # Under a name that does not change, for links to the latest.
+      - run: cp out/blood-map-*.tgz out/blood-map-web.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
+          path: out/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [programs, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }} # The tag itself, with what it says.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check that the tag is the version
+        run: test "$GITHUB_REF_NAME" = "v$(.github/scripts/version.sh)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: out
+      - name: Sums
+        run: |
+          mkdir npm
+          mv out/blood-map-[0-9]*.tgz npm
+          cd out
+          sha256sum * | tee SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
+      - name: Release
+        run: |
+          git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
+          git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md out/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # npm lets this workflow publish once the package is there and names it as its trusted publisher.
+      - name: Publish to npm
+        if: vars.NPM == 'yes'
+        run: npm publish npm/*.tgz --access public

@@ -5,6 +5,9 @@ one of what should helps too.
 
 ## Working on it
 
+`mise.toml` names the compiler and Node in the versions that are used here, so with [mise](https://mise.jdx.dev) a
+`mise install` is all it takes. Without it, install Blood in the version that `workspace.blood` pins.
+
 ```sh
 blood check                               # types and ownership
 blood test                                # unit tests, no network
@@ -50,3 +53,16 @@ Changes to how things are drawn should not make it slower: `blood run --release 
   the number of cores.
 - Comments say why, or what something means, in a sentence. Names do the rest.
 - A fix comes with a test when it can be tested without looking at a picture.
+
+## Releasing
+
+`.github/scripts/version.sh 1.2.3` writes a version down in every place that names it. Once that is on `main`, a tag with
+the notes of the release in its message does the rest:
+
+```sh
+git tag -a v1.2.3 -m v1.2.3 -m 'What is new'
+git push origin v1.2.3
+```
+
+`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows and the package for npm, tries
+them, and attaches them to the release. Pull requests that touch any of that do the same, without the release.

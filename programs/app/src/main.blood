@@ -3,25 +3,26 @@ namespace bloodmap.app
 
 /// An interactive map window.
 @derive(cli.Command)
+@cli.Command(name: "blood-map-window", version: "blood-map-window 0.2.2")
 pub struct Open {
     @cli.Command(help: "MapLibre style: an address or a file", default: "https://tiles.openfreemap.org/styles/liberty")
     style: str
-    @cli.Command(help: "Longitude and latitude of the centre, as LNG,LAT; by default where the style starts", default: "", allow_hyphen_values: true)
-    center: str
-    @cli.Command(short: "z", help: "Zoom level, 0 to 22", default: "")
-    zoom: str
-    @cli.Command(help: "Degrees clockwise from north", default: "", allow_hyphen_values: true)
-    bearing: str
-    @cli.Command(help: "Tilt in degrees, 0 to 85", default: "")
-    pitch: str
-    @cli.Command(help: "Degrees the camera is turned around its own axis", default: "", allow_hyphen_values: true)
-    roll: str
+    @cli.Command(help: "Longitude and latitude of the centre, as LNG,LAT; by default where the style starts", allow_hyphen_values: true)
+    center: Option<str>
+    @cli.Command(short: "z", help: "Zoom level, 0 to 22")
+    zoom: Option<str>
+    @cli.Command(help: "Degrees clockwise from north", allow_hyphen_values: true)
+    bearing: Option<str>
+    @cli.Command(help: "Tilt in degrees, 0 to 85")
+    pitch: Option<str>
+    @cli.Command(help: "Degrees the camera is turned around its own axis", allow_hyphen_values: true)
+    roll: Option<str>
     @cli.Command(help: "Start with the world as a globe")
     globe: bool
     @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
     markers: str
-    @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit; with --fly, on the way", default: "")
-    snapshot: str
+    @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit; with --fly, on the way")
+    snapshot: Option<str>
     @cli.Command(help: "Fly around for this many seconds, report how smooth it was, then quit", default: "0")
     fly: str
     @cli.Command(help: "How to fly: turn, pan or zoom", default: "turn")
@@ -235,7 +236,7 @@ priv fn window_loop(
                 .Trouble(what) => {
                     // Without anybody there to see it, it is better to give up.
                     if fly > 0.0 || !snapshot.is_empty() { return complain(what) }
-                    std.sys.Stdio.eprintln("bloodmap: $what")
+                    std.sys.Stdio.eprintln("blood-map: $what")
                     s.trouble = what
                 }
             }
@@ -345,7 +346,7 @@ pub fn main() -> u8 {
                     try {
                         let o = cli.parse<Open>(std.os.args())?
                         let fly = bloodmap.host.number(o.fly, "--fly")?
-                        let look = bloodmap.host.Look { center: o.center.clone(), zoom: o.zoom.clone(), bearing: o.bearing.clone(), pitch: o.pitch.clone(), roll: o.roll.clone() }
+                        let look = bloodmap.host.Look { center: o.center.clone() ?? "", zoom: o.zoom.clone() ?? "", bearing: o.bearing.clone() ?? "", pitch: o.pitch.clone() ?? "", roll: o.roll.clone() ?? "" }
                         let start = Start { url: o.style.clone(), look, globe: o.globe, markers: bloodmap.host.number(o.markers, "--markers")?.to_u64() }
                         let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 1200, height: 800, scale: 2.0 }
                         let s = State { cam, seen: cam, credit: "" }
@@ -366,7 +367,7 @@ pub fn main() -> u8 {
                             let sharing = fork { hand_out(errands, jobs, letters, events) }
                             let writing = fork { load_loop(letters, errands) }
                             let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }
-                            code = window_loop(mut sh, move s, events, begins, shots, rooms, o.snapshot, fly, o.way)
+                            code = window_loop(mut sh, move s, events, begins, shots, rooms, o.snapshot ?? "", fly, o.way)
                             std.sync.Channel.close(engines)
                             std.sync.Channel.close(events)
                             std.sync.Channel.close(errands)
@@ -401,6 +402,6 @@ pub fn main() -> u8 {
 }
 
 priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodmap: $what")
+    std.sys.Stdio.eprintln("blood-map: $what")
     1
 }
