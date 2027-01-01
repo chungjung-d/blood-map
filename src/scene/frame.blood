@@ -61,11 +61,6 @@ pub const GONE: f64 = 0.02
 /// Polygons smaller than this many device pixels are left out.
 pub const TINY: f64 = 0.6
 
-pub fn moved(m: bloodmap.gfx.Mat3, by: (f64, f64), scale: f64) -> bloodmap.gfx.Mat3 {
-    if by.0 == 0.0 && by.1 == 0.0 { return m }
-    bloodmap.gfx.Mat3 { c: by.0 * scale, f: by.1 * scale, ..bloodmap.gfx.IDENTITY }.after(m)
-}
-
 priv fn screen_ring(shot: Shot, mut list: bloodmap.gfx.List) {
     let w = list.width.to_f64()
     let h = list.height.to_f64()
@@ -76,12 +71,12 @@ priv fn screen_ring(shot: Shot, mut list: bloodmap.gfx.List) {
     list.close()
 }
 
-/// How far `key` (a `*-translate`) moves things on screen, in CSS pixels. By default it turns with
-/// the map.
-pub fn shift_of(w: World, props: Props, key: str, cam: Camera) -> (f64, f64) {
+/// How many CSS pixels `key` (a `*-translate`) moves things, east and south on the ground. By default it turns with the
+/// map; otherwise it means to the right and down on the screen.
+pub fn slide_of(w: World, props: Props, key: str, cam: Camera) -> (f64, f64) {
     let (x, y) = props.pair(key, 0, w.nowhere)
-    if (x == 0.0 && y == 0.0) || props.text("$key-anchor", "map", 0, w.nowhere) == "viewport" { return (x, y) }
-    let (sin, cos) = std.f64.sin_cos(-cam.bearing * std.f64.PI / 180.0)
+    if (x == 0.0 && y == 0.0) || props.text("$key-anchor", "map", 0, w.nowhere) != "viewport" { return (x, y) }
+    let (sin, cos) = std.f64.sin_cos(cam.bearing * std.f64.PI / 180.0)
     (x * cos - y * sin, x * sin + y * cos)
 }
 

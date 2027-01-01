@@ -124,6 +124,16 @@ pub fn Fit.new(p: Place, extent: f64, cam: Camera, ground: bloodmap.gfx.Mat3, se
     Fit { mat: ground.after(to_world), to_world, clip, view, unit: cam.world() * to_world.a, scale: cam.scale, chart: cam.chart }
 }
 
+/// The same with everything on the ground moved by `by` CSS pixels, as `slide_of` gives them.
+pub fn Fit.slid(f: Fit, by: (f64, f64)) -> Fit {
+    if by.0 == 0.0 && by.1 == 0.0 { return f }
+    let (dx, dy) = (by.0 / f.unit, by.1 / f.unit)
+    let t = bloodmap.gfx.Mat3 { c: dx, f: dy, ..bloodmap.gfx.IDENTITY }
+    let v = f.view
+    let view = bloodmap.tile.Box2 { x0: v.x0 - dx, y0: v.y0 - dy, x1: v.x1 - dx, y1: v.y1 - dy }.within(f.clip)
+    Fit { mat: f.mat.after(t), to_world: f.to_world.after(t), view, ..f }
+}
+
 /// How far away box `b` (tile units) is at its nearest, 1 being the centre of the view. `.None`
 /// when no part of it comes within `margin` device pixels of a `width` by `height` screen.
 pub fn Fit.nearness(fit: Fit, m: bloodmap.gfx.Mat3, b: bloodmap.tile.Box2, margin: f64, width: f64, height: f64) -> Option<f64> {
@@ -228,6 +238,12 @@ pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet>
         out.push(Sheet { key: p.key.clone(), layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen) })
     }
     out
+}
+
+/// The same, where its `*-translate` puts them.
+pub fn World.plots(w: World, l: bloodmap.style.Layer, props: Props, prefix: str, shot: Shot) -> Vec<Sheet> {
+    let by = slide_of(w, props, "$prefix-translate", shot.cam)
+    [Sheet { key: s.key.clone(), layer: s.layer, fit: s.fit.slid(by) } for s in w.sheets(l, shot)]
 }
 
 /// What `l` draws of `s`, reaching `by` CSS pixels beyond the screen.

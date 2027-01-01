@@ -17,7 +17,6 @@ priv struct Thread { half: f64, color: bloodmap.color.Rgba, ramp: Vec<bloodmap.c
 
 /// Draws the lines as ribbons that face the viewer. They hide each other and are hidden by hills.
 pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) {
-    let by = shift_of(w, props, "line-translate", shot.cam)
     let width = props.dial("line-width", 1.0)
     let color = props.tint("line-color", bloodmap.color.BLACK)
     let opacity = props.dial("line-opacity", 1.0)
@@ -31,9 +30,8 @@ pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
             ramp.push(if v is .Some(c) { bloodmap.style.color_of(c) ?? bloodmap.color.CLEAR } else { bloodmap.color.CLEAR })
         }
     }
-    let shift = (by.0 * shot.cam.scale, by.1 * shot.cam.scale)
     list.cmds.push(.Begin { opacity: 1.0, solid: true })
-    for s in w.sheets(l, shot) {
+    for s in w.plots(l, props, "line", shot) {
         let src = w.on(s)
         if src.heights.len() != src.pts.len() { continue }
         for id in in_order(w.picked(s, l, shot, 1.0e4), props, "line-sort-key", src) {
@@ -51,23 +49,23 @@ pub fn aloft_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
             let dash: Vec<f64> = if props.has("line-dasharray") { [d * size / s.fit.unit for d in props.nums("line-dasharray", f, src)] } else { [] }
             if dash.len() % 2 == 1 { dash.append_cloned(dash.clone()) }
             let feature = src.features[f]
-            for part in feature.parts.0..feature.parts.1 { thread(w, shot, s.fit, src, src.parts[part], src.parts[part + 1], look, dash, shift, mut list) }
+            for part in feature.parts.0..feature.parts.1 { thread(w, shot, s.fit, src, src.parts[part], src.parts[part + 1], look, dash, mut list) }
         }
     }
     list.cmds.push(.End)
 }
 
 /// Point `p` of a tile, `up` metres high, on screen; `.None` behind the camera.
-priv fn bead(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, p: bloodmap.tile.Pt, up: f64, half: f64, shift: (f64, f64)) -> Option<Bead> {
+priv fn bead(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, p: bloodmap.tile.Pt, up: f64, half: f64) -> Option<Bead> {
     let (u, v) = fit.to_world.apply(p.x, p.y)
     let at = bloodmap.tile.Pt { x: u, y: v }
     let (x, y, far) = shot.stage.put(at, if src.is_absolute { up } else { up + shot.stage.height(w, at) })
     if far < 0.1 { return .None }
-    .Some(Bead { x: x / far + shift.0, y: y / far + shift.1, near: 1.0 / far, half: half / far })
+    .Some(Bead { x: x / far, y: y / far, near: 1.0 / far, half: half / far })
 }
 
 /// One line: points `from..to` of `src`.
-priv fn thread(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, from: u64, to: u64, look: Thread, dash: Vec<f64>, shift: (f64, f64), mut list: bloodmap.gfx.List) {
+priv fn thread(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, from: u64, to: u64, look: Thread, dash: Vec<f64>, mut list: bloodmap.gfx.List) {
     let total = 0.0
     for i in from + 1..to { total += std.f64.hypot(src.pts[i].x - src.pts[i - 1].x, src.pts[i].y - src.pts[i - 1].y) }
     let period = 0.0
@@ -107,8 +105,8 @@ priv fn thread(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer, from: u
                 continue
             }
             let rise = src.heights[i] - src.heights[i - 1]
-            let p = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t0, y: a.y + (b.y - a.y) * t0 }, src.heights[i - 1] + rise * t0, look.half, shift)
-            let q = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1 }, src.heights[i - 1] + rise * t1, look.half, shift)
+            let p = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t0, y: a.y + (b.y - a.y) * t0 }, src.heights[i - 1] + rise * t0, look.half)
+            let q = bead(w, shot, fit, src, bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1 }, src.heights[i - 1] + rise * t1, look.half)
             let ink = if look.ramp.is_empty() || total <= 0.0 { look.color } else { look.ramp[std.f64.clamp((done + (t0 + t1) / 2.0 * len) / total * 63.0, 0.0, 63.0).to_u64()] }
             if p is .Some(x) && q is .Some(y) {
                 let color = shot.air.through(ink, 1.0 / x.near)

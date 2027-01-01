@@ -58,14 +58,16 @@ priv fn Desk.drawn(d: Desk, w: World, fit: Fit, line: [bloodmap.tile.Pt], up: f6
 /// The line a symbol follows, and how far along it the symbol is.
 pub struct Road { path: Path, at: f64 }
 
-/// Where a symbol goes: a point of the tile, which `mat` puts on screen at `(x, y)`.
-/// `clear` is how much of it the haze leaves, `far` how far away it is.
+/// Where a text or an icon stands: on what `mat` puts on screen of the tile, `far` away, its anchor at `(x, y)`.
+@derive(Copy)
+pub struct Pose { mat: bloodmap.gfx.Mat3, x: f64, y: f64, far: f64 }
+
+/// Where a symbol goes: a point of the tile, and what that comes to for its text and for its icon.
+/// `clear` is how much of it the haze leaves.
 pub struct Anchor {
     at: bloodmap.tile.Pt
-    mat: bloodmap.gfx.Mat3
-    x: f64
-    y: f64
-    far: f64
+    text: Pose
+    icon: Pose
     clear: f64
     /// CSS pixels to a tile unit.
     unit: f64
@@ -75,6 +77,8 @@ pub struct Anchor {
     flat: Option<Road>
     seen: Option<Road>
 }
+
+pub fn Anchor.pose(a: Anchor, how: Stance) -> Pose { if how.icon { a.icon } else { a.text } }
 
 /// How far `(x, y)` is inside the rings; negative outside.
 priv fn depth_in(src: bloodmap.tile.Layer, rings: (u64, u64), x: f64, y: f64) -> f64 {
@@ -160,9 +164,12 @@ priv fn deepest(src: bloodmap.tile.Layer, rings: (u64, u64), least: f64) -> bloo
 /// Half-open, so a point on a tile edge belongs to one tile only.
 priv fn owns(b: bloodmap.tile.Box2, p: bloodmap.tile.Pt) -> bool { p.x >= b.x0 && p.x < b.x1 && p.y >= b.y0 && p.y < b.y1 }
 
-priv fn on_screen(cam: Camera, x: f64, y: f64) -> bool {
-    // A long text reaches into view from far beside it.
-    let m = 200.0 * cam.scale
+/// How many CSS pixels beside the screen symbols still stand: a long text reaches into view, and what is just outside
+/// keeps others away.
+pub const BESIDE: f64 = 200.0
+
+priv fn on_screen(cam: Camera, x: f64, y: f64, beside: f64) -> bool {
+    let m = beside * cam.scale
     x > -m && y > -m && x < cam.width.to_f64() * cam.scale + m && y < cam.height.to_f64() * cam.scale + m
 }
 
@@ -273,17 +280,25 @@ priv fn nearest(path: Path, x: f64, y: f64) -> f64 {
 /// The anchor at `p`, `up` metres above the ground or the sea, if it can be seen.
 pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> Option<Anchor> {
     if !owns(fit.clip, p) { return .None }
-    let level = d.stage.is_flat()
     let (u, v) = fit.to_world.apply(p.x, p.y)
     let at = bloodmap.tile.Pt { x: u, y: v }
-    let mat = if level && up == 0.0 { fit.mat } else { (if d.absolute { d.stage.level(at, up) } else { d.stage.above(w, at, up) }).after(fit.to_world) }
+    let .Some(here) = d.pose(w, fit, p, up) else { return .None }
+    let clear = d.air.clear(here.far)
+    if clear < FAINT || !on_screen(d.cam, here.x, here.y, d.beside) { return .None }
+    if !d.stage.is_flat() && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
+    let .Some(text) = (if d.text.by == (0.0, 0.0) { Option.Some(here) } else { d.pose(w, fit.slid(d.text.by), p, up) }) else { return .None }
+    let .Some(icon) = (if d.icon.by == d.text.by { Option.Some(text) } else { d.pose(w, fit.slid(d.icon.by), p, up) }) else { return .None }
+    .Some(Anchor { at: p, text, icon, clear, unit: fit.unit, cell: 0, flat: .None, seen: .None })
+}
+
+priv fn Desk.pose(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> Option<Pose> {
+    let (u, v) = fit.to_world.apply(p.x, p.y)
+    let at = bloodmap.tile.Pt { x: u, y: v }
+    let mat = if d.stage.is_flat() && up == 0.0 { fit.mat } else { (if d.absolute { d.stage.level(at, up) } else { d.stage.above(w, at, up) }).after(fit.to_world) }
     let far = mat.w(p.x, p.y)
     if far < 0.1 { return .None }
     let (x, y) = mat.apply(p.x, p.y)
-    let clear = d.air.clear(far)
-    if clear < FAINT || !on_screen(d.cam, x, y) { return .None }
-    if !level && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
-    .Some(Anchor { at: p, mat, x, y, far, clear, unit: fit.unit, cell: 0, flat: .None, seen: .None })
+    .Some(Pose { mat, x, y, far })
 }
 
 /// Every point the symbol of feature `f` stands at.
@@ -352,10 +367,10 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
                         .Some(a) => {
                             a.cell = cell
                             if seen {
-                                match move (if d.stage.is_flat() { project(line.view_of(), a.mat) } else { d.drawn(w, fit, line.view_of(), up) }) {
+                                match move (if d.stage.is_flat() { project(line.view_of(), a.text.mat) } else { d.drawn(w, fit.slid(d.text.by), line.view_of(), up) }) {
                                     .Some(path) => {
                                         // Pitch bends lengths, so find the anchor on the projected path again.
-                                        let at = nearest(path, a.x, a.y)
+                                        let at = nearest(path, a.text.x, a.text.y)
                                         a.seen = .Some(Road { path: move path, at })
                                     }
                                     .None => if !flat { continue }
@@ -383,15 +398,15 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
 pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloodmap.gfx.Mat3, f64) {
     let bearing = d.cam.bearing * std.f64.PI / 180.0
     let k = size * d.cam.scale
+    let p = a.pose(how)
     if how.lies {
         // Things shrink with distance, but only half as much as the ground does.
-        let grow = std.f64.clamp(0.5 + 0.5 * a.far, 0.0, 4.0)
+        let grow = std.f64.clamp(0.5 + 0.5 * p.far, 0.0, 4.0)
         let angle = if how.turns { turn } else { turn + bearing }
-        let mat = moved(a.mat, how.by, 1.0).after(bloodmap.gfx.place(a.at.x, a.at.y, angle, size * grow / a.unit))
-        return (mat, k * grow / a.far)
+        return (p.mat.after(bloodmap.gfx.place(a.at.x, a.at.y, angle, size * grow / a.unit)), k * grow / p.far)
     }
-    let grow = std.f64.clamp(0.5 + 0.5 / a.far, 0.0, 4.0)
-    (bloodmap.gfx.place(a.x + how.by.0, a.y + how.by.1, if how.turns { turn - bearing } else { turn }, k * grow), k * grow)
+    let grow = std.f64.clamp(0.5 + 0.5 / p.far, 0.0, 4.0)
+    (bloodmap.gfx.place(p.x, p.y, if how.turns { turn - bearing } else { turn }, k * grow), k * grow)
 }
 
 test "a path knows where it is" {

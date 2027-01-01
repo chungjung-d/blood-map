@@ -238,6 +238,13 @@ pub fn Camera.view_box(c: Camera) -> bloodmap.tile.Box2 {
     b
 }
 
+/// The same with `side` CSS pixels around the screen.
+pub fn Camera.box_beside(c: Camera, side: f64) -> bloodmap.tile.Box2 {
+    let b = bloodmap.tile.Box2.empty()
+    for p in c.ground_to(side, 0.0, FAR) { b = b.with(p) }
+    b
+}
+
 /// Whether convex outline `ring` and rectangle `b` overlap, by separating axes.
 priv fn overlaps(ring: Vec<bloodmap.tile.Pt>, b: bloodmap.tile.Box2) -> bool {
     let bounds = bloodmap.tile.Box2.empty()

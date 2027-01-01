@@ -154,8 +154,7 @@ pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, o
             .Extrusion => "fill-extrusion"
             _ => continue
         }
-        let by = if l.kind is .Extrusion { (0.0f64, 0.0f64) } else { shift_of(w, props, "$prefix-translate", cam) }
-        for s in w.sheets(l, shot) {
+        for s in w.plots(l, props, prefix, shot) {
             let src = w.on(s)
             let fit = s.fit
             for id in w.picked(s, l, shot, 200.0) {
@@ -172,7 +171,7 @@ pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, o
                                 let p = bloodmap.tile.Pt { x: u, y: v }
                                 let (a, b, far) = shot.stage.put(p, shot.stage.height(w, p))
                                 let size = if props.text("circle-pitch-scale", "map", 0, w.nowhere) == "viewport" { near } else { near / std.f64.max(far, 0.1) }
-                                if far > 0.1 && std.f64.hypot(a / far + by.0 * cam.scale - x, b / far + by.1 * cam.scale - y) <= size { hit = true }
+                                if far > 0.1 && std.f64.hypot(a / far - x, b / far - y) <= size { hit = true }
                             }
                         }
                         hit
@@ -182,8 +181,8 @@ pub fn World.features_at(w: World, cam0: Camera, x0: f64, y0: f64, reach: f64, o
                         // Where that is in the tile, and how many CSS pixels a tile unit is there.
                         let far = std.f64.max(fit.mat.w((g.x - fit.to_world.c) / fit.to_world.a, (g.y - fit.to_world.f) / fit.to_world.e), 0.1)
                         let unit = fit.unit
-                        let u = (g.x - fit.to_world.c) / fit.to_world.a - by.0 * far / unit
-                        let v = (g.y - fit.to_world.f) / fit.to_world.e - by.1 * far / unit
+                        let u = (g.x - fit.to_world.c) / fit.to_world.a
+                        let v = (g.y - fit.to_world.f) / fit.to_world.e
                         let slack = reach * far / unit
                         if u < fit.clip.x0 || v < fit.clip.y0 || u >= fit.clip.x1 || v >= fit.clip.y1 { continue }
                         if l.kind is .Fill {
