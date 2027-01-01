@@ -22,5 +22,9 @@ sleep 60
 "$adb" shell am start -W -S --ez tilted true org.bloodmap.example/.MainActivity
 sleep 45
 "$adb" exec-out screencap -p >android-tilted.png
+# Here the phone's fonts have to put letters together.
+"$adb" shell am start -W -S --es at 100.501,13.756 org.bloodmap.example/.MainActivity
+sleep 30
+"$adb" exec-out screencap -p >android-bangkok.png
 "$adb" logcat -d -t 400 >android-log.txt
 "$adb" emu kill
