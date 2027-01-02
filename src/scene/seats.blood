@@ -1,0 +1,231 @@
+/// Keeping labels where they are on the map while the camera moves.
+///
+/// Which labels there is room for hardly changes from one picture to the next, and finding out is most of the work with
+/// them. So while the camera moves, those that have a place keep it for a few pictures, each drawn where that is on the
+/// screen by then, as long as nothing new has come and the view is not far from the one they were chosen for. Once the
+/// camera rests they are chosen for just that view.
+namespace bloodmap.scene
+
+/// The symbols of one feature that have a place, and what it says, as a number of a phrase in the book.
+struct Seat { phrase: u32, origin: (u32, u32, u32), stands: Vec<Stand> }
+
+/// Where one of them stands, the line it follows, and what of it shows.
+struct Stand { at: bloodmap.tile.Pt, road: Option<Road>, ruling: Ruling }
+
+/// What labels are worked out for.
+struct Basis {
+    look: Camera
+    now: f64
+    /// The layers by serial number, and what their phrases were worked out for.
+    layers: Vec<(u64, Reading)>
+    /// The tiles there were, by source, in the order in which they take turns.
+    places: Map<str, Vec<Place>>
+    /// What the application had said, the edition of the letters, and the newest things there were; see `World.newest`.
+    said: u64
+    letters: u64
+    since: (u64, u64)
+}
+
+/// The symbols that have a place, by layer, when they got it, and the edition of the book. Nothing is there for layers of
+/// which all show, whatever they lie over.
+struct Seats { basis: Basis, book: u64, of: Vec<Option<Vec<Seat>>> }
+
+/// How far the edge of the view may be, in CSS pixels, from where it was: what was farther out than `AROUND` had no place.
+const STRIDE: f64 = 90.0
+
+/// For so many milliseconds nobody sees that labels come to lie over each other.
+const BRIEF: f64 = 45.0
+
+/// How many CSS pixels they may be off after that.
+const SLIGHT: f64 = 8.0
+
+/// How many CSS pixels are between what `a` and `b` see in the middle, and how many more between what they see at the
+/// edge of the view.
+fn strides(a: Camera, b: Camera) -> (f64, f64) {
+    let degree = b.world() / 360.0
+    let girth = std.f64.cos(std.f64.clamp(b.lat, -85.0, 85.0) * std.f64.PI / 180.0)
+    let pan = std.f64.hypot(turn(a.lng, b.lng) * degree, (b.lat - a.lat) * degree / girth)
+    let swing = (std.f64.abs(turn(a.bearing, b.bearing)) + std.f64.abs(b.pitch - a.pitch)) * std.f64.PI / 180.0 * b.distance()
+    (pan, swing + std.f64.abs(b.zoom - a.zoom) * 0.693 * std.num.max(b.width, b.height).to_f64() / 2.0)
+}
+
+/// Whether what one sees from `a` and from `b` is nearly the same.
+priv fn is_near(a: Camera, b: Camera) -> bool {
+    let there = Camera { lng: b.lng, lat: b.lat, zoom: b.zoom, bearing: b.bearing, pitch: b.pitch, altitude: b.altitude, ..a }
+    if there != b || std.f64.floor(a.zoom) != std.f64.floor(b.zoom) { return false }
+    let (pan, bend) = strides(a, b)
+    pan + bend <= STRIDE
+}
+
+/// Whether all of `some` are among `all`, which is in the same order.
+priv fn are_among(some: Vec<Place>, all: Vec<Place>) -> bool {
+    let at: u64 = 0
+    for p in some {
+        while at < all.len() && (all[at].id != p.id || all[at].part != p.part || all[at].key != p.key) { at += 1 }
+        if at == all.len() { return false }
+        at += 1
+    }
+    true
+}
+
+/// Notes what the labels of `layers` in the picture that `on` shows are worked out for.
+fn World.basis(w: World, on: Stage, layers: Vec<u64>) -> Basis {
+    let out = Basis { look: on.cam, now: w.now, layers: [], places: Map.new(), said: w.said, letters: w.letters_edition, since: w.newest() }
+    for i in layers {
+        let l = w.style.layers[i]
+        out.layers.push((l.serial, w.reading(l, on.cam)))
+        if !out.places.contains(l.source) { out.places.insert(l.source.clone(), in_turn(w.places(l.source, on))) }
+    }
+    out
+}
+
+/// Whether nothing is new since then, and what `on` shows nearly the same or, unless it has to be all, a `part` of it.
+fn World.is_as_before(w: World, s: Basis, on: Stage, layers: Vec<u64>, part: bool) -> bool {
+    let cam = if part && s.look.width > on.cam.width { on.cam.grown((s.look.width - on.cam.width) / 2) } else { on.cam }
+    if s.layers.len() != layers.len() || s.said != w.said || s.letters != w.letters_edition || !is_near(s.look, cam) { return false }
+    for k in 0..layers.len() {
+        let l = w.style.layers[layers[k]]
+        if s.layers[k].0 != l.serial || s.layers[k].1 != w.reading(l, on.cam) { return false }
+    }
+    let same = true
+    s.places.for_each { source, all =>
+        if same {
+            let now = in_turn(w.places(source, on))
+            if (!part && now.len() != all.len()) || !are_among(now, all) || w.has_news(source, now, s.since) { same = false }
+        }
+    }
+    same
+}
+
+/// Whether the symbols of `layers` may keep their places in the picture that `on` shows of what `cam` sees, `before` being
+/// the view before.
+fn World.keeps(w: World, seats: Option<Seats>, cam: Camera, on: Stage, layers: Vec<u64>, before: Option<Last>) -> bool {
+    let .Some(s) = seats else { return false }
+    // Whoever does not move looks more closely.
+    if before is .Some(l) { if l.cam == cam || w.now - l.now > SETTLES { return false } } else { return false }
+    let time = w.now - s.basis.now
+    if time < 0.0 || w.marks.rooms || s.book != w.book.edition { return false }
+    if time > BRIEF {
+        let (pan, bend) = strides(s.basis.look, on.cam)
+        // What is near moves faster than what is far.
+        let slant = if on.ball.is_some() { 0.5 } else { std.f64.sin(std.f64.min(on.cam.pitch, 90.0) * std.f64.PI / 180.0) * 0.5 }
+        if bend + pan * slant > SLIGHT { return false }
+    }
+    w.is_as_before(s.basis, on, layers, false)
+}
+
+/// The symbols of `seat` as they are seen now.
+priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
+    let place = d.places[seat.origin.0.to_u64()]
+    let .Some(tile) = w.tiles.get_view(place.key) else { return .None }
+    let src = tile.layers[seat.origin.1.to_u64()]
+    let f = seat.origin.2.to_u64()
+    let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
+    let up = d.height.at(d.cam.zoom, f, src)
+    let anchors: Vec<Anchor> = []
+    for s in seat.stands {
+        let found = if s.road is .Some(r) { d.strung(w, fit, s.at, up, r.path, r.at) } else { d.anchor(w, fit, s.at, up) }
+        if move found is .Some(a) {
+            a.told = .Some(s.ruling)
+            anchors.push(move a)
+        }
+    }
+    if anchors.is_empty() { return .None }
+    let said = w.phrase_at(seat.phrase, [])
+    let (sign, homeless) = w.outfit(d, said, f, src)
+    .Some(d.made(seat.phrase, seat.origin, src, fit, place, anchors, [], sign, homeless))
+}
+
+/// The symbols of `layers`, given bottom to top, by layer, like `World.place_labels`, where the last picture had them.
+fn World.keep_labels(w: World, shot: Shot, layers: Vec<u64>, s: Seats) -> Map<u64, Inked> needs { std.tasks.Tasks } {
+    let order: Vec<u64> = [k for k in 0..layers.len()]
+    let all = std.tasks.par_map_dynamic(order.view_of(), 1, { k =>
+        let l = w.style.layers[layers[k]]
+        let .Some(seats) = s.of[k] else { return match move w.prepare(l, shot.stage, shot.air, false, true) { .Placed { ink, .. } => ink, _ => Inked.new() } }
+        let d = w.desk(l, shot.stage, shot.air)
+        let some: Vec<Ready> = Vec.with_capacity(seats.len())
+        for seat in seats { if move reseated(w, d, seat) is .Some(r) { some.push(move r) } }
+        let order = order_of(d, w.nowhere)
+        let ink = Inked.new()
+        settle(w, some, [], d, order, mut Rulings.new(false), mut Taken.new(1.0, 1.0, 0.0), mut ink)
+        if order is .Down { ink.downwards(shot.height) } else { ink }
+    })
+    let out: Map<u64, Inked> = Map.new()
+    for k in 0..layers.len() { out.insert(layers[k], std.mem.replace(mut all[k], Inked.new())) }
+    out
+}
+
+/// A world with labels along lines, and on one of some `sides` of points. All letters of them are there.
+priv fn signposts(data: str, sides: str) -> World fails { std.Malformed, std.json.Bad } {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"roads","type":"symbol","source":"g","filter":["==",["geometry-type"],"LineString"],"layout":{"symbol-placement":"line","symbol-spacing":80,"text-field":"aab","text-font":["A"]}},
+        {"id":"towns","type":"symbol","source":"g","filter":["==",["geometry-type"],"Point"],"layout":{"text-field":["get","name"],"text-font":["A"],"text-variable-anchor":SIDES,"text-radial-offset":1}}]}"##.replace("SIDES", sides))) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(move style)
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(data)?))
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    w
+}
+
+/// What `cam` sees of it.
+priv fn World.shot_of(w: World, cam: Camera) -> Shot {
+    let stage = w.stage(cam)
+    w.lay_out(mut stage, [0, 1])
+    let air = w.air(stage)
+    Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: cam.width.to_f64(), height: cam.height.to_f64(), air, above: false }
+}
+
+/// Where the middle of each letter of `of` is, which way is right for it, and how large it is.
+priv fn letters_in(w: World, of: Map<u64, Inked>) -> Vec<f64> {
+    let list = bloodmap.gfx.List.new(300, 200)
+    for i in [0u64, 1] { if of.get_view(i) is .Some(mine) { w.draw_labels(mine, mut list) } }
+    let out: Vec<f64> = []
+    for c in list.cmds { if c is .Glyph { inv, bounds: b, scale, .. } { for v in [(b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, inv.a, inv.b, scale] { out.push(v) } } }
+    out
+}
+
+test "labels that keep their places are where those would be that are placed anew" {
+    let w = signposts(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"name":"ab"},"geometry":{"type":"Point","coordinates":[0,0.001]}},
+        {"type":"Feature","properties":{"name":"ba"},"geometry":{"type":"Point","coordinates":[0.0002,0.001]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[-0.01,-0.001],[0,-0.0012],[0.01,-0.001]]}}]}"#, "[\"left\",\"right\"]")?
+    provide { std.tasks.Tasks.Deterministic } {
+        for pitch in [0.0f64, 50.0] {
+            let cam = Camera { lng: 0.0, lat: 0.0, zoom: 14.2, pitch, width: 300, height: 200 }
+            w.rehearse(cam)
+            let (_, seats) = w.seat_labels(w.shot_of(cam), [0, 1], true)
+            let .Some(s) = seats else { fail std.Malformed { at: 1 } }
+            // Two towns side by side, and the road.
+            assert (if s.of[1] is .Some(some) { some.len() } else { 0 }) == 2 && (if s.of[0] is .Some(some) { some.len() } else { 0 }) == 1
+            let next = w.shot_of(Camera { lng: 0.0003, zoom: 14.21, bearing: 3.0, ..cam })
+            let (kept, anew) = (letters_in(w, w.keep_labels(next, [0, 1], s)), letters_in(w, w.place_labels(next, [0, 1])))
+            assert kept.len() == anew.len() && kept.len() > 50
+            for i in 0..kept.len() { assert std.f64.abs(kept[i] - anew[i]) < 1.0e-6 }
+        }
+    }
+}
+
+test "labels keep their places for a few pictures while the camera moves, and are placed anew when it rests" {
+    // Side by side there is room for both, but not from farther away.
+    let w = signposts(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"name":"aaaa"},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","properties":{"name":"bbbb"},"geometry":{"type":"Point","coordinates":[0,0.00055]}}]}"#, "[\"left\"]")?
+    let stock = Stock.new()
+    let letters: Vec<u64> = []
+    let owed: Vec<f64> = []
+    provide { std.tasks.Tasks.Deterministic } {
+        for (now, zoom) in [(1000.0f64, 15.0f64), (1016.0, 14.98), (1032.0, 14.9), (1048.0, 14.8), (1064.0, 14.7), (1080.0, 14.6), (1096.0, 14.5), (1112.0, 14.45), (1128.0, 14.45)] {
+            let cam = Camera { lng: 0.0, lat: 0.0, zoom, width: 300, height: 200 }
+            w.now = now
+            w.rehearse_on(cam, stock)
+            let before = stock.turn_to(cam, now)
+            letters.push(letters_in(w, w.labels_on(cam, w.shot_of(cam), [0, 1], before, mut stock)).len() / 5)
+            owed.push(stock.owing() ?? 0.0)
+            // By then there is room for one of them only.
+            if zoom == 14.8 { assert letters_in(w, w.place_labels(w.shot_of(cam), [0, 1])).len() / 5 == 4 }
+        }
+    }
+    assert letters == [8, 8, 8, 8, 4, 4, 4, 4, 4]
+    assert owed == [0.0, 0.0, 1152.0, 1168.0, 0.0, 1200.0, 1216.0, 0.0, 0.0]
+}

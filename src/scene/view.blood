@@ -332,12 +332,15 @@ pub fn nearby(t: bloodmap.tile.Tile, at: u64, l: bloodmap.style.Layer, view: blo
 pub struct Sheet { pub key: str, pub layer: u64, pub fit: Fit }
 
 /// Everything style layer `l` draws from.
-pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet> {
-    let out: Vec<Sheet> = []
-    for p in w.places(l.source, shot.stage) {
+pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet> { if shot.stage.laid_out(l.source) is .Some(all) { w.sheets_of(all, l, shot, (0.0, 0.0)) } else { w.sheets_of(w.places(l.source, shot.stage), l, shot, (0.0, 0.0)) } }
+
+/// The same at `places`, moved by so many CSS pixels.
+priv fn World.sheets_of(w: World, places: Vec<Place>, l: bloodmap.style.Layer, shot: Shot, by: (f64, f64)) -> Vec<Sheet> {
+    let out: Vec<Sheet> = Vec.with_capacity(places.len())
+    for p in places {
         let .Some(tile) = w.tiles.get_view(p.key) else { continue }
         let .Some(layer) = source_layer(tile, l.source_layer) else { continue }
-        out.push(Sheet { key: p.key.clone(), layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen) })
+        out.push(Sheet { key: p.key.clone(), layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen).slid(by) })
     }
     out
 }
@@ -345,7 +348,7 @@ pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet>
 /// The same, where its `*-translate` puts them.
 pub fn World.plots(w: World, l: bloodmap.style.Layer, props: Props, prefix: str, shot: Shot) -> Vec<Sheet> {
     let by = slide_of(w, props, "$prefix-translate", shot.cam)
-    [Sheet { key: s.key.clone(), layer: s.layer, fit: s.fit.slid(by) } for s in w.sheets(l, shot)]
+    if shot.stage.laid_out(l.source) is .Some(all) { w.sheets_of(all, l, shot, by) } else { w.sheets_of(w.places(l.source, shot.stage), l, shot, by) }
 }
 
 /// What `l` draws of `s`, reaching `by` CSS pixels beyond the screen.

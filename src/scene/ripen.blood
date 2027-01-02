@@ -126,7 +126,7 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
             done += 20 + points
             let .Some(i) = w.style.layers.find_index({ l => l.serial == serial }) else { continue }
             let l = w.style.layers[i]
-            if telling.contains(i) { w.rehearse_for(stage, air, [i]) }
+            if telling.contains(i) { let _ = w.rehearse_for(stage, air, [i]) }
             // Layers that come into view before other tiles do would all do so at once.
             let last = if w.source(g.source) is .Some(s) { if g.id.z >= s.max_zoom { 24.0 } else { g.id.z.to_f64() + 1.0 } } else { 0.0 }
             if l.min_zoom >= last || l.max_zoom <= stage.cam.zoom { continue }

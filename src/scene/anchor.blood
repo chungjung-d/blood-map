@@ -141,6 +141,10 @@ pub struct Anchor {
     /// The line on the ground, in tile units, and on screen.
     flat: Option<Road>
     seen: Option<Road>
+    /// Which of the lines of its symbol that is, and how far along it the place is.
+    along: Option<(u32, f64)> = .None
+    /// What was decided about it, if that is so already.
+    told: Option<Ruling> = .None
 }
 
 pub fn Anchor.pose(a: Anchor, how: Stance) -> Pose { if how.icon { a.icon } else { a.text } }
@@ -325,7 +329,12 @@ priv fn pieces_in(line: [bloodmap.tile.Pt], box: bloodmap.tile.Box2) -> Vec<Vec<
             continue
         }
         let goes_on = if last is .Some(p) { p.x == a.x && p.y == a.y } else { false }
-        if goes_on { out[out.len() - 1].push(b) } else { out.push([a, b]) }
+        if !goes_on {
+            let piece: Vec<bloodmap.tile.Pt> = Vec.with_capacity(line.len() + 1 - i)
+            piece.push(a)
+            out.push(move piece)
+        }
+        out[out.len() - 1].push(b)
         last = .Some(b)
     }
     out
@@ -429,14 +438,39 @@ pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, 
     out
 }
 
-/// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them. Data
-/// that comes in one piece is looked at in `cells` to a side, as if it were cut into tiles.
-pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, fit: Fit, up: f64, row: Row, cells: f64) -> Vec<Anchor> {
-    let out: Vec<Anchor> = []
-    let feature = src.features[f]
-    // The line is only looked at the way it is used.
+/// The anchor at `p`, which is `s` along `path`, if it can be seen. The line is only looked at the way it is used.
+fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: Path, s: f64) -> Option<Anchor> {
+    let .Some(a) = d.anchor(w, fit, p, up) else { return .None }
     let flat = d.text.lies || d.icon.lies
-    let seen = !d.text.lies || !d.icon.lies
+    if !d.text.lies || !d.icon.lies {
+        let m = a.text.mat
+        let found = if d.stage.is_flat() { project(path, s, { q => (m.a * q.x + m.b * q.y + m.c, m.d * q.x + m.e * q.y + m.f, m.w(q.x, q.y)) }) } else {
+            let slid = fit.slid(d.text.by)
+            project(path, s, { q =>
+                let (u, v) = slid.to_world.apply(q.x, q.y)
+                let p = bloodmap.tile.Pt { x: u, y: v }
+                d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
+            })
+        }
+        match move found {
+            .Some((path, part)) => {
+                // Pitch bends lengths, so find the anchor on the projected path again.
+                let at = nearest(path, a.text.x, a.text.y, part)
+                a.seen = .Some(Road { path: move path, at })
+            }
+            .None => if !flat { return .None }
+        }
+    }
+    if flat { a.flat = .Some(Road { path: path.clone(), at: s }) }
+    .Some(a)
+}
+
+/// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them,
+/// and the lines they are on. Data that comes in one piece is looked at in `cells` to a side, as if it were cut into tiles.
+pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, fit: Fit, up: f64, row: Row, cells: f64) -> (Vec<Anchor>, Vec<Path>) {
+    let out: Vec<Anchor> = []
+    let paths: Vec<Path> = []
+    let feature = src.features[f]
     let boxes: Vec<(u64, bloodmap.tile.Box2)> = []
     if cells <= 1.0 { boxes.push((0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })) } else {
         let side = src.extent / cells
@@ -461,39 +495,20 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
             let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
             for line in runs {
                 let .Some(path) = Path.new(line.view_of()) else { continue }
+                let before = out.len()
                 for (p, s) in stations(path, line[0], row, box) {
                     if !owns(box, p) { continue }
-                    match move d.anchor(w, fit, p, up) {
-                        .Some(a) => {
-                            a.cell = cell
-                            if seen {
-                                let m = a.text.mat
-                                let slid = fit.slid(d.text.by)
-                                match move (if d.stage.is_flat() { project(path, s, { q => (m.a * q.x + m.b * q.y + m.c, m.d * q.x + m.e * q.y + m.f, m.w(q.x, q.y)) }) } else {
-                                    project(path, s, { q =>
-                                        let (u, v) = slid.to_world.apply(q.x, q.y)
-                                        let p = bloodmap.tile.Pt { x: u, y: v }
-                                        d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
-                                    })
-                                }) {
-                                    .Some((path, part)) => {
-                                        // Pitch bends lengths, so find the anchor on the projected path again.
-                                        let at = nearest(path, a.text.x, a.text.y, part)
-                                        a.seen = .Some(Road { path: move path, at })
-                                    }
-                                    .None => if !flat { continue }
-                                }
-                            }
-                            if flat { a.flat = .Some(Road { path: path.clone(), at: s }) }
-                            out.push(move a)
-                        }
-                        .None => ()
+                    if move d.strung(w, fit, p, up, path, s) is .Some(a) {
+                        a.cell = cell
+                        a.along = .Some((paths.len().to_u32(), s))
+                        out.push(move a)
                     }
                 }
+                if out.len() > before { paths.push(move path) }
             }
         }
     }
-    out
+    (out, paths)
 }
 
 /// How much larger than the ground something that lies on it is drawn: it shrinks with distance, but only half

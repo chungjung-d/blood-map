@@ -27,8 +27,8 @@ pub struct Held { pub space: Space, pub strict: bool, pub party: u32 = 0 }
 pub struct Tried { pub space: Space, pub shown: bool }
 
 /// Those who ask for room are of `party`. When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
-/// looked at.
-pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub party: u32 = 0, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
+/// looked at. `seats` says who was given room, if that is asked for and can be said.
+pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub party: u32 = 0, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [], seats: Option<Vec<Seat>> = .None }
 
 /// A screen of this size. What has no part within `beside` pixels of it finds no room at all.
 pub fn Taken.new(width: f64, height: f64, beside: f64) -> Taken {

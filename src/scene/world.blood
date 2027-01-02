@@ -79,6 +79,8 @@ pub struct World {
     letters_edition: u64
     /// What labels say, as far as that has been rehearsed.
     pub book: Book
+    /// The last view whose labels had all their letters.
+    learnt: Option<Basis>
     /// The colours of hills, as far as they have been worked out before.
     pub tints: Tints
     /// An empty layer for evaluating properties that belong to no feature.
@@ -115,6 +117,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         said: 0,
         letters_edition: 0,
         book: Book.new(),
+        learnt: .None,
         tints: Tints.new(),
         local: true,
         eastern: false,

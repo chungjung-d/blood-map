@@ -3,11 +3,13 @@ namespace bloodmap.scene
 
 /// The part of segment `a`-`b` inside `box`, by Liang-Barsky.
 pub fn trimmed(box: bloodmap.tile.Box2, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> Option<(bloodmap.tile.Pt, bloodmap.tile.Pt)> {
+    // Most are inside altogether.
+    if a.x >= box.x0 && a.x <= box.x1 && a.y >= box.y0 && a.y <= box.y1 && b.x >= box.x0 && b.x <= box.x1 && b.y >= box.y0 && b.y <= box.y1 { return .Some((a, b)) }
     let dx = b.x - a.x
     let dy = b.y - a.y
     let t0 = 0.0
     let t1 = 1.0
-    let sides: Vec<(f64, f64)> = [(-dx, a.x - box.x0), (dx, box.x1 - a.x), (-dy, a.y - box.y0), (dy, box.y1 - a.y)]
+    let sides: [(f64, f64); 4] = [(-dx, a.x - box.x0), (dx, box.x1 - a.x), (-dy, a.y - box.y0), (dy, box.y1 - a.y)]
     for (p, q) in sides {
         if p == 0.0 {
             if q < 0.0 { return .None }

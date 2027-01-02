@@ -164,6 +164,9 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 - A picture on a screen that shows 120 a second has 8 ms. So what takes longer is done a millisecond at a time between
   pictures (`scene/ripen.blood`): a tile that comes is not seen before all that the card keeps of it is there, and shapes that
   a picture would be late for come with one of the next.
+- While the map moves, labels keep the places that they have for up to 45 milliseconds, and longer if they hardly move against
+  each other (`scene/seats.blood`). What decides which labels there are goes into what these are compared by, or a change
+  comes late.
 - In shaders nothing is asked about neighbouring pixels (`dFdx`, `texture` with smaller copies) after a `discard`. What
   comes of that differs from card to card.
 - On a globe and on hills the card draws what is flat aside, as one picture from above, and `card/ground.blood` shows that

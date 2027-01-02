@@ -248,7 +248,7 @@ pub fn draw_loop(
         e.tick(now + 1.0)
         if !cards.is_empty() {
             e.trim(c)
-            e.world.rehearse(c)
+            cards[0].rehearse(mut e.world, c)
             let needs = e.wants(c)
             let waiting = needs.count({ n => !n.idle })
             if !needs.is_empty() { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }

@@ -26,6 +26,9 @@ fn Stage.enter(s: Stage) -> bool needs { Mac, Desk } {
     false
 }
 
+/// The same as `Painter.rehearse`.
+pub fn Stage.rehearse(s: Stage, mut w: bloodmap.scene.World, cam: bloodmap.scene.Camera) needs { std.tasks.Tasks } { s.painter.rehearse(mut w, cam) }
+
 /// Draws `w` as `cam` sees it, on `paper` where there is nothing, and keeps that until the next time.
 pub fn Stage.draw(mut s: Stage, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) needs { std.tasks.Tasks, Gl, Mac, Desk } fails { Trouble } {
     if !s.enter() { fail Trouble { what: "the context of OpenGL is gone" } }
