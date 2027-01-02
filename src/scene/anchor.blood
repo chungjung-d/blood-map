@@ -81,28 +81,41 @@ priv fn Path.way(p: Path, i: u64) -> bloodmap.tile.Pt {
     bloodmap.tile.Pt { x: (b.x - a.x) / len, y: (b.y - a.y) / len }
 }
 
-/// `line` on screen, measured. `.None` when it reaches behind the camera.
-priv fn project(line: [bloodmap.tile.Pt], mat: bloodmap.gfx.Mat3) -> Option<Path> {
-    let pts: Vec<bloodmap.tile.Pt> = []
-    for q in line {
-        if mat.w(q.x, q.y) < 0.1 { return .None }
-        let (x, y) = mat.apply(q.x, q.y)
-        pts.push(bloodmap.tile.Pt { x, y })
-    }
-    Path.new(pts.view_of())
-}
+/// Nothing is shown that is nearer to the camera than this, the centre being 1 away.
+const NEAREST: f64 = 0.1
 
-/// The same over ground that is not level.
-priv fn Desk.drawn(d: Desk, w: World, fit: Fit, line: [bloodmap.tile.Pt], up: f64) -> Option<Path> {
+/// What of `path` is before the camera around the place `s` along it, as it is on screen, and how much of that comes
+/// before the place, from 0 to 1. `put` says where a point is on screen, times how far away it is, and how far away.
+priv fn project(path: Path, s: f64, put: bloodmap.tile.Pt -> (f64, f64, f64)) -> Option<(Path, f64)> {
     let pts: Vec<bloodmap.tile.Pt> = []
-    for q in line {
-        let (u, v) = fit.to_world.apply(q.x, q.y)
-        let p = bloodmap.tile.Pt { x: u, y: v }
-        let (x, y, far) = d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
-        if far < 0.1 { return .None }
-        pts.push(bloodmap.tile.Pt { x: x / far, y: y / far })
+    let (from, to) = (0.0f64, 0.0f64)
+    let last: (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..path.pts.len() {
+        let here = put(path.pts[i])
+        if i > 0 && (last.2 < NEAREST) != (here.2 < NEAREST) {
+            let t = (NEAREST - last.2) / (here.2 - last.2)
+            let at = path.at[i - 1] + (path.at[i] - path.at[i - 1]) * t
+            let edge = bloodmap.tile.Pt { x: (last.0 + (here.0 - last.0) * t) / NEAREST, y: (last.1 + (here.1 - last.1) * t) / NEAREST }
+            if here.2 < NEAREST {
+                pts.push(edge)
+                to = at
+                // What comes after that is another piece, and the one before is the right one if it has the place.
+                if s <= at { break }
+            } else {
+                if s < at { return .None }
+                pts = [edge]
+                from = at
+            }
+        }
+        if here.2 >= NEAREST {
+            pts.push(bloodmap.tile.Pt { x: here.0 / here.2, y: here.1 / here.2 })
+            to = path.at[i]
+        }
+        last = here
     }
-    Path.new(pts.view_of())
+    if s > to { return .None }
+    let .Some(seen) = Path.new(pts.view_of()) else { return .None }
+    .Some((seen, (s - from) / (to - from)))
 }
 
 /// The line a symbol follows, and how far along it the symbol is.
@@ -447,17 +460,24 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
             let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
             for line in runs {
                 let .Some(path) = Path.new(line.view_of()) else { continue }
-                let total = path.at[path.at.len() - 1]
                 for (p, s) in stations(path, line[0], row, box) {
                     if !owns(box, p) { continue }
                     match move d.anchor(w, fit, p, up) {
                         .Some(a) => {
                             a.cell = cell
                             if seen {
-                                match move (if d.stage.is_flat() { project(line.view_of(), a.text.mat) } else { d.drawn(w, fit.slid(d.text.by), line.view_of(), up) }) {
-                                    .Some(path) => {
+                                let m = a.text.mat
+                                let slid = fit.slid(d.text.by)
+                                match move (if d.stage.is_flat() { project(path, s, { q => (m.a * q.x + m.b * q.y + m.c, m.d * q.x + m.e * q.y + m.f, m.w(q.x, q.y)) }) } else {
+                                    project(path, s, { q =>
+                                        let (u, v) = slid.to_world.apply(q.x, q.y)
+                                        let p = bloodmap.tile.Pt { x: u, y: v }
+                                        d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
+                                    })
+                                }) {
+                                    .Some((path, part)) => {
                                         // Pitch bends lengths, so find the anchor on the projected path again.
-                                        let at = nearest(path, a.text.x, a.text.y, s / total)
+                                        let at = nearest(path, a.text.x, a.text.y, part)
                                         a.seen = .Some(Road { path: move path, at })
                                     }
                                     .None => if !flat { continue }
@@ -548,4 +568,14 @@ test "a polygon as thin as a hair is looked through in a moment" {
     l.end_part()
     let p = deepest(l, (0, 1), 1.0)
     assert p.x > 0.0 && p.x < 1.0e9
+}
+
+test "a line that goes on behind the camera is followed as far as there" {
+    let .Some(path) = Path.new([bloodmap.tile.Pt { x: 0.0, y: 0.0 }, bloodmap.tile.Pt { x: 25.0, y: 0.0 }, bloodmap.tile.Pt { x: 50.0, y: 0.0 }]) else { fail std.Malformed { at: 0 } }
+    // It is behind the camera from 10.8 to 39.2.
+    let put: fn(bloodmap.tile.Pt) -> (f64, f64, f64) = { q => (q.x, 0.0, std.f64.abs(q.x - 25.0) / 12.0 - 13.0 / 12.0) }
+    let .Some((first, part)) = project(path, 5.4, { q => put(q) }) else { fail std.Malformed { at: 1 } }
+    let .Some((_, end)) = project(path, 50.0, { q => put(q) }) else { fail std.Malformed { at: 2 } }
+    assert std.f64.abs(first.pts[first.pts.len() - 1].x - 108.0) < 0.01 && std.f64.abs(part - 0.5) < 1.0e-6 && end == 1.0
+    assert project(path, 20.0, { q => put(q) }).is_none() && project(path, 38.0, { q => put(q) }).is_none()
 }

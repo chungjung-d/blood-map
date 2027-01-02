@@ -243,3 +243,20 @@ test "a piece of a picture lies on whole texels, one at least" {
     let (whole, in_x, in_y) = spot_of(bloodmap.gfx.Texels { x: 3.0, y: 2.0, w: 4.0, h: 5.0 })
     assert (whole.x, whole.y, whole.w, whole.h) == (3, 2, 4, 5) && (in_x, in_y) == (0.0, 0.0)
 }
+
+test "the top of a pattern is on the right of its line" {
+    provide { std.tasks.Tasks.Deterministic, Cpu } {
+        // Red above green, on a line to the right of the screen and on one to the left.
+        let assets = bloodmap.gfx.Assets.new()
+        assets.textures.push(bloodmap.gfx.Texture { w: 1, h: 2, px: [0xff0000ff, 0xff00ff00] })
+        for (from, to, upper) in [(0.0f64, 20.0f64, 0xff00ff00u32), (20.0, 0.0, 0xff0000ff)] {
+            let l = bloodmap.gfx.List.new(20, 20)
+            let p = pen(boxed(0.0, 0.0, 20.0, 20.0))
+            p.stroke(mut l, [at(from, 10.0), at(to, 10.0)], bloodmap.gfx.Stroke { half: 8.0, cap: .Butt, join: .Miter })
+            for (x, d) in [(from, 0.0f64), (to, 20.0)] { l.path.push(bloodmap.gfx.Step { x, y: 10.0, d, row: 10.0, reach: 8.0 }) }
+            l.cmds.push(.Along { from: 0, to: l.mark(), steps: 0, end: 2, inv: bloodmap.gfx.IDENTITY, half: 8.0, blur: 0.0, strip: .Picture { texture: 0, src: bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: 1.0, h: 2.0 }, per: 1.0, ink: 0 }, opacity: 1.0 })
+            let f = bloodmap.gfx.Renderer.draw(l, assets)
+            assert f.px[4 * 20 + 10] == upper && f.px[16 * 20 + 10] == 0xff00ffff - (upper & 0xffffff)
+        }
+    }
+}

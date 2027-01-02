@@ -257,7 +257,7 @@ void main() {
     ink = tint * (full * clear());
     if (S[0].w == 1.0 && strip.x > 0.0) {
         float u = (start + way.x) * strip.x;
-        vec4 t = look(src, vec2(u - floor(u / src.z) * src.z, src.w * 0.5 * (1.0 + s / max(size.x + size.y, 1e-6))), true);
+        vec4 t = look(src, vec2(u - floor(u / src.z) * src.z, src.w * 0.5 * (1.0 - s / max(size.x + size.y, 1e-6))), true); // its top is on the right of the line
         ink *= strip.y > 0.0 ? vec4(drawn(t.a)) : t;
     } else if (S[0].w == 2.0) {
         ink *= shade(clamp((start + way.x) / max(strip.z, 1e-6), 0.0, 1.0));
