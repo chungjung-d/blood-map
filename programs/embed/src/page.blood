@@ -28,7 +28,9 @@ pub struct Page {
     here: Map<str, Result<Vec<u8>, str>>
     /// Addresses the host is busy with.
     asked: Set<str>
+    /// What the view `wanted` lacks.
     todo: Vec<bloodmap.host.Need>
+    wanted: bloodmap.scene.Camera
     /// The view that `todo` is for, and when that was worked out. Nothing once the map has changed since.
     sure: Option<(bloodmap.scene.Camera, f64)>
     /// What time the host said it was.
@@ -66,6 +68,8 @@ const STEADY: f64 = 500.0
 /// How long to wait before asking again, at first and at most, in milliseconds.
 const FIRST_PAUSE: f64 = 1000.0
 const LAST_PAUSE: f64 = 30_000.0
+/// Who moves the map after so many milliseconds is back, and perhaps the network is too.
+const AWAY: f64 = 3000.0
 
 /// How many bytes of tiles stay that are not on screen: phones do not have much to spare.
 const ROOM: u64 = 67_108_864
@@ -124,6 +128,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         here: Map.new()
         asked: Set.new()
         todo: []
+        wanted: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, width: 1, height: 1, zoom: 0.0 }
         sure: .None
         clock: 0.0
         seen: (0.0, 0.0, 0.0)
@@ -228,7 +233,8 @@ priv fn Page.is_time(mut p: Page, lacks: bool, now: f64) -> bool {
         p.pause = std.f64.min(p.pause * 2.0, LAST_PAUSE)
         return true
     }
-    if lacks { p.again = .Some(now + p.pause) } else { p.pause = FIRST_PAUSE }
+    // What was asked for again may be lacking once more.
+    if lacks { p.again = .Some(now + p.pause) } else if p.todo.is_empty() { p.pause = FIRST_PAUSE }
     false
 }
 
@@ -237,6 +243,8 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
     p.clock = now
     let fresh: Vec<str> = []
     if std.mem.take(mut p.engine) is .Some(e) {
+        let here = (p.cam.lng, p.cam.lat, p.cam.zoom)
+        if here != p.seen && now - p.since > AWAY && p.again.is_some() { p.again = .Some(now) }
         if p.is_time(e.is_lacking(), now) {
             e.retry()
             p.sure = .None
@@ -246,7 +254,6 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
             p.engine = .Some(move e)
             return ""
         } }
-        let here = (p.cam.lng, p.cam.lat, p.cam.zoom)
         e.rushes = now - p.since < STEADY && (e.rushes || here != p.seen)
         if here != p.seen {
             p.seen = here
@@ -254,6 +261,7 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
         }
         p.sure = .Some((p.cam, now))
         p.todo = e.wants(p.cam)
+        p.wanted = p.cam
         for n in p.todo { for u in p.sources_of(n) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
         if p.here.len() > LEFT {
@@ -332,7 +340,7 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) -> bool need
     let .Some(e) = std.mem.take(mut p.engine) else { return false }
     let cam = p.cam.grown(margin)
     e.world.hurry()
-    e.trim(cam)
+    e.trim(cam, p.wanted)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
     e.world.recompose(cam, mut p.list)
@@ -367,7 +375,7 @@ pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tas
     let .Some(e) = std.mem.take(mut p.engine) else { return }
     let cam = p.cam.grown(margin)
     e.world.hurry()
-    e.trim(cam)
+    e.trim(cam, p.wanted)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
     e.world.recompose(cam, mut p.list)
@@ -401,7 +409,7 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
     let .Some(e) = std.mem.take(mut p.engine) else { return }
     let cam = p.cam.grown(margin)
     e.world.gentle = true
-    e.trim(cam)
+    e.trim(cam, p.wanted)
     e.tick(now + 1.0)
     e.world.rehearse_on(cam, p.stock)
     e.world.order(cam, paper(e.world.roundness(cam)), mut p.stock, mut p.orders)
@@ -420,7 +428,7 @@ pub fn Page.paint(mut p: Page, now: f64, margin: u64, into: u32, waste: [u32] ->
     let .Some(e) = std.mem.take(mut p.engine) else { return "there is no map" }
     let cam = p.cam.grown(margin)
     e.world.gentle = true
-    e.trim(cam)
+    e.trim(cam, p.wanted)
     e.tick(now + 1.0)
     if p.cards.is_empty() { p.cards.push(bloodmap.gl.Painter.new(true, 4)) }
     p.cards[0].rehearse(mut e.world, cam)
@@ -459,8 +467,8 @@ pub struct State {
     open: bool
     waiting: u64
     moving: bool
-    /// In how many milliseconds there should be a better picture than the last one, which was made in a hurry. 0 if it
-    /// is as good as it can be.
+    /// In how many milliseconds there is something to do even if nothing happens: to draw a better picture than the last
+    /// one, which was made in a hurry, or to ask again for what the network did not deliver. 0 if there is nothing.
     due: f64
     credit: str
     trouble: str
@@ -478,6 +486,10 @@ pub fn Page.state(p: Page) -> State {
         let owing = if p.cards.is_empty() { p.stock.owing() } else { p.cards[0].owing() }
         if owing is .Some(at) { s.due = std.f64.max(at - p.clock, 0.0) }
         s.moving = e.world.is_restless() || e.next_picture().is_some() || (owing.is_some() && s.due == 0.0)
+        if p.again is .Some(t) {
+            let pause = std.f64.max(t - p.clock, 1.0)
+            s.due = if s.due > 0.0 { std.f64.min(s.due, pause) } else { pause }
+        }
         s.credit = e.world.style.credits()
         s.notes = e.notes.clone()
     }
@@ -603,13 +615,22 @@ test "a map asks for what it needs, and draws what it gets" {
         p.give("https://m.org/a.json", [], 0)
         let .Some((first, nothing)) = p.ready() else { fail std.Malformed { at: 0 } }
         provide { Given(nothing) } { p.take(first) }
-        assert p.asks(10.0) == "" && p.asks(900.0) == "" && p.asks(1100.0) == "https://m.org/a.json"
+        assert p.state().due == 0.0 && p.asks(10.0) == "" && p.state().due == 1000.0 && p.asks(900.0) == "" && p.state().due == 110.0
+        assert p.state().waiting == 0 && !p.state().moving && p.asks(1100.0) == "https://m.org/a.json" && p.state().due == 0.0
+        // No answer again: that takes twice as long, unless somebody comes back.
+        p.give("https://m.org/a.json", [], 503)
+        let .Some((second, still)) = p.ready() else { fail std.Malformed { at: 2 } }
+        provide { Given(still) } { p.take(second) }
+        assert p.asks(1200.0) == "" && p.state().due == 2000.0 && p.asks(3100.0) == ""
+        p.cam.lng = 1.0
+        assert p.asks(3150.0) == "https://m.org/a.json"
+        p.cam.lng = 0.0
         p.give("https://m.org/a.json", std.bytes.of_str(r#"{"type":"Polygon","coordinates":[[[0,-60],[90,-60],[90,60],[0,60],[0,-60]]]}"#), 200)
         let .Some((again, given)) = p.ready() else { fail std.Malformed { at: 1 } }
         provide { Given(given) } { p.take(again) }
-        assert p.asks(1200.0) == "" && p.state().waiting == 0
+        assert p.asks(3200.0) == "" && p.state().waiting == 0
         let out: Vec<u8> = Vec.filled(20 * 10 * 4, 0)
-        p.draw(1200.0, 0, mut out.view_of_mut())
+        p.draw(3200.0, 0, mut out.view_of_mut())
         // Land to the right of the meridian, and none to the left.
         assert out[5 * 80 + 4 * 2] == 0 && out[5 * 80 + 4 * 2 + 1] == 255 && out[5 * 80 + 4 * 17] == 255 && out[5 * 80 + 4 * 17 + 1] == 0
         // What stands on the map at the middle of the view is there, and what is east of it is to the right.
@@ -617,7 +638,7 @@ test "a map asks for what it needs, and draws what it gets" {
         p.spots(p.cam, [0.0, 0.0, 90.0, 0.0, 180.0, 0.0], mut spots)
         assert std.f64.abs(spots[0] - 10.0) < 1.0e-6 && std.f64.abs(spots[1] - 5.0) < 1.0e-6 && spots[2] == 1.0 && spots[3] > 200.0
         // Drawers that are told the same draw the same.
-        p.post(1200.0, 0, true)
+        p.post(3200.0, 0, true)
         let d = Drawer.new()
         let same: Vec<u8> = Vec.filled(out.len(), 0)
         d.draw(p.mail, bloodmap.soft.WHOLE, mut same.view_of_mut())
@@ -671,6 +692,29 @@ test "a tile still counts as missing until a card can draw it at once" {
             p.engine = .Some(move e)
             p.sure = .None
         }
+    }
+}
+
+test "what a view needs stays, however little room there is" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[127,37.5],"zoom":5.2,"pitch":58,"bearing":101}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 1280, height: 800, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        assert p.asks(0.0) == "https://m.org/style.json"
+        p.give("https://m.org/style.json", std.bytes.of_str(r#"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"]}},"layers":[{"id":"land","type":"fill","source":"v","source-layer":"x"}]}"#), 200)
+        let .Some(e) = std.mem.take(mut p.engine) else { fail std.Malformed { at: 0 } }
+        e.room = 0
+        p.engine = .Some(move e)
+        let all: Set<str> = Set.new()
+        for round in 1..6u64 {
+            let now = round.to_f64() * 1000.0
+            for u in p.asks(now).split("\n") { if !u.is_empty() {
+                assert all.insert(u.clone())
+                p.give(u, [], 200)
+            } }
+            while p.ready() is .Some((needs, given)) { provide { Given(given) } { p.take(needs) } }
+            p.order(now, 64)
+        }
+        assert all.len() > 10 && p.asks(6000.0) == "" && p.state().waiting == 0
     }
 }
 

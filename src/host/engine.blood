@@ -824,12 +824,28 @@ pub fn Engine.retry(mut e: Engine) {
     e.flaky = Set.new()
 }
 
-/// Forgets tiles when there are more than there is room for: those first that the view had no use for the longest. What
-/// `wants` asks for at `cam` stays, and so does what stands in for it.
-pub fn Engine.trim(mut e: Engine, cam: bloodmap.scene.Camera) {
+/// Forgets tiles when there are more than there is room for: those first that the picture at `cam` had no use for the
+/// longest. What `wants` asked for at `asked` stays, and so does what stands in for it: the picture may show more than
+/// that, but then it may take other tiles for the same ground, and what it has no use for would be loaded over and over.
+pub fn Engine.trim(mut e: Engine, cam: bloodmap.scene.Camera, asked: bloodmap.scene.Camera) {
     e.turn += 1
     // Long before there are too many, who is used when does not matter.
     if e.size <= e.room / 2 { return }
+    e.touch(cam)
+    if e.size <= e.room { return }
+    if asked != cam { e.touch(asked) }
+    let old: Vec<(u64, str)> = []
+    e.held.for_each { k, h => if h.used < e.turn { old.push((h.used, k.clone())) } }
+    old.sort_by { a, b => a.0.cmp(b.0) }
+    for (_, k) in old {
+        // A little more than needed, so that not every new tile starts this again.
+        if e.size <= e.room / 8 * 7 { break }
+        e.drop_tile(k)
+    }
+}
+
+/// Notes that there is a use for the tiles of the view at `cam` now.
+priv fn Engine.touch(mut e: Engine, cam: bloodmap.scene.Camera) {
     let (first, later) = e.sought(cam.sane(), e.world.stage(cam))
     let needed: Set<str> = Set.new()
     first.append_move(move later)
@@ -843,15 +859,6 @@ pub fn Engine.trim(mut e: Engine, cam: bloodmap.scene.Camera) {
             id = up
         }
     }
-    if e.size <= e.room { return }
-    let old: Vec<(u64, str)> = []
-    e.held.for_each { k, h => if h.used < e.turn { old.push((h.used, k.clone())) } }
-    old.sort_by { a, b => a.0.cmp(b.0) }
-    for (_, k) in old {
-        // A little more than needed, so that not every new tile starts this again.
-        if e.size <= e.room / 8 * 7 { break }
-        e.drop_tile(k)
-    }
 }
 
 /// How often `prepare` asks again for what the network failed to deliver.
@@ -859,7 +866,7 @@ const TRIES: u64 = 2
 
 /// Loads everything a frame at `cam` needs. Missing pieces leave holes, not errors.
 pub fn Engine.prepare(mut e: Engine, cam: bloodmap.scene.Camera) needs { Files, std.tasks.Tasks } {
-    e.trim(cam)
+    e.trim(cam, cam)
     let fonts = Fonts.new()
     let again: u64 = 0
     loop {
@@ -962,7 +969,7 @@ test "zooming far out and back leaves no holes, and asks for nothing twice" {
             let still: Vec<(u64, Need)> = []
             for (at, n) in flying { if at <= step { e.accept(n, .Tile(bloodmap.tile.Tile.new([]))) } else { still.push((at, n.clone())) } }
             flying = still
-            e.trim(cam)
+            e.trim(cam, cam)
             let .Some(s) = e.world.source("v") else { fail std.Malformed { at: step } }
             for t in bloodmap.scene.covered(s, e.world.stage(cam)) {
                 let sum = 0.0
@@ -978,7 +985,7 @@ test "zooming far out and back leaves no holes, and asks for nothing twice" {
         e.room = 0
         for (_, n) in flying { e.accept(n, .Tile(bloodmap.tile.Tile.new([]))) }
         let many = e.held.len()
-        e.trim(cam)
+        e.trim(cam, cam)
         assert e.held.len() < many && e.held.len() == e.world.tiles.len() && e.size == e.held.len() * LEAST && e.wants(cam).is_empty()
     }
 }
