@@ -769,7 +769,8 @@ async function fingers(browser) {
   assert.ok(turned.pitch === 0 && Math.abs(turned.bearing - 270) < 20, `bearing ${turned.bearing}`)
 }
 
-for (const name of process.argv.slice(2)) {
+/** All of it in one browser. */
+async function all(name) {
   const browser = name === 'chrome' ? await browsers.chromium.launch({ channel: 'chrome' }) : await browsers[name].launch()
   for (const gpu of [true, false]) {
     const page = await browser.newPage({ viewport: { width: 400, height: 300 } })
@@ -797,5 +798,17 @@ for (const name of process.argv.slice(2)) {
   for (const gpu of [true, false]) await pictures(await browser.newPage({ viewport: { width: 400, height: 300 } }), gpu)
   if (name === 'chrome') await fingers(browser)
   await browser.close()
+}
+
+for (const name of process.argv.slice(2)) {
+  try {
+    await all(name)
+  } catch (e) {
+    // WebKit on Linux ends by itself once in some fifty runs, in a thread of its own. Everything else is a failure, and so is
+    // this if it happens again.
+    if (!/has been closed|Target closed/.test(e.message)) throw e
+    console.log('::warning::The browser after the last one above ended by itself, and is tried once more')
+    await all(name)
+  }
 }
 server.close()

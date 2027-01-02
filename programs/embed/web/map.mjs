@@ -170,10 +170,10 @@ class Drawer {
   /** Draws its bands of a picture, one below the other, or those of a `piece`: from which to which. It has to be given the
    * `words` of every picture, from `post`. */
   draw(words, width, height, piece) {
-    const [part, of, end] = piece ? [piece[0], 1, piece[1]] : [this.part, this.of, bandsIn(height)]
-    const rows = this.x.drawer_rows(part, of, end, height)
+    const [a, b] = piece ?? [this.part, this.of]
+    const rows = piece ? this.x.drawer_piece_rows(a, b, height) : this.x.drawer_rows(a, b, height)
     return this.core.lend([words, width * rows * 4], (w, _w, p, n) => {
-      this.x.drawer_draw(this.h, w, words.length, part, of, end, p, n)
+      this.x[piece ? 'drawer_piece' : 'drawer_draw'](this.h, w, words.length, a, b, p, n)
       return new Uint8Array(this.x.memory.buffer.slice(p, p + n))
     })
   }
