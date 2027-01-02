@@ -27,8 +27,8 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 <a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="Manhattan in six styles, one next to the other" width="100%"></a>
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
-- **On the GPU or the CPU.** Web pages, the apps, and the window on a Mac draw with the graphics card where there is
-  one. Everywhere else several threads share the work.
+- **On the GPU or the CPU.** Web pages, the apps and the window draw with the graphics card where there is one.
+  Everywhere else several threads share the work.
 - **In many places.** Web pages, a window or a picture on macOS, Linux and Windows, and apps for iPhones and Android.
 - **All of it is here.** It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and
   rasterizer are its own.
@@ -218,9 +218,8 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Drawing on a GPU everywhere. In web pages, in the apps and in the window on a Mac it draws flat maps, globes and
-  terrain, and only a few rare properties are painted on the CPU and shown by it. The window on Linux and Windows and the
-  pictures do without it for now.
+- Everything on a GPU. Where there is one it draws flat maps, globes and terrain, and only a few rare properties are
+  painted on the CPU and shown by it. Pictures without a window do without it.
 
 ### Compared with the reference
 

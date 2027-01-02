@@ -21,6 +21,8 @@ pub struct Open {
     globe: bool
     @cli.Command(help: "Draw without the graphics card")
     cpu: bool
+    @cli.Command(help: "Draw with OpenGL even where the processor has to play the graphics card")
+    gpu: bool
     @cli.Command(help: "Scatter this many markers over Seoul", default: "0")
     markers: str
     @cli.Command(help: "Save the window's content to this PNG once everything has loaded, then quit; with --fly, on the way")
@@ -295,8 +297,8 @@ priv fn window_loop(
         // A picture is only taken when it can be shown: whoever draws waits, and so draws what is asked for by then.
         let got: Option<Shot> = if beat.is_due(now) { queued(shots) } else { .None }
         if move got is .Some(shot) {
-            s.exact = shot.surface > 0
-            if s.exact {
+            s.exact = shot.exact
+            if shot.surface > 0 {
                 if slot is .Some(at) {
                     if sh.bind_external(at, .Surface, shot.surface, true) { s.image = ui.ImageId.external(at) }
                 }
@@ -372,7 +374,7 @@ priv fn scatter(mut e: bloodmap.host.Engine, n: u64) {
 priv const MARKERS: str = "{\"id\":\"markers\",\"type\":\"circle\",\"source\":\"markers\",\"paint\":{\"circle-radius\":4,\"circle-color\":[\"match\",[\"get\",\"kind\"],0,\"#e6463c\",1,\"#3c78e6\",2,\"#37a35a\",3,\"#e6a53c\",\"#8250c8\"],\"circle-stroke-width\":1,\"circle-stroke-color\":\"#fff\"}}"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Gl, bloodmap.gl.Mac, Mac, Windows } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, ui.WindowHost, ui.MacUnsafeHost, bloodmap.gl.Gl, bloodmap.gl.Mac, bloodmap.gl.Desk, Mac, Windows } {
         provide { http.Client.Reactor(bloodmap.web.config(std.os.args())), bloodmap.soft.Cpu } {
             provide { http.Client.Redirects(http.RedirectConfig {}) } {
                 provide { bloodmap.web.Cached(bloodmap.web.cache_dir()) } {
@@ -395,9 +397,10 @@ pub fn main() -> u8 {
                         let engines: std.sync.Channel<bloodmap.host.Engine> = std.sync.Channel.new(1)
                         let code: u8 = 0
                         let plain = o.cpu
+                        let real = !o.gpu
                         scope {
                             let opening = fork { open_loop(start, engines, begins, events) }
-                            let drawing = fork { draw_loop(plain, engines, events, errands, shots, rooms) }
+                            let drawing = fork { draw_loop(plain, real, engines, events, errands, shots, rooms) }
                             let sharing = fork { hand_out(errands, jobs, letters, events) }
                             let writing = fork { load_loop(letters, errands) }
                             let loading = fork { std.tasks.for_n_bounded(LOADERS, LOADERS, { _ => load_loop(jobs, errands) }) }

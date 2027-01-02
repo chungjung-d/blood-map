@@ -30,9 +30,9 @@ pub struct Wish { pub needs: Vec<bloodmap.host.Need>, pub how: bloodmap.host.Rec
 
 /// A finished picture, ready to upload, with the camera it shows. `round` is how much of a ball the
 /// world is in it, `about` what was found where somebody asked, `moving` whether the picture
-/// goes on changing by itself, and `credit` whom its data comes from. A graphics card leaves the picture on `surface`
-/// (see `bloodmap.gl`) in place of `rgba`.
-pub struct Shot { pub cam: bloodmap.scene.Camera, pub rgba: Vec<u8>, pub surface: u64, pub w: u64, pub h: u64, pub ms: f64, pub waiting: u64, pub round: f64, pub about: Vec<str>, pub moving: bool, pub credit: str }
+/// goes on changing by itself, and `credit` whom its data comes from. On a Mac a graphics card leaves the picture on
+/// `surface` (see `bloodmap.gl`) in place of `rgba`. With one it is `exact`: there is a picture for every view.
+pub struct Shot { pub cam: bloodmap.scene.Camera, pub rgba: Vec<u8>, pub surface: u64, pub exact: bool, pub w: u64, pub h: u64, pub ms: f64, pub waiting: u64, pub round: f64, pub about: Vec<str>, pub moving: bool, pub credit: str }
 
 /// Properties shown of a feature at most.
 const LINES: u64 = 9
@@ -90,10 +90,10 @@ pub fn space(round: f64) -> (u8, u8, u8) {
     ((235.0 - 226.0 * t).to_u8(), (235.0 - 224.0 * t).to_u8(), (230.0 - 210.0 * t).to_u8())
 }
 
-/// A picture of `w` on a surface.
-priv fn shown(mut card: bloodmap.gl.Stage, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) -> u64 needs { std.tasks.Tasks, bloodmap.gl.Gl, bloodmap.gl.Mac } fails { bloodmap.gl.Trouble } {
+/// A picture of `w` on a surface, or if windows have none here, as bytes in the memory of `room`.
+priv fn shown(mut card: bloodmap.gl.Stage, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba, move room: Vec<u8>) -> (u64, Vec<u8>) needs { std.tasks.Tasks, bloodmap.gl.Gl, bloodmap.gl.Mac, bloodmap.gl.Desk } fails { bloodmap.gl.Trouble } {
     card.draw(w, cam, paper)?
-    card.surface()?
+    if bloodmap.gl.has_surfaces() { (card.surface()?, []) } else { (0, card.bytes(move room)) }
 }
 
 /// How many pixels `n` CSS pixels are.
@@ -132,19 +132,21 @@ priv fn rest(c: bloodmap.scene.Camera, last: bloodmap.scene.Camera) -> f64 {
 /// that does not work, and every move is drawn, smaller if need be to keep up. Once the map is still it is drawn as
 /// it should be.
 ///
-/// With a graphics card, unless there is none or `plain` says to do without, every move is drawn as it should be.
+/// With a graphics card, unless there is none or `plain` says to do without, every move is drawn as it should be. A `real`
+/// one is not played by the processor.
 pub fn draw_loop(
     plain: bool,
+    real: bool,
     engines: std.sync.Channel<bloodmap.host.Engine>,
     events: std.sync.Channel<Event>,
     errands: std.sync.Channel<Errand>,
     shots: std.sync.Channel<Shot>,
     rooms: std.sync.Channel<Vec<u8>>,
-) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, std.sys.Clock, std.sys.Stdio } {
+) needs { std.tasks.Tasks, bloodmap.gfx.Renderer, bloodmap.gl.Gl, bloodmap.gl.Mac, bloodmap.gl.Desk, std.sys.Clock, std.sys.Stdio } {
     // The graphics card, if there is one.
     let cards: Vec<bloodmap.gl.Stage> = []
     if !plain {
-        let made: Result<bloodmap.gl.Stage, bloodmap.gl.Trouble> = try bloodmap.gl.Stage.new(4, true)
+        let made: Result<bloodmap.gl.Stage, bloodmap.gl.Trouble> = try bloodmap.gl.Stage.new(4, real)
         match move made {
             .Ok(p) => cards.push(move p)
             .Err(t) => std.sys.Stdio.eprintln("blood-map: drawing without a graphics card: ${t.what}")
@@ -248,15 +250,15 @@ pub fn draw_loop(
             let waiting = needs.len()
             if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
             let round = e.world.roundness(c)
-            let done: Result<u64, bloodmap.gl.Trouble> = try shown(mut cards[0], e.world, c, paper(round))
-            match done {
-                .Ok(surface) => {
+            let done: Result<(u64, Vec<u8>), bloodmap.gl.Trouble> = try shown(mut cards[0], e.world, c, paper(round), queued(rooms) ?? [])
+            match move done {
+                .Ok((surface, rgba)) => {
                     let ms = clock.elapsed_ns().to_f64() / 1.0e6 - now
                     restless = e.world.is_restless()
                     stale = false
                     last = .Some(c)
                     due = .Some(now)
-                    let _ = shots.send(Shot { cam: c, rgba: [], surface, w: pixels(c.width, c.scale), h: pixels(c.height, c.scale), ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: e.world.style.credits() })
+                    let _ = shots.send(Shot { cam: c, rgba, surface, exact: true, w: pixels(c.width, c.scale), h: pixels(c.height, c.scale), ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: e.world.style.credits() })
                 }
                 .Err(t) => {
                     std.sys.Stdio.eprintln("blood-map: drawing without a graphics card from here on: ${t.what}")
@@ -291,7 +293,7 @@ pub fn draw_loop(
         last = .Some(view)
         due = .Some(if view == c { now } else { moved + STILL })
         // A bounded channel: waits here when the window is behind.
-        let _ = shots.send(Shot { cam: view, rgba, surface: 0, w: f.width, h: f.height, ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: e.world.style.credits() })
+        let _ = shots.send(Shot { cam: view, rgba, surface: 0, exact: false, w: f.width, h: f.height, ms, waiting, round, about: about.clone(), moving: restless || e.next_picture().is_some(), credit: e.world.style.credits() })
     }
 }
 

@@ -5,7 +5,9 @@ Package {
         Dep { name: "bloodmap", caps: [] },
     ]
     ffi: Ffi {
-        symbols: ["gl*", "CGL*", "IOSurface*", "CF*"]
+        symbols: ["gl*", "CGL*", "IOSurface*", "CF*", "bloodmap_desk_*"]
         macos: Link { frameworks: ["OpenGL", "IOSurface", "CoreFoundation"] }
+        linux: Link { c_sources: ["native/desk.c"] }
+        windows: Link { c_sources: ["native/desk.c"], libs: ["user32", "gdi32"] }
     }
 }

@@ -1,0 +1,19 @@
+/// What `gl/native/desk.c` has for Linux and Windows: a context of OpenGL without a window.
+namespace bloodmap.gl
+
+pub shareable extern service Desk {
+    /// Makes one and has it be current: 1 for OpenGL 3.3, 2 for OpenGL ES 3, and 0 if there is none. `said` is the name of the
+    /// card, or why not, up to a zero.
+    fn open(real: u8, mut context: u64, mut said: [u8]) -> i32 = "bloodmap_desk_open"
+    fn enter(context: u64) -> u8 = "bloodmap_desk_enter"
+    fn close(context: u64) = "bloodmap_desk_close"
+}
+
+/// A context that no window belongs to, which is current from here on, and whether it is one of OpenGL ES.
+fn desk_context(real: bool) -> (u64, bool) needs { Desk } fails { Trouble } {
+    let context: u64 = 0
+    let said = [0u8; 256]
+    let kind = Desk.open(if real { 1 } else { 0 }, mut context, mut said)
+    if kind == 0 { fail Trouble { what: std.text.from_utf8_lossy(said[0..said.find_index({ b => b == 0 }) ?? said.len()]) } }
+    (context, kind == 2)
+}

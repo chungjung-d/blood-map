@@ -64,6 +64,7 @@ pub shareable extern service Gl {
     fn store_samples(what: u32, samples: i32, format: u32, w: i32, h: i32) = "glRenderbufferStorageMultisample"
     fn delete_stores(n: i32, @ptr all: [u32]) = "glDeleteRenderbuffers"
     fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u32]) = "glReadPixels"
+    fn read_bytes(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
 
     fn view_port(x: i32, y: i32, w: i32, h: i32) = "glViewport"
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"

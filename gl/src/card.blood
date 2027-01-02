@@ -58,6 +58,10 @@ struct Sheet { texture: u32, frame: u32 }
 @derive(Copy)
 struct Surface { width: i32, height: i32, frame: u32, color: u32, depth: u32, drawn: Sheet, under: Option<Sheet>, samples: i32, last: u64 }
 
+/// The last picture upside down, for memory that has the first row first.
+@derive(Copy)
+struct Turned { width: i32, height: i32, on: Sheet }
+
 /// A program, and where its numbers go.
 @derive(Copy)
 struct Made { program: u32, set: i32, own: i32 }
@@ -80,6 +84,7 @@ pub struct Card {
     programs: Vec<Option<Made>>
     things: Map<u32, Thing>
     surfaces: Map<u64, Surface>
+    turned: Option<Turned>
     /// A shape with no points, for programs that know theirs, and a picture of one pixel, for slots that nothing is in.
     empty: u32
     blank: u32
@@ -124,7 +129,7 @@ pub fn Card.new(es: bool, samples: i32) -> Card needs { Gl } {
     // Some tell how far they would go, and then do not.
     if sharp[0] > 0 { Gl.texture_set(TEXTURE_2D, ANISOTROPY, 1) }
     if Gl.get_error() != 0 { sharp[0] = 0 }
-    Card { sources, programs, things: Map.new(), surfaces: Map.new(), empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
+    Card { sources, programs, things: Map.new(), surfaces: Map.new(), turned: .None, empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
 }
 
 fn log_of(text: [u8], size: i32) -> str { std.text.from_utf8_lossy(text[0..std.num.clamp(size, 0, text.len().to_i32()).to_u64()]) }
@@ -326,12 +331,20 @@ fn Card.forget(mut c: Card, key: u64) needs { Gl } {
     Gl.delete_textures(2, [s.drawn.texture, under.texture])
 }
 
+fn Card.drop_turned(mut c: Card) needs { Gl } {
+    let .Some(t) = c.turned else { return }
+    Gl.delete_frames(1, [t.on.frame])
+    Gl.delete_textures(1, [t.on.texture])
+    c.turned = .None
+}
+
 /// Forgets every shape, table and picture.
 pub fn Card.clear(mut c: Card) needs { Gl } { for id in c.things.keys() { c.drop(id) } }
 
 /// Gives everything back. The card cannot be used any more.
 pub fn Card.free(mut c: Card) needs { Gl } {
     c.clear()
+    c.drop_turned()
     for key in c.surfaces.keys() { c.forget(key) }
     for p in c.programs { if p is .Some(m) { Gl.delete_program(m.program) } }
     Gl.delete_arrays(1, [c.empty])
