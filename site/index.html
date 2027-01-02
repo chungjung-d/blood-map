@@ -19,10 +19,13 @@
     <link rel="modulepreload" href="map.mjs">
     <link rel="modulepreload" href="thread.mjs">
     <script>
+      // Where the tiles are. The map asks for it once it is here, and finds it in the cache of the browser.
+      fetch('https://tiles.openfreemap.org/planet').catch(() => {})
+    </script>
+    <script>
       // Safari, and every browser on an iPhone, would load it a second time all the same.
       if (!('GestureEvent' in window)) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', href: 'blood-map.wasm', as: 'fetch', crossOrigin: '' }))
     </script>
-    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
     <script>
       // Addresses of a view, from when the map was on this page.
       if (/^#[\d.]+\/-?[\d.]+\//.test(location.hash) || /[?&]style=/.test(location.search)) location.replace('map/' + location.search + location.hash)
