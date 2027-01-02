@@ -13,81 +13,109 @@ and the highest. After the dot is how many times as long as blood-map it took.
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 14.3 (13.5–14.9) | 52.4 (51.8–53.6) · 3.7x | 134 (122–139) · 9.4x |
-| Seoul, streets | 22.6 (21.3–24.2) | 81.8 (81.2–84.0) · 3.6x | 163 (162–168) · 7.2x |
-| Seoul, tilted, with its buildings | 45.7 (43.0–47.2) | 162 (155–165) · 3.5x | 234 (231–250) · 5.1x |
-| 10,000 circles | 7.3 (7.1–7.5) | 47.0 (46.7–49.3) · 6.4x | 93.7 (88.7–94.7) · 12.8x |
-| 10,000 buildings | 22.3 (20.7–22.5) | 67.6 (65.4–69.9) · 3.0x | 116 (111–119) · 5.2x |
-| 100,000 buildings | 50.1 (48.8–52.2) | 127 (123–130) · 2.5x | 186 (183–195) · 3.7x |
+| Seoul, the whole centre | 17.4 (17.2–18.4) | 65.2 (64.6–67.8) · 3.7x | 182 (179–185) · 10.4x |
+| Seoul, streets | 28.2 (27.9–29.0) | 106 (106–107) · 3.8x | 231 (228–234) · 8.2x |
+| Seoul, tilted, with its buildings | 56.3 (55.4–57.1) | 204 (203–206) · 3.6x | 327 (324–332) · 5.8x |
+| 10,000 circles | 9.6 (9.2–9.7) | 58.6 (58.1–59.4) · 6.1x | 133 (132–135) · 13.8x |
+| 10,000 buildings | 29.1 (28.9–29.5) | 90.7 (89.9–92.2) · 3.1x | 166 (165–167) · 5.7x |
+| 100,000 buildings | 66.9 (66.0–67.8) | 172 (171–174) · 2.6x | 271 (268–273) · 4.0x |
 
-blood-map was the quickest on every map: 2.5 to 6.4 times as quick as MapLibre Native, and 3.7 to 12.8 times as quick as
+blood-map was the quickest on every map: 2.6 to 6.1 times as quick as MapLibre Native, and 4.0 to 13.8 times as quick as
 GL JS. On **one CPU** the order and the ratios stay about the same:
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 36.3 (34.8–37.5) | 121 (115–124) · 3.3x | 343 (321–360) · 9.5x |
-| Seoul, streets | 54.6 (52.8–54.6) | 174 (170–180) · 3.2x | 437 (414–455) · 8.0x |
-| Seoul, tilted, with its buildings | 112 (108–113) | 380 (372–398) · 3.4x | 617 (594–671) · 5.5x |
-| 10,000 circles | 16.1 (15.7–16.8) | 120 (116–124) · 7.5x | 223 (219–238) · 13.8x |
-| 10,000 buildings | 49.5 (48.5–50.7) | 146 (144–152) · 2.9x | 284 (272–289) · 5.7x |
-| 100,000 buildings | 118 (115–120) | 303 (294–313) · 2.6x | 486 (469–515) · 4.1x |
+| Seoul, the whole centre | 45.6 (45.0–45.8) | 143 (141–147) · 3.1x | 452 (444–465) · 9.9x |
+| Seoul, streets | 71.9 (71.7–72.0) | 227 (225–229) · 3.2x | 582 (563–584) · 8.1x |
+| Seoul, tilted, with its buildings | 146 (144–147) | 483 (482–487) · 3.3x | 834 (825–859) · 5.7x |
+| 10,000 circles | 21.4 (21.3–21.7) | 148 (146–151) · 6.9x | 317 (311–322) · 14.8x |
+| 10,000 buildings | 66.8 (66.3–68.2) | 186 (183–190) · 2.8x | 400 (394–406) · 6.0x |
+| 100,000 buildings | 157 (156–158) | 387 (381–388) · 2.5x | 669 (668–681) · 4.3x |
 
 **The first picture**, from reading the style to the finished pixels, on four CPUs. Starting the program or the
 browser is left out.
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 41.3 (38.7–43.2) | 199 (187–281) | 1,448 (1,330–1,590) |
-| Seoul, streets | 51.7 (49.5–54.5) | 247 (234–332) | 1,919 (1,868–1,991) |
-| Seoul, tilted, with its buildings | 87.3 (79.9–102) | 337 (323–803) | 2,221 (2,175–2,358) |
-| 10,000 circles | 32.3 (29.9–38.3) | 200 (195–260) | 803 (767–890) |
-| 10,000 buildings | 73.4 (70.0–75.9) | 353 (350–395) | 1,193 (1,046–1,248) |
-| 100,000 buildings | 607 (602–615) | 1,938 (1,907–1,976) | 2,959 (2,865–3,112) |
+| Seoul, the whole centre | 33.9 (32.7–34.2) | 243 (239–345) | 1,977 (1,898–2,034) |
+| Seoul, streets | 57.9 (57.2–58.8) | 306 (300–411) | 2,512 (2,430–2,553) |
+| Seoul, tilted, with its buildings | 95.6 (93.8–98.3) | 429 (416–1,072) | 2,892 (2,804–2,948) |
+| 10,000 circles | 42.5 (40.0–43.8) | 246 (243–322) | 1,033 (909–1,041) |
+| 10,000 buildings | 92.8 (91.8–96.2) | 442 (432–476) | 1,519 (1,362–1,614) |
+| 100,000 buildings | 758 (750–761) | 2,367 (2,349–2,413) | 3,956 (3,879–4,033) |
 
-All 180 runs were even. The machine was a runner of GitHub Actions with four virtual CPUs of an AMD EPYC 9V45 and 16 GB
-of memory, with Chrome 158, Blood 0.0.30 and blood-map at `3130622`, on 2 January 2027:
-[the run](https://github.com/chungjung-d/blood-map/actions/runs/53233293334).
+All 180 runs were even. The machine was a runner of GitHub Actions with four virtual CPUs of an AMD EPYC 9V74 and 16 GB
+of memory, with Chrome 158, Blood 0.0.30 and blood-map at `550d7be`, on 2 January 2027:
+[the run](https://github.com/chungjung-d/blood-map/actions/runs/53261611427). GitHub gives out runners of more than one kind,
+and this one is slower than the one of version 0.6.0, for all three.
 
 ### With a GPU
 
-Both on the GPU of an Apple M5 Pro, in Chrome 159. A GPU is at one picture while it is told the next, so these are the
-times of pictures that follow each other:
+Both on the GPU of an Apple M5 Pro, in Chrome 159, with every name on the map chosen anew for every picture. A GPU is at one
+picture while it is told the next, so these are the times of pictures that follow each other:
 
 | Map | blood-map | GL JS |
 | --- | --: | --: |
-| Seoul, the whole centre | 1.37 (1.36–1.37) | 1.17 (1.16–1.18) · 0.9x |
-| Seoul, streets | 1.96 (1.95–2.06) | 1.64 (1.63–1.70) · 0.8x |
-| Seoul, tilted, with its buildings | 4.52 (4.51–4.62) | 3.74 (3.68–3.85) · 0.8x |
-| 10,000 circles | 0.43 (0.42–0.43) | 0.30 (0.28–0.32) · 0.7x |
-| 10,000 buildings | 0.56 (0.56–0.57) | 0.34 (0.33–0.36) · 0.6x |
-| 100,000 buildings | 1.52 (1.51–1.53) | 0.48 (0.46–0.48) · 0.3x |
+| Seoul, the whole centre | 1.17 (1.13–1.38) | 1.20 (1.18–1.32) · 1.0x |
+| Seoul, streets | 1.61 (1.60–1.65) | 1.66 (1.64–1.78) · 1.0x |
+| Seoul, tilted, with its buildings | 3.79 (3.59–3.89) | 3.85 (3.71–4.13) · 1.0x |
+| 10,000 circles | 0.43 (0.42–0.58) | 0.29 (0.29–0.33) · 0.7x |
+| 10,000 buildings | 0.57 (0.56–0.72) | 0.33 (0.32–0.34) · 0.6x |
+| 100,000 buildings | 1.52 (1.51–1.86) | 0.48 (0.47–0.51) · 0.3x |
 
-**GL JS was quicker on all six**: 1.2 times on the maps of Seoul, 3.2 times with 100,000 buildings. A screen that shows
-60 pictures a second leaves 16.7 ms for each.
+**On the maps of Seoul the two are even, and GL JS was quicker on the other three**, 3.2 times with 100,000 buildings. A
+screen that shows 60 pictures a second leaves 16.7 ms for each.
+
+On a page both keep names for a while as the map moves, and so have less to do. With that, **GL JS was quicker on the maps of
+Seoul, too**: about 0.9, 1.1 and 2.4 ms, and blood-map 1.2, 1.2 and 2.7, in two and three runs.
 
 Until the first picture was finished, from when the style began to be read, with all data on the same computer:
 
 | Map | blood-map | GL JS |
 | --- | --: | --: |
-| Seoul, the whole centre | 124 | 216 |
-| Seoul, streets | 151 | 323 |
-| Seoul, tilted, with its buildings | 193 | 450 |
-| 10,000 circles | 41 | 102 |
-| 10,000 buildings | 71 | 171 |
-| 100,000 buildings | 1,130 | 824 |
+| Seoul, the whole centre | 99 | 232 |
+| Seoul, streets | 136 | 346 |
+| Seoul, tilted, with its buildings | 180 | 477 |
+| 10,000 circles | 44 | 106 |
+| 10,000 buildings | 75 | 175 |
+| 100,000 buildings | 1,231 | 869 |
+
+Fetching and starting the code of either is not in there.
 
 And the same computer without its GPU, with blood-map on its 15 CPUs and GL JS through SwiftShader:
 
 | Map | blood-map | GL JS |
 | --- | --: | --: |
-| Seoul, the whole centre | 2.91 (2.81–3.20) | 32.5 (32.2–33.3) · 11.2x |
-| Seoul, streets | 4.49 (4.42–4.82) | 43.9 (43.2–44.1) · 9.8x |
-| Seoul, tilted, with its buildings | 8.72 (8.51–9.13) | 85.4 (84.7–87.1) · 9.8x |
-| 10,000 circles | 1.29 (1.26–1.30) | 14.1 (14.1–14.8) · 10.9x |
-| 10,000 buildings | 4.48 (4.35–5.19) | 27.3 (27.0–28.0) · 6.1x |
-| 100,000 buildings | 9.71 (9.57–9.90) | 62.4 (60.1–63.1) · 6.4x |
+| Seoul, the whole centre | 3.13 (2.91–3.29) | 33.7 (32.9–34.7) · 10.8x |
+| Seoul, streets | 4.67 (4.52–4.84) | 46.0 (44.7–46.5) · 9.8x |
+| Seoul, tilted, with its buildings | 9.11 (8.30–9.48) | 87.2 (86.9–89.5) · 9.6x |
+| 10,000 circles | 1.33 (1.27–1.38) | 15.6 (14.2–16.2) · 11.7x |
+| 10,000 buildings | 4.93 (4.57–5.29) | 28.5 (26.3–29.9) · 5.8x |
+| 100,000 buildings | 10.6 (9.60–11.6) | 63.6 (61.7–64.6) · 6.0x |
 
-All 120 runs were even. Somebody was working on this computer meanwhile. blood-map was at `3130622`, on 2 January 2027.
+All 120 runs were even. Somebody was working on this computer meanwhile. blood-map was at `550d7be`, on 2 January 2027.
+
+### A flight over new ground
+
+The tables above have all data loaded before the clock starts. This is the other case: a flight of six seconds to a place
+whose tiles have yet to come, then a jump to another city, each in a fresh Chrome 159 with the GPU of an Apple M5 Pro. Every
+file comes 40 ms after it was asked for, from a server on the same computer, and there are 120 pictures a second. In
+milliseconds, the middle of five runs, with the lowest and the highest:
+
+| | blood-map | GL JS |
+| --- | --: | --: |
+| Pictures in 6 seconds | 720 (718–720) | 721 (720–721) |
+| From one to the next, half of them within | 8.4 (8.2–8.4) | 8.3 (8.3–8.3) |
+| From one to the next, 99 of 100 within | 12.3 (11.5–12.6) | 11.3 (11.1–12.0) |
+| From one to the next, the longest | 20.8 (13.2–24.7) | 12.8 (12.0–13.6) |
+| Work of the processors, all threads | 3,412 (3,101–3,493) | 4,101 (3,676–4,157) |
+| Complete after the end of the flight | 31 (30–39) | 288 (272–304) |
+| Complete after a jump to another city | 180 (167–184) | 309 (300–311) |
+| The first complete picture, with fetching the code | 459 (458–467) | 521 (513–529) |
+
+**GL JS flies more evenly**: both leave out next to no picture, but ours come less regularly, and once in a flight one is
+late by about a picture. **blood-map is complete sooner.** Complete is when the map says that no tile is missing. `flight.mjs`
+measured this, with blood-map at `d123fad`, on 2 January 2027.
 
 ### The same picture?
 
@@ -97,7 +125,7 @@ Pixels whose colour is not found at or next to the same place in the picture of 
 | --- | --: | --: |
 | Seoul, the whole centre | 0.20 | 0.44 |
 | Seoul, streets | 2.22 | 2.04 |
-| Seoul, tilted, with its buildings | 2.22 | 1.75 |
+| Seoul, tilted, with its buildings | 2.20 | 1.74 |
 | 10,000 circles | 0.01 | 0.02 |
 | 10,000 buildings | 0.06 | 0.22 |
 | 100,000 buildings | 0.05 | 0.16 |
@@ -134,8 +162,10 @@ That is what a server pays for each picture of a place it has open, and what a w
 
 ## What to keep in mind
 
-- **GL JS places labels over several frames**, and blood-map and MapLibre Native place all of them in every frame.
-  GL JS is charged for one frame only, which favours it.
+- **Every picture has all its names.** GL JS is told not to fade them in, and then its picture right after a turn is the same
+  as a second later. blood-map keeps names where they are for up to 45 ms while a map moves on a GPU, so there its clock goes
+  on by 50 ms from one picture to the next. Until version 0.6.0 this page said that GL JS places names over several frames
+  here and that this favours it. That was wrong: it does so on a page, and not in this comparison.
 - **MapLibre Native runs in its mode for still pictures**, the one servers use. Its time includes copying the picture
   out.
 - **Labels differ.** Where two collide, the renderers do not always keep the same one. That is most of the difference
@@ -166,6 +196,9 @@ node programs/bench/compare/compare.mjs --bench bench/bench --maps bench/made-up
 It needs Chrome and Node.js 24. `--gpu programs/embed/web` has both draw on the GPU as well, once `blood-map.wasm` is
 [built](../README.md#in-web-pages-and-in-apps) there. `--cpus 1,4` holds everything to that many CPUs, on Linux. MapLibre Native
 takes part on Linux, with `xvfb`.
+
+`node programs/bench/compare/flight.mjs programs/embed/web --hz 120` is the flight over new ground, and gets 50 MB from
+OpenFreeMap. Nothing else should be busy on the computer meanwhile.
 
 `bloodmap.bench.main` without arguments measures blood-map alone, with up to a million features. `BLOOD_THREADS=4`
 holds it to four threads.
