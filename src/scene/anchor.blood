@@ -543,20 +543,17 @@ priv fn squares_on(src: bloodmap.tile.Layer, parts: (u64, u64), instead: Option<
     out
 }
 
-/// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them,
+/// Every place along the lines of `src` in `parts`, or along the line `instead` of them, which are in `bounds`, `row` saying how symbols are strung on them,
 /// and how far around a tile a line counts as part of it. What is in one piece for several zoom levels is looked at in `cells`
 /// to a side, as if it were cut into tiles, as far as it is in `view`.
-fn string_along(src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, view: bloodmap.tile.Box2, row: Row, margin: f64, cells: f64) -> Strung {
+fn string_along(src: bloodmap.tile.Layer, parts: (u64, u64), bounds: bloodmap.tile.Box2, instead: Option<Vec<bloodmap.tile.Pt>>, view: bloodmap.tile.Box2, row: Row, margin: f64, cells: f64) -> Strung {
     let out = Strung { paths: [], stations: [] }
-    let feature = src.features[f]
     let boxes: Vec<(u64, bloodmap.tile.Box2)> = [(0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })]
     if cells > 1.0 {
         let side = src.extent / cells
-        let b = feature.bounds
-        if instead is .Some(l) { for q in l { b = b.with(q) } }
-        boxes = squares_on(src, feature.parts, instead, b.within(view.grow(side / 2.0)), side, if row.middle { side * margin } else { 0.0 })
+        boxes = squares_on(src, parts, instead, bounds.within(view.grow(side / 2.0)), side, if row.middle { side * margin } else { 0.0 })
     }
-    for part in feature.parts.0..feature.parts.1 {
+    for part in parts.0..parts.1 {
         let whole = if instead is .Some(l) { l.view_of() } else { src.part(part) }
         if whole.len() < 2 { continue }
         for (cell, box) in boxes {
