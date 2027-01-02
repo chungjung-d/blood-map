@@ -98,6 +98,9 @@ function turn() {
   const { map } = hero
   if (still.matches || !map?.cam || document.hidden) return rest()
   const pictures = [], asked = []
+  // What the other one got is no count of this one.
+  $('count').textContent = '–'
+  $('of').textContent = ''
   let rough = false, going = true
   const count = () => {
     pictures.push(performance.now())
@@ -311,28 +314,9 @@ const SHOWS = {
     choices: { Bukhansan: { center: [126.985, 37.655], zoom: 12.9, bearing: 20, pitch: 72 }, Matterhorn: { center: [7.69, 45.99], zoom: 12.3, bearing: 175, pitch: 72 }, Fuji: { center: [138.74, 35.39], zoom: 11.4, bearing: -30, pitch: 70 } },
   },
   Globe: { says: 'All of it at once', does: [{ do: 'set_projection', value: { type: 'globe' } }], undoes: [{ do: 'set_projection', value: { type: 'mercator' } }], choices: { Asia: { center: [115, 25], zoom: 1.9, bearing: 0, pitch: 0 }, Africa: { center: [20, 5], zoom: 1.9, bearing: 0, pitch: 0 }, Americas: { center: [-85, 15], zoom: 1.9, bearing: 0, pitch: 0 } } },
-  '100,000 markers': {
-    says: 'Of five kinds',
-    note: '// places: 100,000 made-up points, as GeoJSON',
-    does: () => [
-      { do: 'add_source', source: 'places', value: { type: 'geojson', data: places() } },
-      { do: 'add_layer', value: { id: 'places', type: 'circle', source: 'places', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 15, 7], 'circle-color': ['match', ['get', 'kind'], 0, '#e6463c', 1, '#3c78e6', 2, '#37a35a', 3, '#e6a53c', '#8250c8'], 'circle-stroke-width': 0.8, 'circle-stroke-color': '#fff' } } },
-    ],
-    undoes: [{ do: 'remove_layer', layer: 'places' }, { do: 'remove_source', source: 'places' }],
-    choices: { 'The whole city': { center: [126.985, 37.55], zoom: 10.9, bearing: 0, pitch: 0 }, 'Tilted': { center: [126.985, 37.545], zoom: 12.6, bearing: -20, pitch: 60 }, 'The streets': { center: [126.978, 37.5665], zoom: 14.6, bearing: 0, pitch: 0 } },
-  },
   'Every script': { says: 'Arabic to Khmer', choices: { 'القاهرة': { center: [31.245, 30.047], zoom: 13.4, bearing: 0, pitch: 0 }, 'दिल्ली': { center: [77.225, 28.645], zoom: 12.6, bearing: 0, pitch: 0 }, 'ភ្នំពេញ': { center: [104.921, 11.563], zoom: 13.6, bearing: 0, pitch: 0 }, 'თბილისი': { center: [44.803, 41.697], zoom: 14, bearing: 0, pitch: 0 }, '서울': { center: [126.985, 37.57], zoom: 14, bearing: 0, pitch: 0 } } },
   Restyle: { says: 'While it runs', colour: true, choices: { '#6a1b9a': 1, '#0b6e4f': 1, '#c4162c': 1 }, at: { center: [12.337, 45.436], zoom: 13.6, bearing: 0, pitch: 0 } },
 }
-/** 100,000 made-up places around Seoul of five kinds, the more the closer to the middle. They are made when first asked for. */
-const places = () => (places.made ??= {
-  type: 'FeatureCollection',
-  // In small lots, for none of the kinds to lie on top of all others.
-  features: Array.from({ length: 1000 }, (_, i) => ({ type: 'Feature', properties: { kind: i % 5 }, geometry: { type: 'MultiPoint', coordinates: Array.from({ length: 100 }, () => {
-    const far = Math.sqrt(-2 * Math.log(1 - Math.random())), to = Math.random() * 2 * Math.PI
-    return [126.985 + far * Math.cos(to) * 0.11, 37.55 + far * Math.sin(to) * 0.07]
-  }) } })),
-})
 const PLAIN = '#9ebdff'
 const trial = new Live($('map'), { style: 'https://tiles.openfreemap.org/styles/liberty', ...SHOWS.Buildings.look })
 let latest = {} // what was said about the last picture there
@@ -351,7 +335,6 @@ const escape = s => s.replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'))
 /** Code as text, with what is in quotes set apart. */
 const paint = code => escape(code).replace(/(^|\s)((?:\/\/|# ).*)$/gm, '$1<u>$2</u>').replace(/'[^'\n]*'/g, '<em>$&</em>')
 const js = v => {
-  if (v && v === places.made) return 'places'
   if (Array.isArray(v)) return `[${v.map(js).join(', ')}]`
   if (v && typeof v === 'object') return `{ ${Object.entries(v).map(([k, x]) => `${/^\w+$/.test(k) ? k : `'${k}'`}: ${js(x)}`).join(', ')} }`
   return typeof v === 'string' ? `'${v}'` : String(v)
@@ -370,9 +353,9 @@ async function put(name, view) {
   if (put.last !== mine) return
   if (shown && shown !== name) for (const c of SHOWS[shown].undoes ?? []) await trial.map.change(c).catch(() => {})
   const show = SHOWS[name], fresh = shown !== name
-  const does = typeof show.does === 'function' ? show.does() : show.does ?? []
+  const does = show.does ?? []
   shown = name
-  ran = show.note ? [show.note] : []
+  ran = []
   if (fresh) for (const c of does) await change(c)
   else for (const c of does) ran.push(`map.change(${js(c)})`)
   const pressed = (b, all) => { for (const x of all) x.setAttribute?.('aria-pressed', x === b) }
