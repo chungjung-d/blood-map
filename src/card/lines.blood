@@ -123,14 +123,14 @@ void main() {
     // The nearest border between the dash and a gap, positive in the dash.
     float per = length(vec2(dFdx(run), dFdy(run))), best = S[5].x * 0.5 - abs(mod(run + (S[4].y - S[5].x) * 0.5, S[4].y) - S[4].y * 0.5);
     // Too fine to tell apart they are as faint as they are sparse.
-    full *= mix(clamp(best / per + 0.5, 0.0, 1.0), S[4].z, smoothstep(0.35, 0.6, per / S[4].y));
+    full *= mix(smoothstep(-1.0, 1.0, best / per), S[4].z, smoothstep(0.35, 0.6, per / S[4].y));
 #endif
     // All of a stretch is or none, and so cards need not know what it takes for the others.
     if (rare > 0.5) {
         // Each end by itself: between them, in a stretch that is shorter than a pixel, the nearer one is another from one
         // pixel to the next, and none of it may be left.
-        vec2 cx = dFdx(cuts), cy = dFdy(cuts), left = clamp(0.5 - cuts / max(sqrt(cx * cx + cy * cy), 1e-9), 0.0, 1.0);
-        full *= max(left.x + left.y - 1.0, 0.0);
+        vec2 cx = dFdx(cuts), cy = dFdy(cuts), left = -cuts / max(sqrt(cx * cx + cy * cy), 1e-9);
+        full *= max(cut(left.x) + cut(left.y) - 1.0, 0.0);
         // Leaving a pixel out takes cards longer than adding nothing to it.
         if (outside()) full = 0.0;
     }

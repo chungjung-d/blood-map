@@ -267,8 +267,7 @@ Not covered:
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
-- Everything on a GPU. Where there is one it draws flat maps, globes and terrain, and only a few rare properties are
-  painted on the CPU and shown by it. Pictures without a window do without it.
+- A GPU for pictures without a window. In web pages, apps and the window it draws everything a style can ask for.
 
 ### Compared with the reference
 
@@ -279,7 +278,7 @@ threshold that MapLibre uses itself. Of 1869 tests, this many are off by
 | | nothing | at most 0.2% | at most 1% | at most 5% |
 |---|--:|--:|--:|--:|
 | on the CPU | 1049 (56.1%) | 1489 (79.7%) | 1758 (94.1%) | 1848 (98.9%) |
-| on a graphics card, in Chrome | 1187 | 1614 | 1787 | 1851 |
+| on a graphics card, in Chrome | 1232 | 1650 | 1793 | 1852 |
 
 Of the 645 expression tests of the specification 638 agree. The [website](https://chungjung-d.github.io/blood-map/#tests)
 has every one of the render tests.
@@ -300,8 +299,9 @@ curl -fsSL https://registry.npmjs.org/@mapbox/mvt-fixtures/-/mvt-fixtures-4.0.0.
 blood run --release bloodmap.conform.main -- --tests maplibre-gl-js/test/integration
 ```
 
-The graphics card draws without smoothing edges for this, which the expected pictures do not either. In the seven
-expression tests that do not agree a distance that is zero comes out as a millimetre or two in the reference.
+The graphics card draws without smoothing edges for this, the ends of lines and the borders of single pictures among
+them, which the expected pictures do not either. In the seven expression tests that do not agree a distance that is zero comes
+out as a millimetre or two in the reference.
 
 Pictures that are nearly right mostly differ in how edges are smoothed. Some of the larger differences are on purpose:
 dashes run on where MapLibre starts them over at the edge of a tile, and a translucent line does not get darker where it

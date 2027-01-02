@@ -37,7 +37,18 @@ const wrong = await page.evaluate(async ({ names, smooth }) => {
   const { load } = await import('/web/map.mjs')
   const { Card } = await import('/web/gl.mjs')
   const core = await load(await (await fetch('/web/blood-map.wasm')).arrayBuffer())
-  const programs = core.open('', {}).programs()
+  let programs = core.open('', {}).programs()
+  // Without smoothing lines end as sharply as everything else, and so do single pictures. These edges are soft by what the
+  // programs say, not by how many samples a pixel has.
+  if (!smooth) {
+    for (const [soft, sharp] of [
+      ['return clamp(x + 0.5, 0.0, 1.0);', 'return x > 0.0 ? 1.0 : 0.0;'],
+      ['bool solid = O[2].w > 0.0;', 'bool solid = true;'],
+    ]) {
+      if (!programs.some(p => p[1].includes(soft))) throw new Error(`no program has ${soft}`)
+      programs = programs.map(([vertex, fragment]) => [vertex, fragment.replace(soft, sharp)])
+    }
+  }
   const canvas = document.querySelector('canvas')
   const gl = canvas.getContext('webgl2', { antialias: false, stencil: false, depth: false, preserveDrawingBuffer: true })
   const card = new Card(gl, programs, smooth ? 4 : 0)
