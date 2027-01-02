@@ -38,6 +38,10 @@ jobs:
           ./conform --tests "$REFERENCE" --limit -1 > all.txt
           node .github/scripts/compare.mjs < all.txt | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Ask what is at places on screen
+        run: |
+          ./conform --tests "$REFERENCE" --queries | tee queries.txt
+          test "$(sed -n 's/ of .* answers .*//p' queries.txt)" -ge 137
       # Pull requests all get the same damage, for them to fail by what they change only.
       - name: Draw with damaged files
         env:

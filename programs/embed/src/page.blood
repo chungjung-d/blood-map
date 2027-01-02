@@ -426,7 +426,7 @@ pub fn Page.change(mut p: Page, j: std.json.Value) -> str {
 priv fn word(j: std.json.Value, key: str) -> str { bloodmap.style.text_of(j, key) }
 
 priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.host.ControlError } {
-    let (source, layer, sheet, id, key, before) = (word(j, "source"), word(j, "layer"), word(j, "source_layer"), word(j, "id"), word(j, "key"), word(j, "before"))
+    let (source, layer, sheet, id, key, before) = (word(j, "source"), word(j, "layer"), word(j, "source_layer"), if j.get_view("id") is .Some(v) { bloodmap.Value.from_json(v).text() } else { "" }, word(j, "key"), word(j, "before"))
     let value: std.json.Value = if j.get_view("value") is .Some(v) { v.to_owned() } else { .Null }
     match word(j, "do") {
         "add_source" => e.add_source(source, value)?
@@ -439,7 +439,7 @@ priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.
         "set_property" => e.set_property(layer, key, value)?
         "set_zoom_range" => e.set_zoom_range(layer, bloodmap.style.number_of(j, "least", 0.0), bloodmap.style.number_of(j, "most", 24.0))?
         "set_feature_state" => e.set_feature_state(source, sheet, id, value)
-        "remove_feature_state" => e.remove_feature_state(source, sheet, id)
+        "remove_feature_state" => e.remove_feature_state(source, sheet, id, key)
         "set_global_state" => e.set_global_state(key, value)
         "remove_image" => e.remove_image(id)
         "set_light" => e.set_light(value)

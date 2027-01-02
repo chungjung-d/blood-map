@@ -118,6 +118,21 @@ pub fn Layer.prop(l: Layer, f: u64, key: str) -> bloodmap.Value {
     l.values[i].clone()
 }
 
+/// The id of feature `f`, or its property that the source has in place of one.
+pub fn Layer.id_of(l: Layer, f: u64) -> Option<bloodmap.Value> {
+    if !l.promote.is_empty() { return if l.find(f, l.promote) is .Some(i) { .Some(l.values[i].clone()) } else { .None } }
+    if l.features[f].has_id { .Some(.Num(l.features[f].id)) } else { .None }
+}
+
+/// What the application says about feature `f`, by name.
+pub fn Layer.states_of(l: Layer, f: u64) -> Vec<(str, bloodmap.Value)> {
+    let .Some(all) = l.states.get_view(l.name_of(f)) else { return [] }
+    let out: Vec<(str, bloodmap.Value)> = []
+    all.for_each { k, v => out.push((k.clone(), v.clone())) }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
 /// What tells feature `f` from others in `states`, or empty when nothing does.
 pub fn Layer.name_of(l: Layer, f: u64) -> str {
     if f >= l.features.len() { return "" }

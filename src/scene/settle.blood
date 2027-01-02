@@ -78,7 +78,9 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
     for y in k.rows { starts[slot_of(y, slots) + 1] += 1 }
     for i in 0..slots { starts[i + 1] += starts[i] }
     let order: Vec<u32> = Vec.filled(n, 0)
-    for i in 0..n {
+    for j in 0..n {
+        // Of those in the same row the first is on top.
+        let i = n - 1 - j
         let s = slot_of(k.rows[i], slots)
         order[starts[s].to_u64()] = i.to_u32()
         starts[s] += 1
@@ -465,8 +467,9 @@ priv fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Or
             }
             if taken.watched {
                 let (place, sheet, feature) = r.origin
-                if icon_shown && !r.homeless && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature }) }
-                if text_shown && laid is .Some(l) { for b in l.spaces { taken.notes.push(Note { box: b.box, place, sheet, feature }) } }
+                let row = if order is .Down { std.f64.floor(a.text.y * 4.0) } else { 0.0 }
+                if icon_shown && !r.homeless && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature, row }) }
+                if text_shown && laid is .Some(l) { for b in l.spaces { taken.notes.push(Note { box: b.box, place, sheet, feature, row }) } }
             }
             if order is .Down { ink.note(a.text.y) }
         }

@@ -45,11 +45,14 @@ export type Address = string | { url?: string; headers?: Record<string, string>;
 /** A GeoJSON feature, and which layer shows it. */
 export interface Feature {
   type: 'Feature'
-  id?: number
+  /** Its id, or the property that `promoteId` of the source names. */
+  id?: number | string
   /** Empty for the points of a group. */
   layer: string
   source: string
   sourceLayer: string
+  /** What `set_feature_state` said about it. */
+  state: Record<string, any>
   properties: Record<string, any>
   /** What of it is in the tile that it comes from. */
   geometry: Geometry
@@ -87,8 +90,9 @@ export type Change =
   | { do: 'set_filter'; layer: string; value: unknown }
   | { do: 'set_property'; layer: string; key: string; value: unknown }
   | { do: 'set_zoom_range'; layer: string; least?: number; most?: number }
-  | { do: 'set_feature_state'; source: string; source_layer?: string; id: string; value: object }
-  | { do: 'remove_feature_state'; source: string; source_layer?: string; id: string }
+  | { do: 'set_feature_state'; source: string; source_layer?: string; id: number | string; value: object }
+  /** Without a `key` everything about the feature, and without an `id` about all of them. */
+  | { do: 'remove_feature_state'; source: string; source_layer?: string; id?: number | string; key?: string }
   | { do: 'set_global_state'; key: string; value: unknown }
   | { do: 'remove_image'; id: string }
   | { do: 'set_light'; value: object }

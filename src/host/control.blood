@@ -167,12 +167,17 @@ pub fn Engine.set_feature_state(mut e: Engine, source: str, layer: str, id: str,
     }
 }
 
-/// Forgets the state of feature `id`, or of every feature of the source layer when that is empty.
-pub fn Engine.remove_feature_state(mut e: Engine, source: str, layer: str, id: str) {
+/// Forgets what is known under `key` about feature `id`, or everything when that is empty. Without an `id` it is that of
+/// every feature of the source layer.
+pub fn Engine.remove_feature_state(mut e: Engine, source: str, layer: str, id: str, key: str) {
     e.world.said += 1
     let place = "$source\n$layer"
     let all: Map<str, Map<str, bloodmap.Value>> = e.world.states.take_or(place, Map.new())
-    if id.is_empty() { all = Map.new() } else { let _ = all.remove(id) }
+    if id.is_empty() { all = Map.new() } else if key.is_empty() { let _ = all.remove(id) } else {
+        let mine = all.take_or(id, Map.new())
+        let _ = mine.remove(key)
+        all.insert(id.clone(), mine)
+    }
     e.world.states.insert(place, all.clone())
     e.world.tiles.for_each_mut { k, t => if k.starts_with("$source/") { for l in mut t.layers { if l.name == layer { l.states = all.clone() } } } }
 }
@@ -259,6 +264,11 @@ test "layers, filters and state change while the map is up" {
     assert next != serial && e.world.tiles.get(key)?.picks.get_cloned(next) == .Some([1]) && e.world.tiles.get(key)?.picks.get_cloned(serial).is_none()
     e.set_feature_state("p", "", "2", std.json.Value.parse(r#"{"hot":true}"#)?)
     assert e.world.tiles.get(key)?.layers[0].state(1, "hot").same(.Bool(true)) && e.world.tiles.get(key)?.layers[0].state(0, "hot") is .Null
+    e.set_feature_state("p", "", "2", std.json.Value.parse(r#"{"new":1}"#)?)
+    e.remove_feature_state("p", "", "2", "hot")
+    assert e.world.tiles.get(key)?.layers[0].state(1, "hot") is .Null && e.world.tiles.get(key)?.layers[0].state(1, "new").same(.Num(1.0))
+    e.remove_feature_state("p", "", "", "")
+    assert e.world.tiles.get(key)?.layers[0].state(1, "new") is .Null
     e.add_layer(std.json.Value.parse(r#"{"id":"under","type":"circle","source":"p"}"#)?, "dots") catch { _ => fail std.Malformed { at: 0 } }
     assert e.world.style.layers[0].id == "under" && e.world.style.layers[1].id == "dots"
     e.move_layer("under", "") catch { _ => fail std.Malformed { at: 0 } }
