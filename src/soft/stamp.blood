@@ -159,7 +159,9 @@ pub fn sample(t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot, u0: f32, v0: f32, s
     let fy = ((v - y) * 256.0).to_u32()
     let xi = x.to_i64()
     let yi = y.to_i64()
-    amid(texel(t, s, xi, yi), texel(t, s, xi + 1, yi), texel(t, s, xi, yi + 1), texel(t, s, xi + 1, yi + 1), fx, fy)
+    let above = over(texel(t, s, xi, yi), texel(t, s, xi + 1, yi), fx)
+    if fy == 0 { return above }
+    over(above, over(texel(t, s, xi, yi + 1), texel(t, s, xi + 1, yi + 1), fx), fy)
 }
 
 /// The colour between `a`, `b` to its right, and `c` and `d` below these, `fx` and `fy` 256ths of the way.
