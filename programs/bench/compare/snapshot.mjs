@@ -31,6 +31,8 @@ const spot = (z) => {
   return [(CENTER[0] / 360 + 0.5) * 2 ** z, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** z].map(Math.floor)
 }
 for (const [name, s] of Object.entries(style.sources)) {
+  // It becomes the name of a directory.
+  if (!/^[\w-]+$/.test(name)) throw new Error(`a source called ${name}`)
   if (s.url) {
     const about = await json(s.url)
     Object.assign(s, { tiles: about.tiles, minzoom: about.minzoom, maxzoom: about.maxzoom, attribution: about.attribution })

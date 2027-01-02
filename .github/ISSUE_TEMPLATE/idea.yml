@@ -1,0 +1,22 @@
+name: Something is missing
+description: An idea, or something that MapLibre can do and blood-map cannot
+labels: [enhancement]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: What do you want to do?
+      description: The map you have in mind says more than the function it would take.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How could it look?
+      description: A piece of a style, a call, or a picture of something that does it.
+  - type: checkboxes
+    id: self
+    attributes:
+      label: Who makes it?
+      options:
+        - label: I would like to make it myself, with or without AI.
