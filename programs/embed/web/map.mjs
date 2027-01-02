@@ -324,6 +324,11 @@ class Map_ {
     if (n) throw new Error(this.answer(n))
   }
 
+  /** Makes a decoded picture what the image, video or canvas source `source` shows from now on. False if there is no such one. */
+  show(source, { width, height, data }) {
+    return this.core.lend([source, data], (s, n, d, m) => this.x.map_show(this.h, s, n, d, m, width, height)) === 1
+  }
+
   /** Takes a decoded picture as icon `name`. `options` are as in the index of a sprite. */
   image(name, { width, height, data }, options = {}) {
     const n = this.core.lend([name, data, JSON.stringify(options)], (a, n, b, m, c, k) => this.x.map_icon(this.h, a, n, b, m, width, height, c, k))

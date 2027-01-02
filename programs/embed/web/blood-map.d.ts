@@ -165,6 +165,10 @@ export class BloodMap extends EventTarget {
   /** The same for all that is in `[[left, top], [right, bottom]]`, or in the whole view. A feature that is in several tiles
    * comes several times, each time as what of it is in one. */
   featuresIn(area?: [[number, number], [number, number]], options?: { layers?: string[] }): Promise<Feature[]>
+  /** The `<video>` that plays a source, once the map has asked for it. It is muted at first. */
+  video(source: string): HTMLVideoElement | undefined
+  /** Has the map show what is on `picture`, or on the canvas that a canvas source names, as it is now. */
+  show(source: string, picture?: ImageBitmapSource): Promise<void>
   /** Of a group of points, by the `cluster_id` among its properties: from which zoom level on it is shown as several, and
    * the points in it, at most `limit`, 10 by default, after the first `offset`. `null` if there is no such group any more. */
   cluster(source: string, id: number, options?: { limit?: number; offset?: number }): Promise<{ zoom: number; points: Feature[] } | null>

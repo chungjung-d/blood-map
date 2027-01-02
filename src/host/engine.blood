@@ -22,6 +22,8 @@ pub struct Engine {
     /// `from`, for what `bloodmap.font.letters` makes of them, or `text`, for what `bloodmap.font.groups` does, as
     /// `bloodmap.font.Drawn.bytes` has it, or nothing if no font has it.
     pub sets: bool
+    /// Whether they play the videos of the style, and have its canvases. See `Engine.hand_over`.
+    priv plays: bool
     /// What has to come before the first tiles: documents of sources, and icons.
     priv opening: Vec<Opening>
     /// Whether copies will do for documents that may have changed. What the network says is then looked at once
@@ -99,7 +101,7 @@ pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails {
 /// An engine for `style`. Addresses in it are relative to `base`.
 pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine {
     let notes = std.mem.take(mut style.warnings)
-    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, sets: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
+    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, sets: false, plays: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
     e.world.splits = KNOWS_WORDS
     let chart = e.world.style.chart()
@@ -150,7 +152,12 @@ pub fn Engine.expect(mut e: Engine, i: u64) {
     let need = Need { key: "source/${s.name}", urls: [], what: .Source, source: s.name.clone() }
     match s.kind {
         // The application paints it, with `Engine.show_picture`.
-        .Canvas => return
+        .Canvas if !e.plays => return
+        .Canvas | .Video if e.plays => {
+            need.urls = [live_url(s, [absolute(e.base, u) for u in s.urls])]
+            e.opening.push(Opening { need: move need, others: [] })
+            return
+        }
         .Video => {
             // A page offers the same video in several formats; WebM is the one that can be read here.
             let ways: Vec<Vec<str>> = [[absolute(e.base, u)] for u in s.urls if u.contains(".webm")]
@@ -171,6 +178,30 @@ pub fn Engine.expect(mut e: Engine, i: u64) {
     }
     if !at.is_empty() { e.opening.push(Opening.new(move need, [[at]])) }
 }
+
+/// Has whoever shows the map play its videos, which may then be of any kind that they know, and say what is on its canvases.
+/// They are asked for the first picture at an address that begins with `LIVE`, followed by JSON: `source`, and `video`, its
+/// addresses, or `canvas`, its name, and `animate`. `Engine.show_picture` takes those that follow.
+pub fn Engine.hand_over(mut e: Engine) {
+    e.plays = true
+    for i in 0..e.world.style.sources.len() {
+        let kind = e.world.style.sources[i].kind
+        if !(kind is .Video) && !(kind is .Canvas) { continue }
+        e.stop_opening(e.world.style.sources[i].name.clone())
+        e.expect(i)
+    }
+}
+
+pub const LIVE: str = "live:"
+
+/// `urls` are those of the source `s`, whole.
+priv fn live_url(s: bloodmap.style.Source, urls: Vec<str>) -> str {
+    let (key, what): (str, bloodmap.Value) = if s.kind is .Video { ("video", .List([.Str(u.clone()) for u in urls])) } else { ("canvas", .Str(s.urls[0].clone())) }
+    "$LIVE${bloodmap.Value.Object { keys: ["source", key, "animate"], values: [.Str(s.name.clone()), what, .Bool(s.animate)] }.json()}"
+}
+
+/// Whether videos can be played here. WebAssembly leaves that to the browser.
+const PLAYS: bool = !(std.os.target() is .Wasm)
 
 /// Makes the addresses of tiles whole, which are relative to `base`.
 priv fn Engine.place_tiles(mut e: Engine, i: u64, base: str) { for k in 0..e.world.style.sources[i].tiles.len() { e.world.style.sources[i].tiles[k] = absolute(base, e.world.style.sources[i].tiles[k]) } }
@@ -580,11 +611,14 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
 
 /// What the document `bytes` of source `s` holds.
 priv fn opened(s: bloodmap.style.Source, n: Need, move bytes: Vec<u8>, how: Recipe) -> Loaded needs { Files } {
-    match s.kind {
-        .Image => match move texture_of(Files.picture(bytes)) {
-            .Some(t) => return .Picture(move t)
-            .None => return .Bad("the picture is damaged")
+    if s.kind is .Image || (!n.urls.is_empty() && n.urls[0].starts_with(LIVE)) {
+        return match move texture_of(Files.picture(bytes)) {
+            .Some(t) => .Picture(move t)
+            .None => .Bad("the picture is damaged")
         }
+    }
+    match s.kind {
+        .Video if !PLAYS => return .Bad("whoever shows the map has to play it")
         .Video => match try bloodmap.film.Player.open(move bytes) {
             .Ok(film) => {
                 let _ = film.seek(0.0)

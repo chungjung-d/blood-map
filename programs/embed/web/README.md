@@ -115,6 +115,23 @@ itself.
 Something that is drawn above or next to the map by other means goes by `map.shown`, the view that is on the screen, after
 every `move` and every `picture`. `map.view` may be a picture ahead of it.
 
+## Videos and canvases
+
+The browser plays the videos of a style, so that every kind it knows will do, and the first address in `urls` that it can
+read counts. They begin by themselves, again and again and without a sound. A server that is not that of the page has to send
+`Access-Control-Allow-Origin`.
+
+```js
+await map.change({ do: 'pause', source: 'storm' })
+const video = map.video('storm') // the <video>, for everything else
+video.currentTime = 12
+video.muted = false // browsers want a click before that
+```
+
+A `canvas` source names a canvas in the page by its `id`. The map shows what is on it all the time, or with
+`animate: false` once, and again after `map.show('chart')`. A canvas that is not in the page, or any other picture that one
+can draw, is shown with `map.show('chart', canvas)`.
+
 ## In React
 
 ```jsx

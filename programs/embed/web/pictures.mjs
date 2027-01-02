@@ -32,6 +32,18 @@ function bare(bytes) {
   return kept
 }
 
+/** What is in `drawn`, an `ImageBitmap`, in the same way, or nothing where the browser does not say. */
+export function pixels(drawn) {
+  if (ink === undefined) ink = paper()
+  const { width, height } = drawn
+  if (ink) {
+    Object.assign(ink.canvas, { width, height })
+    ink.drawImage(drawn, 0, 0)
+  }
+  drawn.close()
+  return ink && width && height ? ink.getImageData(0, 0, width, height) : undefined
+}
+
 /**
  * The picture in a file, as `{ width, height, data }` with four bytes a pixel, or nothing if it is damaged. If it is `exact`
  * its colours are numbers, and stay as they are in the file instead of being made right for screens.
@@ -41,11 +53,7 @@ export async function picture(bytes, exact) {
   if (!ink) return (await reader()).picture(bytes)
   try {
     const drawn = await createImageBitmap(new Blob(exact ? bare(bytes) : [bytes]), { premultiplyAlpha: 'none', colorSpaceConversion: exact ? 'none' : 'default' })
-    const { width, height } = drawn
     // Everybody has the same canvas, and nobody waits with something on it.
-    Object.assign(ink.canvas, { width, height })
-    ink.drawImage(drawn, 0, 0)
-    drawn.close()
-    return ink.getImageData(0, 0, width, height)
+    return pixels(drawn)
   } catch {}
 }

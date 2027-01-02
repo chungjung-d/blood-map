@@ -532,6 +532,84 @@ async function pictures(page, gpu) {
   }
 }
 
+/** Videos of a kind that the browser plays, canvases that are in the page and others that are not. */
+async function reels(page, gpu) {
+  await page.goto(home)
+  const seen = await page.evaluate(async gpu => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const wait = ms => new Promise(done => setTimeout(done, ms))
+    const sheet = colour => {
+      const it = Object.assign(document.createElement('canvas'), { width: 64, height: 64 })
+      it.paint = colour => Object.assign(it.getContext('2d'), { fillStyle: colour }).fillRect(0, 0, 64, 64)
+      it.paint(colour)
+      return it
+    }
+    // A video that is red and then green, in what this browser records. WebKit on Linux does not.
+    const kind = globalThis.MediaRecorder && ['video/mp4;codecs=avc1.42001E', 'video/webm;codecs=vp9', 'video/webm'].find(kind => MediaRecorder.isTypeSupported(kind))
+    const parts = []
+    if (kind) {
+      const scene = sheet('#ff0000')
+      const film = new MediaRecorder(scene.captureStream(20), { mimeType: kind })
+      film.ondataavailable = e => parts.push(e.data)
+      film.start()
+      for (let i = 0; i < 20; i++, await wait(50)) scene.paint(i < 10 ? '#ff0000' : '#00ff00')
+      await new Promise(done => ((film.onstop = done), film.stop()))
+    }
+    const clip = URL.createObjectURL(new Blob(parts, { type: kind ?? '' }))
+    window.inPage = sheet('#0000ff')
+    inPage.id = 'ink'
+    inPage.style.display = 'none'
+    document.body.append(inPage)
+    const at = (west, south) => ({ coordinates: [[west, south + 60], [west + 90, south + 60], [west + 90, south], [west, south]] })
+    const layer = id => ({ id, type: 'raster', source: id, paint: { 'raster-fade-duration': 0 } })
+    window.map = new BloodMap(document.querySelector('#map'), { gpu, style: {
+      version: 8, center: [0, 0], zoom: 1,
+      sources: { clip: { type: 'video', urls: ['nowhere.mp4', clip], ...at(-90, 0) }, ink: { type: 'canvas', canvas: 'ink', ...at(0, 0) }, other: { type: 'canvas', animate: false, ...at(0, -60) }, none: { type: 'video', urls: ['nowhere.mp4'], ...at(-90, -60) } },
+      layers: [{ id: 'sea', type: 'background', paint: { 'background-color': '#ffffff' } }, ...['clip', 'ink', 'other', 'none'].map(layer)],
+    } })
+    map.addEventListener('picture', e => (window.notes = e.detail.notes))
+    await map.ready
+    while (!(kind ? map.video('clip')?.currentTime : map.video('clip'))) await wait(20)
+    const it = map.video('clip')
+    const { muted, loop } = it
+    await map.change({ do: 'pause', source: 'clip' })
+    window.go = async to => {
+      if (!kind) return wait(400)
+      it.currentTime = to
+      await new Promise(done => it.addEventListener('seeked', done, { once: true }))
+      await wait(400)
+    }
+    await go(0.2)
+    window.other = sheet('#ffff00')
+    await map.show('other', other)
+    await wait(400)
+    return { kind, muted, loop, paused: it.paused, none: map.video('ink') ?? 'none' }
+  }, gpu)
+  assert.deepEqual([seen.muted, seen.loop, seen.paused, seen.none], [true, true, true, 'none'])
+  const [red, green] = seen.kind ? [[255, 0, 0], [0, 255, 0]] : [[255, 255, 255], [255, 255, 255]]
+  const four = async colours => { for (const [i, colour] of colours.entries()) close(await colourOf(page, i % 2 ? 300 : 100, i < 2 ? 90 : 210), colour, 60) }
+  await four([red, [0, 0, 255], [255, 255, 255], [255, 255, 0]])
+  // Another moment of the video, and another picture on the canvas that is in the page. The other one has to be shown.
+  await page.evaluate(async () => {
+    inPage.paint('#000000')
+    other.paint('#ff00ff')
+    await go(0.8)
+  })
+  await four([green, [0, 0, 0], [255, 255, 255], [255, 255, 0]])
+  await page.evaluate(async () => {
+    map.show('other', other)
+    await map.change({ do: 'remove_source', source: 'ink' })
+    await map.change({ do: 'play', source: 'clip' })
+    await new Promise(done => setTimeout(done, 400))
+  })
+  close(await colourOf(page, 300, 90), [255, 255, 255], 40)
+  close(await colourOf(page, 300, 210), [255, 0, 255], 60)
+  if (seen.kind) assert.equal(await page.evaluate(() => map.video('clip').paused), false)
+  assert.ok((await page.evaluate(() => notes)).some(note => note.includes('`none`')), 'nobody hears of the video that is missing')
+  await page.evaluate(() => map.remove())
+  return seen.kind ?? 'canvases, and records no video to try'
+}
+
 /** Letters out of font files of the style, which come once, and again if they did not. */
 async function fonts(page) {
   await page.unrouteAll()
@@ -611,6 +689,7 @@ for (const name of process.argv.slice(2)) {
   await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await letters(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await fonts(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  for (const gpu of [true, false]) console.log(name, 'plays', await reels(await browser.newPage({ viewport: { width: 400, height: 300 } }), gpu))
   for (const gpu of [true, false]) await pictures(await browser.newPage({ viewport: { width: 400, height: 300 } }), gpu)
   if (name === 'chrome') await fingers(browser)
   await browser.close()
