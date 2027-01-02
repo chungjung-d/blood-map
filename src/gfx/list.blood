@@ -23,6 +23,10 @@ pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64, pub hollow: bool
 
 pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
 
+/// How a line fades to its sides: from `past` beyond its edge, over `over` inwards. With 0 for both it does not.
+@derive(Copy, Plain)
+pub struct Fade { pub past: f64, pub over: f64 }
+
 /// Texel rectangle inside a texture.
 @derive(Copy, Plain)
 pub struct Texels { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
@@ -88,8 +92,8 @@ pub enum Cmd {
     /// `ink` (a colour from `packed`) the image is a distance field to be filled with that colour.
     Pattern { from: u64, to: u64, texture: u64, src: Texels, inv: Mat3, opacity: f64, ink: u32 }
     /// Like `Fill` for the outline of a line whose middle is `path[steps..end]`, painted along it.
-    /// `inv` maps device pixels to the plane of the path. The outer `blur` of the `half` width fades.
-    Along { from: u64, to: u64, steps: u64, end: u64, inv: Mat3, half: f64, blur: f64, strip: Strip, opacity: f64 }
+    /// `inv` maps device pixels to the plane of the path. `half` is half its width.
+    Along { from: u64, to: u64, steps: u64, end: u64, inv: Mat3, half: f64, blur: Fade, strip: Strip, opacity: f64 }
     /// Draws part of a texture. `inv` maps device pixels to texels relative to `src`.
     /// `tiled` pictures end hard at their border, so neighbours meet without a seam. `tone` is one
     /// more than an index into `tones`, or 0. `sharp` shows texels as squares. With an `ink` (a
@@ -557,6 +561,9 @@ pub fn Assets.renew_relief(mut a: Assets, at: u64) {
     a.editions += 1
     a.reliefs[at].edition = a.editions
 }
+
+/// The number of the last change.
+pub fn Assets.newest(a: Assets) -> u64 { a.editions }
 
 /// A finished picture. Each pixel is premultiplied RGBA, with red in the low byte.
 pub struct Frame { pub width: u64, pub height: u64, pub px: Vec<u32> }

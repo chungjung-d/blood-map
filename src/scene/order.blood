@@ -9,6 +9,7 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
     let height = std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0)
     out.clear()
+    let before = stock.turn_to(cam0, w.now)
     stock.sweep(w, mut out)
     stock.press.begin(width, height, w.assets, mut out)
     out.tell([bloodmap.card.ORDER_CLEAR, out.here()])
@@ -25,64 +26,79 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     let shown = w.shown(cam)
     w.lay_out(mut stage, shown)
     let hilly = !stage.is_flat()
-    let footing: Option<Footing> = if hilly { w.footing(stage, width, height, mut stock, mut out) } else { .None }
-    if footing is .Some(f) {
-        stage.seen = f.seen
-        stock.press.land(f.ground, mut out)
+    // What lies flat on hills or a globe is drawn as a picture first, unless there is one that will do.
+    let woven: Option<Woven> = .None
+    if hilly {
+        let (points, tiles) = w.outline(stage, stage.mesh(), width, height)
+        if !points.is_empty() {
+            let it = w.weave(cam0, stage, points, shown, before, mut stock)
+            stock.press.land(w.footing(stage, tiles, it.cloth, mut stock, mut out), mut out)
+            stage.seen = bloodmap.tile.Box2.empty()
+            for p in points { stage.seen = stage.seen.with(p) }
+            woven = .Some(move it)
+        }
     }
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
-    // What lies flat on hills or a globe is drawn as a picture first.
-    let laid = footing.is_some()
-    let cloth = if footing is .Some(f) { Shot { cam: f.cam, ground: f.mat, width: f.ground.width, height: f.ground.height, ..shot.clone() } } else { shot.clone() }
-    let aside = false
+    let layers = Layers { at: 0, open: false, again: false, on: [] }
+    // How the layers on it are seen, if it has to be drawn.
+    let aside: Vec<Shot> = []
+    if woven is .Some(it) {
+        if it.from is .Some(s) {
+            let c = it.cloth
+            aside.push(Shot { cam: c.cam, ground: c.mat, seen: c.seen, stage: Stage { seen: c.seen, ..s.clone() }, width: c.room.0, height: c.room.1, air, above: false })
+        } else {
+            layers.again = true
+            layers.on = it.cloth.on.clone()
+        }
+    }
     let rim = w.rim(shown)
     let symbols: Vec<u64> = w.telling(shown, cam)
     let labels = if symbols.is_empty() { Map.new() } else { w.place_labels(shot, symbols) }
     for k in 0..shown.len() {
         if k == rim {
-            if aside { stock.press.spread(mut out) }
-            aside = false
+            layers.spread(mut stock.press, mut out)
             w.order_heaven(shot, mut stock, mut out)
         }
         let above = k >= rim
         let l = w.style.layers[shown[k]]
-        if laid {
-            cloth.above = above
-            cloth.air = if above { air } else { still(air) }
+        if layers.again {
+            layers.pass(l.serial, mut stock.press, mut out)
+            if w.lies_flat(l) { continue }
+        } else if !aside.is_empty() {
+            aside[0].above = above
+            aside[0].air = if above { air } else { still(air) }
             let lies = w.lies_flat(l)
             // Solids darken the ground around them.
             let list: Option<bloodmap.gfx.List> = if l.kind is .Extrusion {
                 let props = Props.new(l, w.moment(cam), w.nowhere)
-                if darkens(w, props, cloth) {
-                    let list = stock.lists.another(cloth.width.to_u64(), cloth.height.to_u64())
-                    shade_layer(w, l, props, cloth, mut list)
+                if darkens(w, props, aside[0]) {
+                    let list = stock.lists.another(aside[0].width.to_u64(), aside[0].height.to_u64())
+                    shade_layer(w, l, props, aside[0], mut list)
                     .Some(list)
                 } else { .None }
             } else { .None }
-            if lies || list.is_some() {
-                if !aside { stock.press.aside(cloth.width, cloth.height, mut out) }
-                aside = true
-            }
+            if lies || list.is_some() { layers.begin(l.serial, (aside[0].width, aside[0].height), mut stock.press, mut out) }
             if move list is .Some(list) { w.hand_on(move list, mut stock, mut out) }
             if lies {
-                w.order_one(shown[k], cloth, mut stock, mut out)
+                if w.order_layer(l, aside[0], mut layers, mut stock, mut out) { continue }
+                let list = stock.lists.another(aside[0].width.to_u64(), aside[0].height.to_u64())
+                paint(w, shown[k], aside[0], mut list)
+                w.hand_on(move list, mut stock, mut out)
                 continue
             }
         } else if hilly && w.lies_flat(l) { continue }
         shot.above = above
-        if !hilly && !(l.kind is .Symbol) {
-            w.order_one(shown[k], shot, mut stock, mut out)
-            continue
-        }
+        if (!hilly || l.kind is .Extrusion) && w.order_layer(l, shot, mut layers, mut stock, mut out) { continue }
         let list = stock.lists.another(width.to_u64(), height.to_u64())
         if l.kind is .Symbol { if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) } } else { paint(w, shown[k], shot, mut list) }
-        if aside && !list.cmds.is_empty() {
-            stock.press.spread(mut out)
-            aside = false
-        }
+        if !list.cmds.is_empty() { layers.spread(mut stock.press, mut out) }
         w.hand_on(move list, mut stock, mut out)
     }
-    if aside { stock.press.spread(mut out) }
+    layers.spread(mut stock.press, mut out)
+    if move woven is .Some(it) {
+        // Of a cloth in more pieces than there is room for only the last ones are there.
+        if layers.again || layers.at <= bloodmap.card.CLOTHS { stock.cloth = .Some(Cloth { on: layers.on, ..it.cloth }) }
+    }
     if rim == shown.len() { w.order_heaven(shot, mut stock, mut out) }
     let list = stock.lists.another(width.to_u64(), height.to_u64())
     w.mark(shot, mut list)
@@ -90,12 +106,40 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     stock.press.finish(mut out)
 }
 
-/// Draws layer `i` of the style, which has no labels.
-priv fn World.order_one(w: World, i: u64, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) needs { std.tasks.Tasks } {
-    if w.order_layer(w.style.layers[i], shot, mut stock, mut out) { return }
-    let list = stock.lists.another(shot.width.to_u64(), shot.height.to_u64())
-    paint(w, i, shot, mut list)
-    w.hand_on(move list, mut stock, mut out)
+/// The pictures that are laid over the ground one after the other, with what stands on it in between.
+priv struct Layers {
+    /// How many have been laid over it, and whether the next one was begun, or is waiting.
+    at: u32
+    open: bool
+    /// Whether the card has them already, and on which of them each layer is, by serial number.
+    again: bool
+    on: Vec<(u64, u32)>
+}
+
+/// Draws what comes on a picture of that `size`, beginning with layer `serial`.
+priv fn Layers.begin(mut l: Layers, serial: u64, size: (f64, f64), mut press: bloodmap.card.Press, mut out: bloodmap.card.Orders) {
+    if !l.open { press.aside(std.num.min(l.at, bloodmap.card.CLOTHS - 1), size.0, size.1, mut out) }
+    l.open = true
+    l.on.push((serial, l.at))
+}
+
+/// The same where the card has the picture with layer `serial`. All before that are laid over the ground by then.
+priv fn Layers.pass(mut l: Layers, serial: u64, mut press: bloodmap.card.Press, mut out: bloodmap.card.Orders) {
+    let .Some(i) = l.on.find_index({ o => o.0 == serial }) else { return }
+    let at = l.on[i].1
+    if at < l.at { return }
+    if l.open && at > l.at { l.spread(mut press, mut out) }
+    l.at = at
+    l.open = true
+}
+
+/// Lays the picture over the ground that was begun, if one was.
+priv fn Layers.spread(mut l: Layers, mut press: bloodmap.card.Press, mut out: bloodmap.card.Orders) {
+    if !l.open { return }
+    if !l.again { press.fold(mut out) }
+    press.spread(std.num.min(l.at, bloodmap.card.CLOTHS - 1), mut out)
+    l.at += 1
+    l.open = false
 }
 
 /// Has the card draw `list` if it can, and somebody else if not.
@@ -113,8 +157,9 @@ priv fn World.order_heaven(w: World, shot: Shot, mut stock: Stock, mut out: bloo
     w.hand_on(move list, mut stock, mut out)
 }
 
-/// Draws `l` from shapes that the card keeps, if that will do. It has to be on level ground, or on a picture of it.
-priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+/// Draws `l` from shapes that the card keeps, if that will do. What lies flat has to be on level ground, or on a picture
+/// of it. Of `layers`, which these pictures are for, whatever `l` stands on is laid over the ground first.
+priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut layers: Layers, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
     let prefix = match l.kind {
         .Fill => "fill"
         .Line => "line"
@@ -136,7 +181,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut sto
     let done = match l.kind {
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
         .Line => order_line(w, l, props, shot, mut stock, mut out)
-        _ => order_extrusion(w, l, props, shot, mut stock, mut out)
+        _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
     }
     if whole { stock.press.close(mut out) }
     if !done { out.words.truncate(start) }
@@ -316,7 +361,7 @@ priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
         r = Ruler.of(w.on(s), whole)
         let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
             k.shape = stock.again(k.shape)
-            out.loads.push(flat_shape(src, ids, k.shape, r, mut stock.ears))
+            out.loads.push(flat_shape(src, ids, k.shape, r, false, mut stock.ears))
             if lined {
                 k.more = stock.again(k.more)
                 out.loads.push(line_shape(src, ids, k.more, r))
@@ -498,9 +543,13 @@ priv fn is_between(a: (f64, u32), b: (f64, u32), c: (f64, u32)) -> bool {
     })
 }
 
-priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+/// With hills the ground with what lies on it, as far as `layers` has that, comes before the first building.
+priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut layers: Layers, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
     let how = build_of(w, l, props, shot)
-    if how.patterned || how.shaped || how.layered || how.bend > 0.0 || how.roof_color.is_some() || how.gloom > 0.0 || !how.opacity.is_fixed() || darkens(w, props, shot) { return false }
+    let hilly = shot.is_hilly()
+    if how.patterned || how.shaped || how.layered || how.bend > 0.0 || how.roof_color.is_some() || how.gloom > 0.0 || !how.opacity.is_fixed() { return false }
+    // Each piece of a globe stands another way, and without one the shade on the ground goes with the layer.
+    if shot.stage.ball.is_some() || (!hilly && darkens(w, props, shot)) { return false }
     let opacity = std.f64.clamp(how.opacity.fixed, 0.0, 1.0)
     if opacity <= 0.0 { return true }
     let zoom = shot.cam.zoom
@@ -512,24 +561,29 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
     let pieces: Vec<Piece> = []
     for s in w.plots(l, props, "fill-extrusion", shot) {
         r = Ruler.of(w.on(s), whole)
+        if shot.stage.land is .Some(land) { looks.worn.ground = land.edition(w, s.fit, w.on(s).extent) }
         let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
             k.shape = stock.again(k.shape)
             k.more = stock.again(k.more)
             out.loads.push(wall_shape(src, ids, k.shape, r))
-            out.loads.push(flat_shape(src, ids, k.more, r, mut stock.ears))
+            out.loads.push(flat_shape(src, ids, k.more, r, true, mut stock.ears))
         }, { src, f, mut t =>
             let c = if fixed { base } else { solid(how.color.at(zoom, f, src)) }
-            put_four(mut t, c.r, c.g, c.b, 1.0)
-            put_four(mut t, std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0), 0.0, 0.0)
+            let (top, foot) = (std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0))
+            for (from, _) in polygons_of(src, f) {
+                put_four(mut t, c.r, c.g, c.b, 1.0)
+                put_four(mut t, top, foot, w.under(src.part(from), s.fit, shot.stage), if hilly && foot <= 0.0 { BASEMENT } else { 0.0 })
+            }
         })
         if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
     }
     if pieces.is_empty() { return true }
+    layers.spread(mut stock.press, mut out)
     let set = out.here()
     let (_, rise) = shot.stage.rig(w, bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat))
     let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
     let lamp = how.lamp
-    out.four(1.0, 0.0, 0.0, 0.0)
+    out.four(1.0, shot.stage.base, shot.stage.unknown(), 0.0)
     out.four(base.r, base.g, base.b, 1.0)
     out.four(rise.0 * x - rise.2, rise.2 - rise.1 * y, rise.2, 0.0)
     out.four(lamp.x, lamp.y, lamp.z, lamp.intensity)

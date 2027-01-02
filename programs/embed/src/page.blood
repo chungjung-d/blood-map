@@ -21,6 +21,8 @@ pub struct Page {
     /// Addresses the host is busy with.
     asked: Set<str>
     todo: Vec<bloodmap.host.Need>
+    /// The view that `todo` is for, and when that was worked out. Nothing once the map has changed since.
+    sure: Option<(bloodmap.scene.Camera, f64)>
     /// When to ask again for what the network did not deliver, and how long to wait the time after that.
     again: Option<f64>
     pause: f64
@@ -42,6 +44,9 @@ pub struct Page {
     /// What a call says that says more than a number.
     answer: str
 }
+
+/// For how long what a view is lacking counts as known while nothing changes, in milliseconds.
+const SURE: f64 = 250.0
 
 /// How long to wait before asking again, at first and at most, in milliseconds.
 const FIRST_PAUSE: f64 = 1000.0
@@ -88,6 +93,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         here: Map.new()
         asked: Set.new()
         todo: []
+        sure: .None
         again: .None
         pause: FIRST_PAUSE
         last: bloodmap.gfx.Frame.none()
@@ -174,7 +180,16 @@ priv fn Page.is_time(mut p: Page, lacks: bool, now: f64) -> bool {
 pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
     let fresh: Vec<str> = []
     if std.mem.take(mut p.engine) is .Some(e) {
-        if p.is_time(e.is_lacking(), now) { e.retry() }
+        if p.is_time(e.is_lacking(), now) {
+            e.retry()
+            p.sure = .None
+        }
+        // Hosts ask after every picture, and most of the time nothing is new.
+        if p.sure is .Some((cam, since)) { if cam == p.cam && now >= since && now < since + SURE {
+            p.engine = .Some(move e)
+            return ""
+        } }
+        p.sure = .Some((p.cam, now))
         p.todo = e.wants(p.cam)
         for n in p.todo { for u in sources_of(n, p.fonts) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
@@ -226,6 +241,7 @@ const LETTERS: u64 = 64
 /// Takes `needs` into the map.
 pub fn Page.take(mut p: Page, needs: Vec<bloodmap.host.Need>) needs { bloodmap.host.Files, std.tasks.Tasks } {
     let .Some(e) = std.mem.take(mut p.engine) else { return }
+    p.sure = .None
     let got = bloodmap.host.fetch(needs, e.recipe(), mut p.fonts)
     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
     p.engine = .Some(move e)
@@ -341,6 +357,9 @@ pub struct State {
     open: bool
     waiting: u64
     moving: bool
+    /// In how many milliseconds there should be a better picture than the last one, which was made in a hurry. 0 if it
+    /// is as good as it can be.
+    due: f64
     credit: str
     trouble: str
     notes: Vec<str>
@@ -348,12 +367,14 @@ pub struct State {
 
 pub fn Page.state(p: Page) -> State {
     let c = p.cam
-    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.len() }, moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
+    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.len() }, moving: false, due: 0.0, credit: "", trouble: p.trouble.clone(), notes: [] }
     if p.engine is .Some(e) {
         s.open = true
         s.round = e.world.roundness(c)
         s.deep = e.world.is_deep(c)
-        s.moving = e.world.is_restless() || e.next_picture().is_some()
+        let owing = if p.cards.is_empty() { p.stock.owing() } else { p.cards[0].owing() }
+        if owing is .Some(at) { s.due = std.f64.max(at - e.world.now, 0.0) }
+        s.moving = e.world.is_restless() || e.next_picture().is_some() || (owing.is_some() && s.due == 0.0)
         s.credit = e.world.style.credits()
         s.notes = e.notes.clone()
     }
@@ -393,6 +414,7 @@ priv fn listed(all: Vec<bloodmap.scene.Hit>) -> str { "[${std.text.join([h.geojs
 /// Takes a picture as icon `name`. The answer is empty, or what is wrong.
 pub fn Page.image(mut p: Page, name: str, bytes: [u8], options: std.json.Value) -> str {
     let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
+    p.sure = .None
     let done: Result<(), bloodmap.host.ControlError> = try e.add_image(name, bytes, options)
     p.engine = .Some(move e)
     match done {
@@ -419,6 +441,7 @@ pub fn Page.spots(p: Page, cam: bloodmap.scene.Camera, places: [f64], mut out: [
 /// Does what `j` says to the style. The answer is empty, or what is wrong.
 pub fn Page.change(mut p: Page, j: std.json.Value) -> str {
     let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
+    p.sure = .None
     let done: Result<(), bloodmap.host.ControlError> = try change(mut e, j)
     p.engine = .Some(move e)
     match done {

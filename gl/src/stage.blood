@@ -38,6 +38,9 @@ pub fn Stage.carry_out(mut s: Stage, o: bloodmap.card.Orders, width: u64, height
     s.painter.card.draw(o, width, height) { _ => }?
 }
 
+/// The same as `Painter.owing`.
+pub fn Stage.owing(s: Stage) -> Option<f64> { s.painter.owing() }
+
 /// Forgets what it knows of the world it drew, so that it can draw another.
 pub fn Stage.turn_over(mut s: Stage) needs { Gl, Mac, Desk } { if s.enter() { s.painter.turn_over() } }
 

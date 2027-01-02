@@ -6,7 +6,7 @@ namespace bloodmap.soft
 
 /// What `Cmd.Along` says about one line.
 @derive(Copy)
-pub struct Course { pub steps: u64, pub end: u64, pub inv: bloodmap.gfx.Mat3, pub half: f64, pub blur: f64, pub strip: bloodmap.gfx.Strip, pub opacity: f32 }
+pub struct Course { pub steps: u64, pub end: u64, pub inv: bloodmap.gfx.Mat3, pub half: f64, pub blur: bloodmap.gfx.Fade, pub strip: bloodmap.gfx.Strip, pub opacity: f32 }
 
 /// The colour a distance-field texel gives: `ink` (from `packed`) where it is inside the shape.
 /// `per` is texels per pixel.
@@ -59,7 +59,7 @@ pub fn along(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodm
             }
             let off = std.f64.sqrt(best)
             let a = cover * c.opacity
-            if c.blur > 0.0 { a *= std.f64.clamp((c.half - off) / c.blur, 0.0, 1.0).to_f32() }
+            if c.blur.over > 0.0 { a *= std.f64.clamp((c.half + c.blur.past - off) / c.blur.over, 0.0, 1.0).to_f32() }
             if a <= 0.002 { continue }
             let at = y * w + x
             let ink: u32 = match c.strip {

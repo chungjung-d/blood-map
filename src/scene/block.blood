@@ -83,6 +83,9 @@ priv fn plane(p: (f64, f64, f64), q: (f64, f64, f64), r: (f64, f64, f64), s: (f6
     .Some(bloodmap.gfx.Plane { x: x.to_f32(), y: y.to_f32(), c: (p.2 - x * p.0 - y * p.1).to_f32(), lo: lo.to_f32(), hi: hi.to_f32() })
 }
 
+/// How many metres the walls of a building go on into the ground where that is not level.
+const BASEMENT: f64 = 10.0
+
 /// Blocks no taller than this many device pixels are drawn as a strip of wall under a strip of roof.
 const SPECK: f64 = 4.0
 
@@ -223,7 +226,7 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
 
     let dense = if icon is .Some(i) { 512.0 * std.f64.exp2(std.f64.floor(cam.zoom)) * i.ratio } else { 0.0 }
     // On a slope the wall goes on into the ground.
-    let foot = if shot.stage.land.is_some() && s.base_m <= 0.0 { s.base_m - 10.0 } else { s.base_m }
+    let foot = if shot.stage.land.is_some() && s.base_m <= 0.0 { s.base_m - BASEMENT } else { s.base_m }
     let texels = bloodmap.gfx.Mat3 { a: dense, e: dense, ..bloodmap.gfx.IDENTITY }.after(fit.to_world)
     let shell = Shell {
         rig

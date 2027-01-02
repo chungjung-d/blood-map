@@ -1,0 +1,171 @@
+/// Keeping the picture that is laid over ground that is not level.
+///
+/// The ground itself bends with every move of the camera, which the card does by itself. What lies on it looks almost the
+/// same from one picture to the next, and drawing that is most of the work. So while the camera moves, the same cloth is
+/// hung over the ground again as long as it covers what is seen, is fine enough, and nothing on it has changed for more
+/// than a few pictures. It is made larger than the view then, and for where the camera is going. Once the camera rests
+/// there is one that was made for just this view.
+namespace bloodmap.scene
+
+/// A cloth that the card has.
+struct Cloth {
+    /// World positions to its pixels, how many of these there are, and how many there is room for.
+    mat: bloodmap.gfx.Mat3
+    wide: f64
+    tall: f64
+    room: (f64, f64)
+    /// What of the world is on it, and the camera it was drawn with.
+    seen: bloodmap.tile.Box2
+    cam: Camera
+    /// The view it was made for, and whether it is as good as it can be for that.
+    look: Camera
+    exact: bool
+    /// The serial numbers of the layers that lie flat, as they were.
+    flat: Vec<u64>
+    /// Which layers are on it, by serial number. What stands on the ground can divide them, and then there are several
+    /// pictures: the other number says on which of them each is.
+    on: Vec<(u64, u32)>
+    /// What the application had said, the edition of the icons, and the newest things there were; see `World.newest`.
+    said: u64
+    icons: u64
+    since: (u64, u64)
+    /// Whether something on it was changing by itself.
+    fading: bool
+    /// In how many pictures it was used though something had changed.
+    late: u64
+}
+
+/// The last picture that the card was asked for.
+@derive(Copy)
+struct Last { cam: Camera, now: f64 }
+
+/// How many milliseconds after its last move the camera counts as resting. A hand that drags the map has such pauses.
+const SETTLES: f64 = 120.0
+
+/// For so many pictures something new may wait.
+const LATE: u64 = 3
+
+/// How far the view may be from the one that a cloth was made for: in zoom levels, as lines keep the width on the ground
+/// that they had, and in degrees, as light falls on hills from a side of the screen.
+const NEARBY: f64 = 0.1
+const TURNED: f64 = 6.0
+
+/// How much larger than the view a cloth is on each side while the camera moves, as a share of its shorter side.
+const SPARE: f64 = 0.14
+
+/// The shortest way from bearing or longitude `a` to `b`, in degrees.
+priv fn turn(a: f64, b: f64) -> f64 { std.f64.rem_euclid(b - a + 180.0, 360.0) - 180.0 }
+
+/// Notes that the view is `cam` now. The answer is the view before.
+fn Stock.turn_to(mut s: Stock, cam: Camera, now: f64) -> Option<Last> {
+    let before = s.last
+    if before is .Some(l) { if l.cam != cam { s.moved = now } }
+    s.last = .Some(Last { cam, now })
+    s.owes = false
+    before
+}
+
+/// When there should be another picture even if nothing changes, by the clock of `World.now`, as the last one was not as
+/// good as it can be.
+pub fn Stock.owing(s: Stock) -> Option<f64> { if s.owes { .Some(s.moved + SETTLES) } else { .None } }
+
+/// Where the camera will be in the middle of the time that a cloth of `spare` more CSS pixels on each side will do, if it
+/// goes on like this.
+priv fn ahead(l: Option<Last>, cam: Camera, now: f64, spare: f64) -> Camera {
+    let .Some(was) = l else { return cam }
+    let time = now - was.now
+    if time <= 0.0 || time > SETTLES { return cam }
+    let (east, north) = (turn(was.cam.lng, cam.lng) / time, (cam.lat - was.cam.lat) / time)
+    let (zoom, bearing, pitch) = ((cam.zoom - was.cam.zoom) / time, turn(was.cam.bearing, cam.bearing) / time, (cam.pitch - was.cam.pitch) / time)
+    // How many pixels at the edge of the view that is in a millisecond.
+    let degree = cam.world() / 360.0
+    let girth = std.f64.cos(std.f64.clamp(cam.lat, -85.0, 85.0) * std.f64.PI / 180.0)
+    let pan = std.f64.hypot(east * degree, north * degree / girth)
+    let swing = (std.f64.abs(bearing) + std.f64.abs(pitch)) * std.f64.PI / 180.0 * cam.distance()
+    let grow = std.f64.abs(zoom) * 0.693 * std.num.max(cam.width, cam.height).to_f64() / 2.0
+    let speed = pan + swing + grow
+    if speed <= 0.0 { return cam }
+    let t = std.f64.min(200.0, spare * 0.8 / speed)
+    t = std.f64.min(t, NEARBY * 0.9 / std.f64.max(std.f64.abs(zoom), 1.0e-9))
+    t = std.f64.min(t, TURNED * 0.9 / std.f64.max(std.f64.max(std.f64.abs(bearing), std.f64.abs(pitch)), 1.0e-9))
+    Camera { lng: cam.lng + east * t, lat: cam.lat + north * t, zoom: cam.zoom + zoom * t, bearing: cam.bearing + bearing * t, pitch: std.f64.clamp(cam.pitch + pitch * t, 0.0, std.f64.max(cam.pitch, MAX_PITCH)), ..cam }
+}
+
+/// Whether all of `points` are on the picture.
+priv fn Framing.has(f: Framing, points: Vec<bloodmap.tile.Pt>) -> bool {
+    let .Some(b) = frame_of(f.ground, points) else { return false }
+    b.x0 >= -1.0 && b.y0 >= -1.0 && b.x1 <= f.wide + 1.0 && b.y1 <= f.tall + 1.0
+}
+
+/// Whether cloth `c` covers all of `points`, which `cam` sees, and looks about right from there.
+priv fn Cloth.suits(c: Cloth, cam: Camera, points: Vec<bloodmap.tile.Pt>) -> bool {
+    let l = c.look
+    if cam.scale != l.scale || cam.chart != l.chart || std.f64.abs(cam.zoom - l.zoom) > NEARBY || std.f64.abs(turn(l.bearing, cam.bearing)) > TURNED || std.f64.abs(cam.pitch - l.pitch) > TURNED { return false }
+    Framing { seen: c.seen, cam: c.cam, ground: c.mat, wide: c.wide, tall: c.tall }.has(points)
+}
+
+/// Whether cloth `c` is not what the layers `flat` would draw now of the ground that `s` shows.
+priv fn World.is_outdated(w: World, c: Cloth, s: Stage, flat: Vec<u64>) -> bool {
+    if c.fading || w.is_restless() || c.said != w.said || c.icons != w.icons_edition() || c.flat.len() != flat.len() { return true }
+    for k in 0..flat.len() {
+        let l = w.style.layers[flat[k]]
+        // Nobody knows when the application draws something else.
+        if c.flat[k] != l.serial || l.kind is .Custom { return true }
+        if s.laid_out(l.source) is .Some(all) { if w.has_news(l.source, all.to_owned(), c.since) { return true } }
+    }
+    false
+}
+
+/// What to hang over the ground.
+struct Woven {
+    cloth: Cloth
+    /// How the ground is seen from where it has to be drawn. Nothing if the card has it already.
+    from: Option<Stage>
+}
+
+/// The cloth for the ground that `s` shows `cam`, with `points` for its corners. `shown` are the layers to draw, and `before`
+/// is the view before.
+fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, shown: Vec<u64>, before: Option<Last>, mut stock: Stock) -> Woven needs { std.tasks.Tasks } {
+    let moves = w.now - stock.moved < SETTLES
+    let flat: Vec<u64> = [i for i in shown if w.lies_flat(w.style.layers[i])]
+    stock.owes = moves
+    let have: Option<Cloth> = std.mem.take(mut stock.cloth)
+    if move have is .Some(c) {
+        if (moves || (c.exact && c.look == cam)) && c.suits(cam, points) {
+            let old = w.is_outdated(c, s, flat)
+            if old { c.late += 1 }
+            if !old || (moves && c.late <= LATE) { return Woven { cloth: c, from: .None } }
+        }
+    }
+    let (wide, tall) = (std.f64.round(s.cam.width.to_f64() * s.cam.scale), std.f64.round(s.cam.height.to_f64() * s.cam.scale))
+    let from = s.clone()
+    let look = cam
+    let taken = s.framing(points, wide * tall)
+    let exact = true
+    if moves {
+        let spare = std.f64.round(std.num.min(cam.width, cam.height).to_f64() * SPARE)
+        for next in [ahead(before, cam, w.now, spare), cam] {
+            let far = next.grown(spare.to_u64())
+            let other = w.stage(far)
+            let (x, y) = (far.width.to_f64() * far.scale, far.height.to_f64() * far.scale)
+            let (all, _) = w.outline(other, other.mesh(), x, y)
+            if all.is_empty() { continue }
+            let larger = other.framing(all, x * y)
+            if !larger.has(points) { continue }
+            w.lay_out(mut other, shown)
+            from = other
+            look = next
+            taken = larger
+            exact = false
+            break
+        }
+    }
+    let c = Cloth {
+        mat: taken.ground, wide: taken.wide, tall: taken.tall, room: stock.room(taken.wide, taken.tall), seen: taken.seen, cam: taken.cam, look, exact
+        flat: [w.style.layers[i].serial for i in flat], on: [], said: w.said, icons: w.icons_edition(), since: w.newest(), fading: w.is_restless(), late: 0
+    }
+    Woven { cloth: c, from: .Some(from) }
+}
+
+/// The edition of the sheet with all icons.
+priv fn World.icons_edition(w: World) -> u64 { if w.sprite is .Some(at) { w.assets.textures[at].edition } else { 0 } }

@@ -33,6 +33,10 @@ pub fn Painter.draw(mut p: Painter, w: bloodmap.scene.World, cam: bloodmap.scene
 
 fn pixels(n: u64, scale: f64) -> u64 { std.f64.max(std.f64.round(n.to_f64() * scale), 1.0).to_u64() }
 
+/// When there should be another picture even if nothing changes, by the clock of the world, as the last one is not as good
+/// as it can be: the camera was moving.
+pub fn Painter.owing(p: Painter) -> Option<f64> { p.stock.owing() }
+
 /// Copies the last picture to frame `into`, which has to be as large. A window has its lowest row first. Memory that
 /// others read has it the other way around, and needs the picture `turned`.
 pub fn Painter.show(p: Painter, into: u32, turned: bool) needs { Gl } { p.card.copy_to(into, turned) }

@@ -154,7 +154,12 @@ Changes to how things are drawn should not make it slower: `blood run --release 
 - In shaders nothing is asked about neighbouring pixels (`dFdx`, `texture` with smaller copies) after a `discard`. What
   comes of that differs from card to card.
 - On a globe and on hills the card draws what is flat aside, as one picture from above, and `card/ground.blood` shows that
-  on a mesh its shader bends. Nothing about the mesh depends on the view, so moving loads nothing new.
+  on a mesh its shader bends. Nothing about the mesh depends on the view, so moving loads nothing new. While the camera
+  moves, that picture is a little larger than the view and laid over the ground again as long as it will do, and there is
+  one made for just the view when it rests (`scene/cloth.blood`). Whatever a flat layer depends on has to be known there,
+  or the change shows late.
+- Buildings on hills are shapes that the card keeps, as they are on level ground: the table that goes with them says how
+  high the ground under each is, and is made again when better heights arrive.
 - Web pages seldom may share memory between threads, so `gfx.send` writes a display list down as words, and each drawer
   (`programs/embed/web/crew.mjs`) reads them and draws every so many-th band. What a list or a texture consists of has to
   be `Plain`; `@derive(Plain)` is enough.

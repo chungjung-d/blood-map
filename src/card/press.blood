@@ -55,7 +55,7 @@ pub struct Press {
 
 pub fn Press.new() -> Press {
     Press {
-        width: 1.0, height: 1.0, last: CLOTH, brief: [], used: 0
+        width: 1.0, height: 1.0, last: CLOTH + CLOTHS - 1, brief: [], used: 0
         points: Load { id: 1, layout: LAYOUT_POINTS, brief: true }
         marks: Load { id: 2, layout: LAYOUT_MARKS, brief: true }
         dots: Load { id: 3, layout: LAYOUT_DOTS, brief: true }

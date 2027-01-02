@@ -317,6 +317,35 @@ test "a graphics card gets shapes once, and again only what changed" {
     assert last.words[0] == bloodmap.card.ORDER_DROP
 }
 
+test "houses stand on hills as high as the ground is under each of them" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"terrain":{"source":"up"},"sources":{"up":{"type":"raster-dem","tiles":["x"],"encoding":"terrarium"},
+        "p":{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"MultiPolygon","coordinates":[[[[-90,-9],[-80,-9],[-80,9],[-90,9],[-90,-9]]],[[[80,-9],[90,-9],[90,9],[80,9],[80,-9]]]]}}}},
+        "layers":[{"id":"houses","type":"fill-extrusion","source":"p","paint":{"fill-extrusion-height":20}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let stock = bloodmap.scene.Stock.new()
+    // How high each house is, where it begins, the ground under it, and how far it goes on into that.
+    let houses: fn(bloodmap.card.Orders) -> Vec<f32> = { o =>
+        let out: Vec<f32> = []
+        for l in o.loads { if l.layout == bloodmap.card.LAYOUT_TABLE && l.floats.len() == 16 { for at in [4u64, 5, 6, 7, 12, 13, 14, 15] { out.push(l.floats[at]) } } }
+        out
+    }
+    let first = told(e.world, 1.0, mut stock)
+    assert houses(first) == [20.0, 0.0, -1.0e6, 10.0, 20.0, 0.0, -1.0e6, 10.0]
+    // A hundred metres in the west and two hundred in the east.
+    for (west, east) in [(100u8, 200u8), (50, 50)] {
+        let px: Vec<u8> = []
+        for _ in 0..4u64 { for x in 0..4u64 { for v in [128u8, if x < 2 { west } else { east }, 0, 255] { px.push(v) } } }
+        let .Some(d) = bloodmap.tile.Dem.from_rgba(4, 4, px, bloodmap.style.Heights { red: 256.0, green: 1.0, blue: 0.0, base: 32768.0 }) else { fail std.Malformed { at: 0 } }
+        let relief = d.relief(0, 0)
+        e.world.add_dem("up", bloodmap.scene.TileId { z: 0, x: 0, y: 0 }, move d, move relief)
+        let next = told(e.world, 1.0, mut stock)
+        assert houses(next) == [20.0, 0.0, west.to_f32(), 10.0, 20.0, 0.0, east.to_f32(), 10.0]
+        // Their shapes stay, and there is nothing to work out on the way.
+        assert next.loads.all { l => l.layout != bloodmap.card.LAYOUT_WIDE_WALL && l.layout != bloodmap.card.LAYOUT_FACES } && next.rest.is_empty()
+        assert houses(told(e.world, 1.01, mut stock)).is_empty()
+    }
+}
+
 test "what lies on a ball is drawn aside and laid over it, as often as the view changes" {
     let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"projection":{"type":"globe"},"sources":{"p":{"type":"geojson","data":{"type":"Point","coordinates":[3,3]}}},
         "layers":[{"id":"sea","type":"background","paint":{"background-color":"blue"}},{"id":"dots","type":"circle","source":"p","paint":{"circle-pitch-alignment":"map"}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
@@ -325,9 +354,35 @@ test "what lies on a ball is drawn aside and laid over it, as often as the view 
     let first = told(e.world, 1.0, mut stock)
     let .Some(size) = laid_over(first) else { fail std.Malformed { at: 0 } }
     assert first.words.contains(bloodmap.card.ORDER_BACK) && first.rest.is_empty()
-    // The mesh stays, and so does the size of the picture, which would take new memory each time.
-    let next = told(e.world, 1.01, mut stock)
-    assert next.loads.all { l => l.brief } && laid_over(next) == .Some(size)
+    // The mesh stays.
+    let next = told(e.world, 1.2, mut stock)
+    assert next.loads.all { l => l.brief } && laid_over(next).is_some()
+}
+
+test "what lies on a ball is laid over it again while the camera moves, and drawn once more when it rests" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"projection":{"type":"globe"},"sources":{"p":{"type":"geojson","data":{"type":"Point","coordinates":[3,3]}}},
+        "layers":[{"id":"sea","type":"background","paint":{"background-color":"blue"}},{"id":"dots","type":"circle","source":"p"},{"id":"veil","type":"background","paint":{"background-color":"blue","background-opacity":0.1}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let stock = bloodmap.scene.Stock.new()
+    let drawn: Vec<bool> = []
+    let owed: Vec<f64> = []
+    // The camera moves away a little, and rests.
+    for (now, zoom) in [(1000.0f64, 1.0f64), (1016.0, 0.95), (1032.0, 0.94), (1048.0, 0.93), (1064.0, 0.93), (1200.0, 0.93), (1216.0, 0.93)] {
+        e.world.now = now
+        let o = told(e.world, zoom, mut stock)
+        drawn.push(laid_over(o).is_some())
+        owed.push(stock.owing() ?? 0.0)
+        // Dots stand on the ball between the two, which are on pictures of their own then.
+        assert [o.words[i] for i in 2..o.words.len() if o.words[i - 2] == bloodmap.card.ORDER_BIND && o.words[i - 1] == bloodmap.card.SLOT_PICTURE && o.words[i] < bloodmap.card.CLOTH + bloodmap.card.CLOTHS]  == [bloodmap.card.CLOTH, bloodmap.card.CLOTH + 1]
+    }
+    assert drawn == [true, false, false, false, false, true, false]
+    assert owed == [0.0, 1136.0, 1152.0, 1168.0, 1168.0, 0.0, 0.0]
+    // Something new waits for a few pictures at most, and not at all when nothing moves.
+    e.set_property("sea", "background-color", std.json.Value.parse("\"lime\"")?) catch { _ => fail std.Malformed { at: 0 } }
+    assert laid_over(told(e.world, 0.93, mut stock)).is_some()
+    // From too far away it would be the wrong picture.
+    e.world.now = 1232.0
+    assert laid_over(told(e.world, 1.1, mut stock)).is_some()
 }
 
 /// The size of the picture that is laid over the ground.

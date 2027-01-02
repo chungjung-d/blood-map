@@ -43,6 +43,7 @@ let begun = 0 // when the last one was
 let lag = 0 // how long the card was at it, if that was longer than we were
 let view // { cam, width, height, scale }
 let moving = false
+let heard = 0 // when the view came from the page
 let dirty = true
 let news = false // something arrived since the last picture
 let drawn = 0 // when that was done
@@ -51,6 +52,7 @@ let shown // the camera and the scale of the last picture, and the view it was a
 let paced = false // whether what is on screen has not changed since the last picture was drawn
 let cost = 0 // what a picture with every pixel takes
 let costs = [] // the same for the last few
+let usual = 0 // what one of them takes, leaving out those that took long by way of exception
 let quick = false // whether that is less than QUICK
 let speed = [0, 0, 0] // degrees of longitude and latitude and levels a millisecond
 let looked = { when: 0 } // the view that is measured from
@@ -118,6 +120,7 @@ const actions = {
     view.cam = cam
     view.when = when
     moving = moves
+    heard = performance.now()
     soon()
   },
   change({ what, id }) {
@@ -335,7 +338,9 @@ function turn() {
   clearTimeout(later)
   // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
   const pressing = !shown || !same(shown.asked, cam) || (still && !full)
-  const wanted = pressing || (!paced && (dirty || state.moving || (news && rest <= 0)))
+  // While the map moves the next view is on its way already, and whatever else there is to show comes with that.
+  const next = moving ? heard + FRAME * 1.5 - performance.now() : 0
+  const wanted = pressing || (!paced && next <= 0 && (dirty || state.moving || (news && rest <= 0)))
   if (held) lag = performance.now() - begun
   held = wanted && !!(card ?? crews)?.busy
   // Pictures that pile up before the card would only be late. A crew says when it is done.
@@ -345,7 +350,7 @@ function turn() {
     return
   }
   if (wanted) draw(cam, still, state)
-  else if (news && !more && rest > 0) later = setTimeout(soon, rest)
+  else if (!more && (next > 0 || rest > 0 || state.due)) later = setTimeout(soon, next > 0 ? next : Math.min((news && rest) || Infinity, state.due || Infinity))
   if (more) soon()
   else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
 }
@@ -384,8 +389,8 @@ const frame = globalThis.requestAnimationFrame ?? (f => setTimeout(f, FRAME))
 function spend(time) {
   cost = time
   costs = [...costs.slice(-4), time]
-  // One that took long by way of exception changes nothing.
-  quick = [...costs].sort((a, b) => a - b)[costs.length >> 1] < QUICK * (quick ? 1.5 : 1)
+  usual = [...costs].sort((a, b) => a - b)[costs.length >> 1]
+  quick = usual < QUICK * (quick ? 1.5 : 1)
 }
 
 function draw(cam0, still, state) {
@@ -397,7 +402,7 @@ function draw(cam0, still, state) {
   const pans = !shown || [2, 3, 4, 5].every(i => shown.asked[i] === cam0[i])
   const together = !card && !!crews?.ready
   // A crew begins with the next picture while it is at one.
-  const each = together ? cost / 2 : cost
+  const each = card ? usual : together ? cost / 2 : cost
   const scale = still || pans || each < SLOW ? view.scale : Math.max(1, view.scale / 2)
   const plain = bare || (state.deep && quick)
   const cam = still || plain ? cam0 : ahead(cam0)

@@ -227,6 +227,20 @@ priv fn World.is_growing(w: World) -> bool {
     out
 }
 
+/// The numbers of the newest tile, and of the newest picture or piece of ground.
+fn World.newest(w: World) -> (u64, u64) { (w.editions, w.assets.newest()) }
+
+/// Whether what `s` shows at the places `all` has changed after there were `since`, as `World.newest` counts.
+fn World.has_news(w: World, s: str, all: Vec<Place>, since: (u64, u64)) -> bool {
+    if w.pictures.get_cloned(s) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
+    for p in all {
+        if w.tiles.get_view(p.key) is .Some(t) { if t.edition > since.0 { return true } }
+        if w.rasters.get_cloned(p.key) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
+        if w.reliefs.get_cloned(p.key) is .Some(at) { if w.assets.reliefs[at].edition > since.1 { return true } }
+    }
+    false
+}
+
 /// Whether the picture changes though the camera does not.
 pub fn World.is_restless(w: World) -> bool { w.style.is_fading(w.now) || w.style.layers.any({ l => l.is_fading(w.now) }) || w.is_growing() }
 

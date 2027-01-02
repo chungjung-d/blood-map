@@ -53,16 +53,18 @@ pub struct Ground {
     pub plots: Vec<Plot>
 }
 
-/// How the mesh of plots with the same number of cells is kept: where the corners of its hems begin, and those of its way
-/// to the north pole and to the other one.
+/// How the mesh of plots with the same number of cells is kept: where the corners of its way to the north pole begin, and
+/// those of its way to the other one.
 @derive(Copy)
-struct Mesh { id: u32, hems: u32, north: u32, south: u32, end: u32 }
+struct Mesh { id: u32, north: u32, south: u32, end: u32 }
 
 /// What `Press` knows about the ground of a picture.
 struct Laid { set: u32, parts: Vec<(Mesh, u32, Plot)> }
 
-/// The number of the picture that is laid over the ground.
-const CLOTH: u32 = 5
+/// The number of the picture that is laid over the ground, and how many such pictures there can be: where something stands
+/// on the ground between two layers that lie on it, these are on two.
+pub const CLOTH: u32 = 5
+pub const CLOTHS: u32 = 3
 
 /// How many rows of cells go on to a pole.
 const ROWS_TO_POLE: u32 = 6
@@ -74,11 +76,13 @@ priv fn Load.corner(mut l: Load, x: f64, y: f64) {
     l.floats.push(y.to_f32())
 }
 
-/// A row of `n` cells between the corners from `a` and those from `b` on, where the former are `by` apart.
-priv fn Load.cells(mut l: Load, n: u32, a: u32, b: u32, by: u32) {
+/// A row of `n` cells between the corners from `a` and those from `b` on, where the former are `by` apart. It is there
+/// from one side only, or from `both`.
+priv fn Load.cells(mut l: Load, n: u32, a: u32, b: u32, by: u32, both: bool) {
     for i in 0..n {
         let (nw, ne, sw, se) = (a + i * by, a + (i + 1) * by, b + i, b + i + 1)
         for c in [nw, se, ne, nw, sw, se] { l.index.push(c) }
+        if both { for c in [nw, ne, se, nw, se, sw] { l.index.push(c) } }
     }
 }
 
@@ -88,8 +92,7 @@ priv fn mesh_load(id: u32, side: u64) -> (Load, Mesh) {
     let row = n + 1
     let k = 1.0 / side.to_f64()
     for j in 0..row { for i in 0..row { out.corner(i.to_f64() * k, j.to_f64() * k) } }
-    for j in 0..n { out.cells(n, j * row, (j + 1) * row, 1) }
-    let hems = out.index.len().to_u32()
+    for j in 0..n { out.cells(n, j * row, (j + 1) * row, 1, false) }
     // Along the top, the bottom, the left and the right.
     for (x, y, from, by) in [(0.0f64, 0.0f64, 0u32, 1u32), (0.0, 1.0, n * row, 1), (0.0, 0.0, 0, row), (1.0, 0.0, n, row)] {
         let base = (out.floats.len() / 2).to_u32()
@@ -97,16 +100,16 @@ priv fn mesh_load(id: u32, side: u64) -> (Load, Mesh) {
             let t = i.to_f64() * k
             out.corner(16.0 + x + if by == 1 { t } else { 0.0 }, y + if by == 1 { 0.0 } else { t })
         }
-        out.cells(n, from, base, by)
+        out.cells(n, from, base, by, true)
     }
     let north = out.index.len().to_u32()
     let first = (out.floats.len() / 2).to_u32()
     for j in 0..ROWS_TO_POLE + 1 { for i in 0..row { out.corner(32.0 + i.to_f64() * k, j.to_f64()) } }
-    for j in 0..ROWS_TO_POLE { out.cells(n, first + (j + 1) * row, first + j * row, 1) }
+    for j in 0..ROWS_TO_POLE { out.cells(n, first + (j + 1) * row, first + j * row, 1, false) }
     let south = out.index.len().to_u32()
-    for j in 0..ROWS_TO_POLE { out.cells(n, first + j * row, first + (j + 1) * row, 1) }
+    for j in 0..ROWS_TO_POLE { out.cells(n, first + j * row, first + (j + 1) * row, 1, false) }
     let end = out.index.len().to_u32()
-    (out, Mesh { id, hems, north, south, end })
+    (out, Mesh { id, north, south, end })
 }
 
 /// The card's copy of heights number `at`, `side` of them to a side with a border one wide. `all` gives them.
@@ -174,40 +177,40 @@ pub fn Press.land(mut p: Press, g: Ground, mut out: Orders) {
 priv fn Press.over_ground(p: Press, program: u32, state: u32, mut out: Orders) {
     let .Some(l) = p.laid else { return }
     // No pixel is drawn twice, but every one may be again.
-    out.tell([ORDER_STATE, 0, ORDER_USE, program, ORDER_SET, l.set, SET_FOR_GROUND])
-    for front in [true, false] {
-        out.tell([ORDER_STATE, if front { state | STATE_FRONT } else { state }])
-        for (m, own, q) in l.parts {
-            if q.heights > 0 { out.tell([ORDER_BIND, SLOT_TABLE, q.heights]) }
-            if !front {
-                out.tell([ORDER_PART, m.id, m.hems, m.north - m.hems, own])
-                continue
-            }
-            out.tell([ORDER_PART, m.id, 0, m.hems, own])
-            if q.north { out.tell([ORDER_PART, m.id, m.north, m.south - m.north, own]) }
-            if q.south { out.tell([ORDER_PART, m.id, m.south, m.end - m.south, own + OWN.to_u32() * 4]) }
-        }
+    out.tell([ORDER_STATE, 0, ORDER_USE, program, ORDER_SET, l.set, SET_FOR_GROUND, ORDER_STATE, state | STATE_FRONT])
+    for (m, own, q) in l.parts {
+        if q.heights > 0 { out.tell([ORDER_BIND, SLOT_TABLE, q.heights]) }
+        out.tell([ORDER_PART, m.id, 0, m.north, own])
+        if q.north { out.tell([ORDER_PART, m.id, m.north, m.south - m.north, own]) }
+        if q.south { out.tell([ORDER_PART, m.id, m.south, m.end - m.south, own + OWN.to_u32() * 4]) }
     }
 }
 
 const SET_FOR_GROUND: u32 = 10
 
-/// What comes until `spread` is drawn as a picture of that size, which is then laid over the ground.
-pub fn Press.aside(mut p: Press, width: f64, height: f64, mut out: Orders) {
+/// What comes until `fold` is drawn as picture number `at`, below `CLOTHS`, of that size, which can then be laid over the
+/// ground as often as need be.
+pub fn Press.aside(mut p: Press, at: u32, width: f64, height: f64, mut out: Orders) {
     p.flush(mut out)
     p.before = .Some((p.width, p.height))
     p.width = width
     p.height = height
-    out.tell([ORDER_ASIDE, CLOTH, width.to_u32(), height.to_u32()])
+    out.tell([ORDER_ASIDE, CLOTH + at, width.to_u32(), height.to_u32()])
 }
 
-pub fn Press.spread(mut p: Press, mut out: Orders) {
+pub fn Press.fold(mut p: Press, mut out: Orders) {
     p.flush(mut out)
     let .Some((width, height)) = p.before else { return }
     p.before = .None
     p.width = width
     p.height = height
-    out.tell([ORDER_BACK, ORDER_BIND, SLOT_PICTURE, CLOTH])
+    out.tell([ORDER_BACK])
+}
+
+/// Lays picture number `at` over the ground.
+pub fn Press.spread(mut p: Press, at: u32, mut out: Orders) {
+    p.flush(mut out)
+    out.tell([ORDER_BIND, SLOT_PICTURE, CLOTH + at])
     p.over_ground(PROGRAM_GROUND, STATE_BLEND | STATE_NEAREST | STATE_ONCE, mut out)
 }
 

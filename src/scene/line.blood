@@ -153,7 +153,9 @@ priv fn line(
             list.inks.append_copy(look.ramp)
         }
     }
-    let finish = Finish { strip, blur: blur / unit, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
+    // What is blurred fades over as much more as any edge does: one pixel, half of it beyond the line.
+    let soft = if plain || blur <= 0.0 { 0.0 } else { 1.0 / pen.scale }
+    let finish = Finish { strip, blur: bloodmap.gfx.Fade { past: soft / 2.0, over: if soft > 0.0 { blur / unit + soft } else { 0.0 } }, opacity: if strip is .Ink(_) { 1.0 } else { opacity * (if shot.above { shot.air.clear(far) } else { 1.0 }) }, plain }
     let from = list.mark()
     let gap = look.gap.at(zoom, f, src)
     let shift = look.offset.at(zoom, f, src)
@@ -206,11 +208,12 @@ priv fn part_on(pts: [bloodmap.tile.Pt], view: bloodmap.tile.Box2) -> Option<(f6
 
 /// What a line that is more than one flat colour is coloured in with. `blur` is in tile units.
 @derive(Copy)
-pub struct Finish { pub strip: bloodmap.gfx.Strip, pub blur: f64, pub opacity: f64, pub plain: bool }
+pub struct Finish { pub strip: bloodmap.gfx.Strip, pub blur: bloodmap.gfx.Fade, pub opacity: f64, pub plain: bool }
 
 pub fn lay_line(mut pen: bloodmap.gfx.Pen, mut list: bloodmap.gfx.List, pts: [bloodmap.tile.Pt], s: bloodmap.gfx.Stroke, dash: Vec<f64>, how: Finish) {
     let from = list.mark()
-    if dash.is_empty() { pen.stroke(mut list, pts, s) } else { pen.dashes(mut list, pts, s, dash) }
+    let outline = if how.blur.past > 0.0 { bloodmap.gfx.Stroke { half: s.half + how.blur.past * 2.0, ..s } } else { s }
+    if dash.is_empty() { pen.stroke(mut list, pts, outline) } else { pen.dashes(mut list, pts, outline, dash) }
     let to = list.mark()
     if how.plain || to == from { return }
     let steps = list.path.len()
