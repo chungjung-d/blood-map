@@ -14,17 +14,17 @@
 #endif
 
 #define NEED(what) do { if (!(what)) { fprintf(stderr, "line %d: %s (%d %s)\n", __LINE__, #what, blood_last_trap_code(), blood_last_trap_msg()); exit(1); } } while (0)
-#define TEXT(s) (const uint8_t *)(s), strlen(s)
+#define BYTES(s) (const uint8_t *)(s), strlen(s)
 enum { SIDE = 128, ROOM = SIDE * SIDE * 4 };
 
 static uint8_t style[1 << 16], want[ROOM];
 static size_t length;
 
 static uint64_t open_map(const uint8_t *bytes, size_t n) {
-    uint64_t map = map_new(TEXT("style.json"), TEXT("{\"still\":true}"));
+    uint64_t map = map_new(BYTES("style.json"), BYTES("{\"still\":true}"));
     NEED(map);
     map_size(map, SIDE, SIDE, 1);
-    map_give(map, TEXT("style.json"), bytes, n, 200);
+    map_give(map, BYTES("style.json"), bytes, n, 200);
     return map;
 }
 
@@ -102,8 +102,8 @@ int main(int argc, char **argv) {
     map_free(gone);
     uint64_t wrong[] = {0, 1, 12345, UINT64_MAX, (uint64_t)1 << 63, gone};
     for (size_t i = 0; i < sizeof wrong / sizeof *wrong; i++) {
-        map_give(wrong[i], TEXT("a"), TEXT("b"), 200);
-        NEED(!map_state(wrong[i]) && !map_asks(wrong[i], 0) && !map_take(wrong[i]) && !map_draw(wrong[i], 0, 0, out, sizeof out) && !map_find(wrong[i], TEXT("{}")));
+        map_give(wrong[i], BYTES("a"), BYTES("b"), 200);
+        NEED(!map_state(wrong[i]) && !map_asks(wrong[i], 0) && !map_take(wrong[i]) && !map_draw(wrong[i], 0, 0, out, sizeof out) && !map_find(wrong[i], BYTES("{}")));
         map_free(wrong[i]);
         NEED(blood_last_trap_code() == 0);
     }
@@ -116,9 +116,9 @@ int main(int argc, char **argv) {
     map_answer(map, out, 3);
     NEED(out[0] == '{' && out[3] == 0 && blood_last_trap_code() == 0);
     map_give(map, (const uint8_t *)"\xff\xfe", 2, NULL, 0, 200);
-    NEED(blood_last_trap_code() == 0 && map_change(map, TEXT("{")) > 0 && map_change(map, TEXT("{\"do\":\"add_layer\",\"value\":5}")) > 0);
-    map_find(map, TEXT("[[["));
-    map_image(map, TEXT("dot"), TEXT("not a picture"), TEXT("{"));
+    NEED(blood_last_trap_code() == 0 && map_change(map, BYTES("{")) > 0 && map_change(map, BYTES("{\"do\":\"add_layer\",\"value\":5}")) > 0);
+    map_find(map, BYTES("[[["));
+    map_image(map, BYTES("dot"), BYTES("not a picture"), BYTES("{"));
     NEED(blood_last_trap_code() == 0 && map_state(map));
 
     /* A length without bytes is a mistake of who calls, and told. The map is still there, as it was not touched. */
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
     /* Styles that are broken, all of them and bit by bit. */
     const char *broken[] = {"", "{", "[]", "null", "{\"version\":8}", "{\"version\":8,\"sources\":5,\"layers\":7}", "\xff\xff"};
     for (size_t i = 0; i < sizeof broken / sizeof *broken; i++) {
-        map = open_map(TEXT(broken[i]));
+        map = open_map(BYTES(broken[i]));
         NEED(blood_last_trap_code() == 0 && map_state(map) > 0);
         map_free(map);
     }
