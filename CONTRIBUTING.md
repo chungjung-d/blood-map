@@ -90,6 +90,16 @@ blood lint                                # advice; new warnings should have a r
 blood run --release bloodmap.demo.main    # three pictures without any network
 ```
 
+What other languages load is built first, and then tried from each of them. Nothing of it needs the network:
+
+```sh
+.github/scripts/library.sh library
+bindings/c/try.sh library tried
+BLOODMAP_LIBRARY=$(ls "$PWD"/library/lib/*bloodmap.*) PYTHONPATH=bindings/python python3 -m unittest discover bindings/python/tests
+```
+
+With the program in `BLOODMAP_PROGRAM` the last one compares pictures with it.
+
 Changes to what is drawn should not make the comparison with the reference worse:
 
 ```sh
