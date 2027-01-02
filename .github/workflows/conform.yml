@@ -1,13 +1,14 @@
 # Draws the render tests of MapLibre GL JS: none may be further from its picture than site/tests.json says. Then draws them
-# again with their files damaged, which must neither end the program nor take for ever.
+# again with their files damaged, which must neither end the program nor take for ever. The programs for graphics cards
+# have to draw them, too, in Chrome, which works out by itself what a card would do.
 name: Conform
 
 on:
   push:
     branches: [main]
-    paths: [src/**, programs/conform/**, workspace.blood]
+    paths: [src/**, programs/conform/**, programs/embed/web/gl.mjs, workspace.blood]
   pull_request:
-    paths: [src/**, programs/conform/**, workspace.blood, .github/workflows/conform.yml, .github/scripts/compare.mjs, .github/scripts/reference.mjs]
+    paths: [src/**, programs/conform/**, programs/embed/web/gl.mjs, site/tests.json, workspace.blood, .github/workflows/conform.yml, .github/scripts/compare.mjs, .github/scripts/reference.mjs]
   workflow_dispatch:
     inputs:
       harm:
@@ -54,3 +55,33 @@ jobs:
         with:
           name: conform
           path: "*.txt"
+
+  card:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      REFERENCE: maplibre-gl-js/test/integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: blood build --release bloodmap.conform.main -o conform
+      - run: sudo apt-get install -y -qq lld
+      - run: programs/embed/web/build.sh
+      - run: node .github/scripts/reference.mjs maplibre-gl-js
+      - run: npm install --no-save --no-audit --no-fund playwright-core@1.66.1
+      # One of the pictures is larger than such a card can have them, and that is an error.
+      - name: Draw
+        run: |
+          mkdir orders
+          ./conform --tests "$REFERENCE" --limit 0 --orders orders > /dev/null
+          SMOOTH=0 node programs/conform/replay.mjs orders || true
+      - name: Compare
+        run: |
+          ./conform --tests "$REFERENCE" --limit -1 --drawn orders > card.txt
+          node .github/scripts/compare.mjs card < card.txt | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: card
+          path: card.txt

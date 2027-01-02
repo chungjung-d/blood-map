@@ -136,7 +136,8 @@ every number above 0, and nothing is compared. When it ends early, the last name
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --harm 1
 ```
 
-Pull requests have all of this done, and fail when a test is further from its picture than `site/tests.json` says.
+Pull requests have all of this done, and fail when a test is further from its picture than `site/tests.json` says: on the
+processor, and with the programs for graphics cards, which Chrome on Linux runs without one.
 
 Changes to the view for web pages can be tried in browsers, after `programs/embed/web/build.sh`. Pull requests have that
 done in Chrome, Firefox and WebKit, and run both apps:
