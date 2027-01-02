@@ -265,13 +265,13 @@ void main() {
 }
 "#
 
-// What buildings look like: `S[1]` is the colour if they share it, `S[3]` where light comes from and how strong it is,
+// What buildings look like: `S[1]` is the colour if they share it, `S[3]` the way to the light and how strong it is,
 // `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what it all adds up to.
 priv const SOLID: str = r#"
 flat out vec4 tint;
 out vec3 lit;
 vec3 light(vec3 c, vec3 normal, float shade) {
-    float facing = clamp(dot(normal, S[3].xyz) * 1.15, 0.0, 1.0);
+    float facing = clamp(dot(normal, S[3].xyz), 0.0, 1.0);
     float bright = dot(c, vec3(0.2126, 0.7152, 0.0722));
     bool apart = S[6].y > 0.0;
     vec3 low = S[5].rgb * ((apart ? S[5].a : S[5].a * (1.0 - facing)) * shade);

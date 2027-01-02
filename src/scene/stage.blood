@@ -168,12 +168,13 @@ pub fn Ball.near(b: Ball, p: bloodmap.tile.Pt, up: f64) -> bloodmap.gfx.Mat3 {
     }
 }
 
-/// Where light comes from at `p`, as east, south and up there. `d` is the same for a flat map; on a ball
-/// it comes from the other side of straight up, as in MapLibre.
+/// The way to the light at `p`, as east, south and up there. `d` is the same for a flat map and for where the camera looks.
+/// On a ball it does not matter how far away the light is, as in MapLibre.
 pub fn Ball.lit_from(b: Ball, p: bloodmap.tile.Pt, d: (f64, f64, f64)) -> (f64, f64, f64) {
     let (n, e, s) = on_sphere(p)
-    let v = b.turned(V3 { x: -d.0, y: -d.1, z: d.2 })
-    let (x, y, z) = (dot(v, unit_of(e)), dot(v, unit_of(s)), dot(v, n))
+    // In MapLibre both light and walls are mirrored there.
+    let v = unit_of(b.turned(V3 { x: -d.0, y: -d.1, z: d.2 }))
+    let (x, y, z) = (-dot(v, unit_of(e)), -dot(v, unit_of(s)), dot(v, n))
     (d.0 + (x - d.0) * b.round, d.1 + (y - d.1) * b.round, d.2 + (z - d.2) * b.round)
 }
 
@@ -810,6 +811,17 @@ test "a globe shows its near side only" {
     let all = s.cover_ball(b, 512.0, 0, 14, .Shapes, true)
     // The far half of the world is not there.
     assert all.any({ t => t.z == 2 && t.x == 1 && t.y == 1 }) && all.len() < 16
+}
+
+test "light comes from one side on a whole globe" {
+    let b = Ball.new(Camera { lng: 0.0, lat: 0.0, zoom: 2.0, width: 600, height: 600 }, 1.0)
+    let (x, y, z) = b.lit_from(bloodmap.tile.mercator(0.0, 0.0), (0.6, 1.6, 1.0))
+    // Where the camera looks it is as on a flat map, but for how far away it is.
+    let far = std.f64.sqrt(0.36 + 2.56 + 1.0)
+    assert std.f64.abs(x - 0.6 / far) < 1.0e-9 && std.f64.abs(y - 1.6 / far) < 1.0e-9 && std.f64.abs(z - 1.0 / far) < 1.0e-9
+    // A quarter further east its height is what came from the west there.
+    let (e, _, up) = b.lit_from(bloodmap.tile.mercator(90.0, 0.0), (0.6, 0.0, 0.8))
+    assert std.f64.abs(up + 0.6) < 1.0e-9 && std.f64.abs(e - 0.8) < 1.0e-9
 }
 
 test "a globe has no use for tiles beside the screen or behind it" {

@@ -14,12 +14,10 @@ pub struct Lamp {
     pub apart: bool
     /// How dark shadows on the ground are.
     pub shadow: f64
-    /// Towards the light: east, south, up.
+    /// Towards the light: east, south, up. The further away it is, the more it lights faces that are turned aside.
     pub x: f64
     pub y: f64
     pub z: f64
-    /// What east counts for on walls: on a globe MapLibre lights them as if they were mirrored.
-    pub side: f64 = 1.0
 }
 
 pub fn World.lamp(w: World, cam: Camera) -> Lamp {
@@ -30,6 +28,7 @@ pub fn World.lamp(w: World, cam: Camera) -> Lamp {
     let turn = if p.text("light-anchor", "viewport", 0, w.nowhere) == "map" { 0.0 } else { cam.bearing }
     let azimuth = if at.len() > 1 { at[1] } else { 210.0 }
     let polar = if at.len() > 2 { at[2] } else { 30.0 }
+    let away = if at.len() > 0 { at[0] } else { 1.15 }
     let (sa, ca) = std.f64.sin_cos((azimuth + turn - 90.0) * std.f64.PI / 180.0)
     let (sp, cp) = std.f64.sin_cos(polar * std.f64.PI / 180.0)
     Lamp {
@@ -38,14 +37,14 @@ pub fn World.lamp(w: World, cam: Camera) -> Lamp {
         ambient: std.f64.clamp(p.num("light-ambient-intensity", 1.0 - intensity, 0, w.nowhere), 0.0, 1.0)
         apart: p.has("light-ambient-color") || p.has("light-ambient-intensity")
         shadow: std.f64.clamp(p.num("light-shadow-intensity", 0.0, 0, w.nowhere), 0.0, 1.0)
-        x: ca * sp, y: sa * sp, z: cp
+        x: ca * sp * away, y: sa * sp * away, z: cp * away
     }
 }
 
 /// What light makes of each of red, green and blue of `c` on a face with this unit normal; `z`
 /// points up. `shade` darkens walls near the ground.
 priv fn Lamp.falls(l: Lamp, c: bloodmap.color.Rgba, nx: f64, ny: f64, nz: f64, shade: f64) -> (f64, f64, f64) {
-    let facing = std.f64.clamp((nx * l.x + ny * l.y + nz * l.z) * 1.15, 0.0, 1.0)
+    let facing = std.f64.clamp(nx * l.x + ny * l.y + nz * l.z, 0.0, 1.0)
     let bright = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
     let low = (if l.apart { l.ambient } else { l.ambient * (1.0 - facing) }) * shade
     let high = (if l.apart { l.intensity } else { std.f64.max(1.0 - bright + l.intensity, 1.0) }) * facing * shade
@@ -73,6 +72,17 @@ pub fn Lamp.on_picture(l: Lamp, nx: f64, ny: f64, nz: f64, shade: f64) -> (f32, 
 
 /// Where the shadow of something a metre high falls: metres east and south.
 pub fn Lamp.cast(l: Lamp) -> (f64, f64) {
-    let down = std.f64.max(l.z, 0.15)
+    let down = std.f64.max(l.z, std.f64.max(0.15 * std.f64.sqrt(l.x * l.x + l.y * l.y + l.z * l.z), 1.0e-9))
     (-l.x / down, -l.y / down)
+}
+
+test "a light further away lights more of what is turned aside" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"light":{"anchor":"map","position":[2,90,60]},"sources":{},"layers":[]}"#)) catch { _ => fail std.Malformed { at: 0 } }
+    let l = World.new(move style).lamp(Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 8, height: 8 })
+    // From the east, 30 degrees up.
+    assert std.f64.abs(l.x - std.f64.sqrt(3.0)) < 1.0e-9 && std.f64.abs(l.y) < 1.0e-9 && std.f64.abs(l.z - 1.0) < 1.0e-9
+    let grey = bloodmap.color.from_hex(0x808080)
+    assert l.lit(grey, 1.0, 0.0, 0.0, 1.0).r == l.lit(grey, 0.0, 0.0, 1.0, 1.0).r && l.lit(grey, 0.0, 1.0, 0.0, 1.0).r < l.lit(grey, 1.0, 0.0, 0.0, 1.0).r
+    let (east, south) = l.cast()
+    assert std.f64.abs(east + std.f64.sqrt(3.0)) < 1.0e-9 && std.f64.abs(south) < 1.0e-9
 }
