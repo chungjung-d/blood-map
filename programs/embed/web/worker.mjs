@@ -366,7 +366,8 @@ function ahead(cam) {
   const far = Math.hypot(speed[0], speed[1] / Math.cos((cam[1] * Math.PI) / 180)) * time * px
   const reach = MARGIN + (Math.min(view.width, view.height) / 2) * (2 ** out - 1)
   const k = far > reach ? reach / far : 1
-  return [cam[0] + speed[0] * time * k, cam[1] + speed[1] * time * k, cam[2] - out, ...cam.slice(3)]
+  const lat = Math.min(Math.max(cam[1] + speed[1] * time * k, -90), 90)
+  return [cam[0] + speed[0] * time * k, lat, cam[2] - out, ...cam.slice(3)]
 }
 
 /** Notes that a picture was drawn, until the screen shows it. */
