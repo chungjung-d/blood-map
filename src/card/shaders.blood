@@ -10,7 +10,7 @@
 /// the second, how far away the centre of the view is and the edge of the ground, and whether shapes fade in it.
 namespace bloodmap.card
 
-priv const VERTEX_HEAD: str = r#"#version 300 es
+const VERTEX_HEAD: str = r#"#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
@@ -25,7 +25,7 @@ vec4 seen(vec3 p) { return vec4(p.xy, p.z * 1.0005001 - 0.1000250, p.z); }
 vec3 ground(vec2 p) { vec3 q = vec3(p, 1.0); return vec3(dot(O[0].xyz, q), dot(O[1].xyz, q), dot(O[2].xyz, q)); }
 "#
 
-priv const FRAGMENT_HEAD: str = r#"#version 300 es
+const FRAGMENT_HEAD: str = r#"#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
@@ -91,22 +91,10 @@ void main() {
 // says how many fours of the table each feature has, and which are the colour and the sizes: the width, that of the gap,
 // the way to the side, and how soft the edge is. Without a table they are `S[1]` and `S[2]`. `S[3]` is how lines end and
 // meet, and the limits for the latter; `S[4]` is for dashes: how many lengths, all of it, and the share that is drawn.
-//
-// Maps are full of lines, and cards spend most of their time on the pixels of those. `PLAIN` ones have nothing but a colour
-// and a width, and come to the other program with all worked out that is the same for a stretch or changes evenly on it.
 priv const LINE_VERTEX: str = r#"
 layout(location = 0) in ivec4 places;
 layout(location = 1) in ivec4 others;
 layout(location = 2) in uvec3 more;
-#ifdef PLAIN
-flat out vec4 tint;
-flat out float half_wide;
-flat out vec2 rare;   // whether any of it is beyond the part of the tile to draw, and whether an end of it is cut off
-flat out vec4 corner; // as below
-out vec3 way; // to the side, and how far beyond each end, if that is round
-out vec2 gone; // how far beyond each end
-vec4 size;
-#else
 flat out vec4 src;
 flat out vec3 strip; // texels to a unit along the line, whether they are a shape, and the whole way in units
 flat out float blur;
@@ -116,7 +104,6 @@ flat out vec4 corner; // for each end: how the middle line of the corner leans, 
 flat out float start;
 flat out float page;  // pixels of a page to a unit
 out vec3 way; // along the line from where it starts, to the side, and along it from where it ends
-#endif
 const float CAP = 0.0, MEET = 1.0, SHARP = 2.0;
 void main() {
     vec2 a = local(places.xy), b = local(places.zw);
@@ -128,16 +115,12 @@ void main() {
     float i0 = float(more.z) * S[0].x;
     vec4 wide = S[0].x > 0.0 && S[0].z >= 0.0 ? row(i0 + S[0].z) : S[2];
     tint = S[0].x > 0.0 ? row(i0 + S[0].y) : S[1];
-#ifdef PLAIN
-    float page;
-#endif
     // On a globe a row of the map is as long as its parallel, but lines are as wide as anywhere.
     page = O[0].w * (1.0 + (max(O[5].w / cosh(O[5].x - (a.y + b.y) * 0.5 * O[5].y), 0.02) - 1.0) * O[5].z);
     float unit = 1.0 / page;
     float half_width = wide.x * 0.5 * unit;
     float open = wide.y > 0.0 ? (wide.y + wide.x) * 0.5 * unit : 0.0;
     size = vec4(half_width, open, wide.z * unit, len);
-#ifndef PLAIN
     start = float(more.x) * O[2].w;
     blur = wide.w * unit;
     src = vec4(0.0, 0.0, 1.0, 1.0);
@@ -147,7 +130,6 @@ void main() {
         vec4 how = row(i0 + 3.0);
         strip.xy = vec2(how.x * page, how.y);
     }
-#endif
     float last = float(gl_VertexID >> 1), hand = float(gl_VertexID & 1) * 2.0 - 1.0;
     float reach = half_width + open;
     corner = vec4(0.0, CAP, 0.0, CAP);
@@ -184,46 +166,10 @@ void main() {
     float from = dot(end, along) + ahead, most = O[1].w * 262144.0;
     ahead -= last > 0.5 ? max(from - most, 0.0) : min(from + most, 0.0);
     way = vec3(last > 0.5 ? len + ahead : ahead, s, last > 0.5 ? ahead : ahead - len);
-#ifdef PLAIN
-    half_wide = half_width;
-    gone = vec2(-way.x, way.z) + size.z * corner.xz;
-    way = vec3(s - size.z, -1.0, -1.0);
-    rare.y = 0.0;
-    for (int i = 0; i < 2; i++) {
-        vec2 mine = i == 0 ? corner.xy : corner.zw;
-        float half_cos = inversesqrt(1.0 + mine.x * mine.x);
-        bool shallow = half_cos * S[3].w >= 1.0, bowed = mine.y == CAP ? S[3].x > 1.5 : S[3].y > 1.5 && !shallow;
-        if (bowed) way[i + 1] = gone[i];
-        if (mine.y == SHARP || !bowed && (mine.y == CAP || !shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0))) rare.y = 1.0;
-    }
-    float around = (reach + O[1].w * max(max(ground(a).z, ground(b).z), 0.05)) * 4.0 + abs(size.z);
-    vec2 low = min(a, b) - around, high = max(a, b) + around;
-    rare.x = float(low.x < O[3].x || low.y < O[3].y || high.x >= O[3].z || high.y >= O[3].w);
-#endif
     vec2 p = end + along * ahead + side * s;
     on_tile = p;
     gl_Position = seen(ground(p));
     if (len <= 0.0 || wide.x <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-}
-"#
-
-// How much of a pixel is left of a line that goes around a corner, `past` beyond its end and `s` to the side: it is `wide`
-// to each side, and a pixel `across` and `ahead`.
-priv const CORNER: str = r#"
-float cut(vec2 mine, float past, float s, float wide, float across, float ahead) {
-    float slope = abs(mine.x);
-    float half_cos = inversesqrt(1.0 + slope * slope);
-    bool shallow = half_cos * S[3].w >= 1.0;
-    // To the side that the line turns away from.
-    float outer = -s * sign(mine.x);
-    if (mine.y > 1.5 && outer < 0.0) return clamp(0.5 - past / ahead, 0.0, 1.0);
-    if (S[3].y > 1.5 && !shallow) return 1.0;
-    if (!shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0)) {
-        // Cut off straight.
-        float half_sin = slope * half_cos;
-        return clamp(0.5 - (past * half_sin + (outer - wide) * half_cos) / mix(across, ahead, half_sin), 0.0, 1.0);
-    }
-    return mine.y > 1.5 ? clamp(0.5 - (past - outer * slope) / ahead, 0.0, 1.0) : 1.0;
 }
 "#
 
@@ -272,12 +218,22 @@ void main() {
             full = min(full, cover(r, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
         } else full *= clamp((S[3].x > 0.5 ? size.x : 0.0) / ahead - past / ahead + 0.5, 0.0, 1.0);
     } else if (past > 0.0) {
-        // Not where it is cut, as that is only for the side that is turned to.
-        if (S[3].y > 1.5 && inversesqrt(1.0 + mine.x * mine.x) * S[3].w < 1.0 && (mine.y < 1.5 || s * mine.x <= 0.0)) {
+        float slope = abs(mine.x);
+        float half_cos = inversesqrt(1.0 + slope * slope);
+        bool shallow = half_cos * S[3].w >= 1.0;
+        // To the side that the line turns away from.
+        float outer = -s * sign(mine.x);
+        if (mine.y > 1.5 && outer < 0.0) full *= clamp(0.5 - past / ahead, 0.0, 1.0);
+        else if (S[3].y > 1.5 && !shallow) {
             float r = max(length(vec2(past, s)), 1e-6);
             vec2 g = vec2(past, abs(s)) / r;
             full = min(full, cover(size.y > 0.0 ? abs(r - size.y) : r, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
-        } else full *= cut(mine, past, s, size.x + size.y, across, ahead);
+        } else if (!shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0)) {
+            // Cut off straight.
+            float half_sin = slope * half_cos;
+            float d = past * half_sin + (outer - size.x - size.y) * half_cos;
+            full *= clamp(0.5 - d / mix(across, ahead, half_sin), 0.0, 1.0);
+        } else if (mine.y > 1.5) full *= clamp(0.5 - (past - outer * slope) / ahead, 0.0, 1.0);
     }
     int count = int(S[4].x);
     if (count > 0) {
@@ -309,39 +265,6 @@ void main() {
     } else if (S[0].w == 2.0) {
         ink *= shade(clamp((start + way.x) / max(strip.z, 1e-6), 0.0, 1.0));
     }
-}
-"#
-
-priv const PLAIN_FRAGMENT: str = r#"
-flat in vec4 tint;
-flat in float half_wide;
-flat in vec2 rare;
-flat in vec4 corner;
-in vec3 way;
-in vec2 gone;
-// As for other lines, for what is not blurred.
-float cover(float d, float per) { return clamp((half_wide - d) / per + 0.5, 0.0, 1.0) - clamp((-half_wide - d) / per + 0.5, 0.0, 1.0); }
-void main() {
-    vec3 dx = dFdx(way), dy = dFdy(way);
-    float beyond = max(way.y, way.z), full;
-    if (beyond > 0.0) {
-        float r = length(vec2(beyond, way.x));
-        vec2 d = way.y > way.z ? vec2(dx.y, dy.y) : vec2(dx.z, dy.z);
-        full = cover(r, length((beyond * d + way.x * vec2(dx.x, dy.x)) / r));
-    } else full = cover(abs(way.x), length(vec2(dx.x, dy.x)));
-    // All of a stretch is or none, and so cards need not know what it takes for the others.
-    if (rare.y > 0.5) {
-        vec2 px = dFdx(gone), py = dFdy(gone);
-        bool first = gone.x > gone.y;
-        vec2 mine = first ? corner.xy : corner.zw;
-        float far = first ? gone.x : gone.y, ahead = length(first ? vec2(px.x, py.x) : vec2(px.y, py.y));
-        if (mine.y == 0.0) {
-            if (S[3].x < 1.5) full *= clamp(((S[3].x > 0.5 ? half_wide : 0.0) - far) / ahead + 0.5, 0.0, 1.0);
-        } else if (far > 0.0) full *= cut(mine, far, way.x, half_wide, length(vec2(dx.x, dy.x)), ahead);
-    }
-    // Leaving a pixel out takes cards longer than adding nothing to it.
-    if (rare.x > 0.5 && outside()) full = 0.0;
-    ink = tint * full;
 }
 "#
 
@@ -412,14 +335,11 @@ void main() {
 }
 "#
 
-/// For lines of a colour that are not dashed, blurred or open in the middle, and do not fade in the haze.
-fn plain() -> Program { Program { vertex: "${VERTEX_HEAD}#define PLAIN\n${LINE_VERTEX}", fragment: "${FRAGMENT_HEAD}${CORNER}${PLAIN_FRAGMENT}" } }
-
 /// These programs, in the order of their numbers.
 fn shapes() -> Vec<Program> {
     [
         Program { vertex: "${VERTEX_HEAD}${FILL_VERTEX}", fragment: "${FRAGMENT_HEAD}${LOOK}${FILL_FRAGMENT}" }
-        Program { vertex: "${VERTEX_HEAD}${LINE_VERTEX}", fragment: "${FRAGMENT_HEAD}${LOOK}${CORNER}${LINE_FRAGMENT}" }
+        Program { vertex: "${VERTEX_HEAD}${LINE_VERTEX}", fragment: "${FRAGMENT_HEAD}${LOOK}${LINE_FRAGMENT}" }
         Program { vertex: "${VERTEX_HEAD}${SOLID}${WALL_VERTEX}", fragment: "${FRAGMENT_HEAD}${SOLID_FRAGMENT}" }
         Program { vertex: "${VERTEX_HEAD}${SOLID}${LID_VERTEX}", fragment: "${FRAGMENT_HEAD}${SOLID_FRAGMENT}" }
     ]

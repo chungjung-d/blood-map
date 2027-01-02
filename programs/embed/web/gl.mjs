@@ -16,7 +16,7 @@ const WITHIN = 16
 /** What programs take for the strip that they draw on where nothing is squeezed. */
 const ALL = [1, 0, 1, 1]
 /** Programs that most maps need, in the order they do. */
-const COMMON = [0, 24, 1, 2, 3, 11, 7]
+const COMMON = [0, 24, 25, 2, 3, 11, 7, 1]
 
 /** What the words or numbers of each layout are: [numbers, type, where], and how many bytes there are to each. */
 const layouts = gl => ({

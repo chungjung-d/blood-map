@@ -529,7 +529,9 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
         if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
     }
     if pieces.is_empty() { return true }
-    let plain = !patterned && !ramped && dash.is_empty() && !shot.above && gap.is_fixed() && gap.fixed <= 0.0 && blur.is_fixed() && blur.fixed <= 0.0
+    let opaque = opacity.is_fixed() && opacity.fixed >= 1.0 && (!tint.is_fixed() || tint.fixed.a >= 1.0)
+    let bare = gap.is_fixed() && gap.fixed <= 0.0 && blur.is_fixed() && blur.fixed <= 0.0 && offset.is_fixed() && offset.fixed == 0.0
+    let program = if patterned || ramped || shot.above || !opaque || !bare { bloodmap.card.PROGRAM_LINE } else if dash.is_empty() { bloodmap.card.PROGRAM_PLAIN_LINE } else if dash.len() == 2 && props.text("line-cap", "butt", 0, w.nowhere) != "round" { bloodmap.card.PROGRAM_DASHED_LINE } else { bloodmap.card.PROGRAM_LINE }
     let set = out.here()
     out.four(if fixed { 0.0 } else if patterned { 4.0 } else { 2.0 }, 0.0, if fixed { -1.0 } else { 1.0 }, if patterned { 1.0 } else if ramped { 2.0 } else { 0.0 })
     out.ink(if ramped { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: opacity.fixed } } else { faded(tint.fixed, opacity.fixed) })
@@ -549,7 +551,7 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     out.four(dash[0], dash[1], dash[2], dash[3])
     out.four(dash[4], dash[5], dash[6], dash[7])
     order_air(shot.air, shot.above, set, mut out)
-    out.tell([bloodmap.card.ORDER_USE, if plain { bloodmap.card.PROGRAM_PLAIN_LINE } else { bloodmap.card.PROGRAM_LINE }, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
+    out.tell([bloodmap.card.ORDER_USE, program, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
     if patterned { out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, stock.press.texture(w.sprite ?? 0, w.assets, false, mut out)]) } else if ramped {
         out.floats[set.to_u64() + 19] = knots.len().to_f32()
         out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, stock.press.knots(knots, mut out)])
@@ -698,4 +700,31 @@ test "the colours along a line change where they should" {
     let all = knots_of(Props.new(style.layers[0], bloodmap.style.Moment { zoom: 0.0, pitch: 0.0, bearing: 0.0, state: Map.new(), now: 0.0 }, nowhere), "line-gradient", nowhere)
     assert all.len() == 6 && all[0] == (0.0, 0xff0000ff) && all[5] == (1.0, 0xffff0000)
     for (i, at) in [(1u64, 0.3f64), (3, 0.7)] { assert all[i].0 <= at && at <= all[i + 1].0 && all[i + 1].0 - all[i].0 < 1.0e-8 && all[i].1 != all[i + 1].1 }
+}
+
+/// The programs that `o` has the card draw with, in turn.
+priv fn used(o: bloodmap.card.Orders) -> Vec<u32> {
+    let i: u64 = 0
+    let all: Vec<u32> = []
+    while i < o.words.len() {
+        if o.words[i] == bloodmap.card.ORDER_USE { all.push(o.words[i + 1]) }
+        i += bloodmap.card.length_of(o.words[i])
+    }
+    all
+}
+
+test "lines are drawn with the quickest program that knows enough" {
+    for (paint, program) in [
+        ("", bloodmap.card.PROGRAM_PLAIN_LINE), ("\"line-width\":[\"get\",\"n\"],\"line-color\":[\"get\",\"c\"]", bloodmap.card.PROGRAM_PLAIN_LINE),
+        ("\"line-dasharray\":[2,1]", bloodmap.card.PROGRAM_DASHED_LINE), ("\"line-dasharray\":[2,1,1,1]", bloodmap.card.PROGRAM_LINE),
+        ("\"line-opacity\":0.5", bloodmap.card.PROGRAM_LINE), ("\"line-color\":\"#f008\"", bloodmap.card.PROGRAM_LINE),
+        ("\"line-blur\":2", bloodmap.card.PROGRAM_LINE), ("\"line-gap-width\":2", bloodmap.card.PROGRAM_LINE), ("\"line-offset\":2", bloodmap.card.PROGRAM_LINE),
+    ] {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"line","source":"g","paint":{PAINT}}]}"##.replace("PAINT", paint))) catch { _ => fail std.Malformed { at: 0 } }
+        let w = World.new(move style)
+        w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Feature\",\"properties\":{\"n\":3,\"c\":\"red\"},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[[0,0],[0.01,0],[0.01,0.01]]}}")?))
+        let (stock, out) = (Stock.new(), bloodmap.card.Orders.new())
+        provide { std.tasks.Tasks.Deterministic } { w.order(Camera { lng: 0.0, lat: 0.0, zoom: 12.0, width: 200, height: 200 }, bloodmap.color.CLEAR, mut stock, mut out) }
+        assert used(out) == [program]
+    }
 }
