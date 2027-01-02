@@ -377,17 +377,22 @@ priv fn lay_text(r: Ready, s: Shaped, free: bool, a: Anchor, way: Option<Road>, 
             if !s.spots.is_empty() {
                 // Like in the reference, the room is that of the text before it is turned to be read.
                 let aside: Option<Lane> = if s.drop == 0.0 || how.steps { .None } else { road.path.beside(s.drop * k, road.at) }
-                let wide = std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain + r.text_pad
+                let more = r.held / r.size
+                let wide = std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain * more + r.text_pad
+                // It is as high as it will be, but no longer than it is.
+                let k = k * std.f64.min(more, 1.0)
                 if aside is .Some(way) { beads(Road.new(way.path, way.at), s, a, d, plane, k, wide, mut room) } else { beads(road, s, a, d, plane, k, wide, mut room) }
             }
             return .Some(Laid { base: plane, grain, walk: .Some(walk) })
         }
     }
-    let (base, grain) = d.base(a, how, if s.down { r.turn + QUARTER } else { r.turn }, r.size)
+    let turn = if s.down { r.turn + QUARTER } else { r.turn }
+    let (base, grain) = d.base(a, how, turn, r.size)
+    let held = if r.held == r.size { base } else { d.base(a, how, turn, r.held).0 }
     let k = if how.lies && free { 1.0 / grown(a.pose(how)) } else { 1.0 }
     // What lies on the map has its padding there as well.
-    let more = if how.lies { r.text_pad / r.size / d.cam.scale } else { 0.0 }
-    let .Some(box) = bounds_of(shift(base, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
+    let more = if how.lies { r.text_pad / r.held / d.cam.scale } else { 0.0 }
+    let .Some(box) = bounds_of(shift(held, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
     if how.lies && free {
         // On which side of its anchor a text goes by the ground, unlike how large it is.
         base = shift(base, (s.x0 + s.x1) / 2.0 * (k - 1.0), (s.y0 + s.y1) / 2.0 * (k - 1.0))
@@ -421,14 +426,15 @@ fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: Anchor
         if !how.lies { turn -= a.pose(how).east() }
     } }
     let (base, grain) = d.base(a, how, turn, s.size)
+    // Along a line the room is that of an icon that is not turned with it.
+    let held = if how.lies && s.held == s.size { base } else { d.base(a, how, if how.lies { turn } else { s.turn }, s.held).0 }
     if how.lies && s.by != (0.0, 0.0) {
         // How far aside it is goes by the ground, unlike how large it is.
         let k = 1.0 / grown(a.pose(how)) - 1.0
         base = shift(base, s.by.0 * k, s.by.1 * k)
+        held = shift(held, s.by.0 * k, s.by.1 * k)
     }
-    // Along a line the room is that of an icon that is not turned with it.
-    let (level, _) = if how.lies { (base, grain) } else { d.base(a, how, s.turn, s.size) }
-    let .Some(b) = bounds_of(shift(level, outer.x0, outer.y0), outer.x1 - outer.x0, outer.y1 - outer.y0) else { return .None }
+    let .Some(b) = bounds_of(shift(held, outer.x0, outer.y0), outer.x1 - outer.x0, outer.y1 - outer.y0) else { return .None }
     .Some(Hung { base, grain, box, room: bloodmap.gfx.Bounds { x0: b.x0 - s.pad.3, y0: b.y0 - s.pad.0, x1: b.x1 + s.pad.1, y1: b.y1 + s.pad.2 } })
 }
 
@@ -436,7 +442,8 @@ fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: Anchor
 priv fn World.hang_around(w: World, s: Sign, r: Ready, text: Shaped, a: Anchor, way: Option<Road>, d: Desk) -> Option<Hung> {
     let around = s.fitted(text)
     let box = around.around(text, r.size, d.how.fit, d.how.fit_pad)
-    hang(around, box, w.outside(around, box), a, way, d)
+    let held = Sign { size: s.held, ..s }.fitted(text)
+    hang(around, box, w.outside(held, held.around(text, r.held, d.how.fit, d.how.fit_pad)), a, way, d)
 }
 
 /// What became of one symbol: which of its options is shown, if any, and whether its icon is.
@@ -765,6 +772,38 @@ test "letters get one coat for each colour, and a card draws of them what a list
             let (a, b) = (one.marks.floats, other.marks.floats)
             assert a.len() == 200 && b.len() == 200
             for i in 0..a.len() { assert std.f32.abs(a[i] - b[i]) < 1.0e-3 }
+        }
+    }
+}
+
+test "the room of a symbol is that of the next whole zoom level" {
+    let w = World.new(bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"towns","type":"symbol","source":"g","filter":["==",["geometry-type"],"Point"],"layout":{"text-field":"abba","text-font":["A"],"text-padding":0,"text-anchor":"left","text-size":["interpolate",["linear"],["zoom"],4,10,5,20]}},
+        {"id":"roads","type":"symbol","source":"g","filter":["==",["geometry-type"],"LineString"],"layout":{"text-field":"abba","text-font":["A"],"text-padding":0,"symbol-placement":"line-center","text-size":["interpolate",["linear"],["zoom"],4,10,5,20]}}]}"##))?)
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[0,0]},{"type":"LineString","coordinates":[[2,5],[10,5]]}]}"#)?))
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 12.0 }) }
+    w.fonts.insert("A", drawn)
+    provide { std.tasks.Tasks.Deterministic } {
+        for zoom in [4.0f64, 4.5, 4.999] {
+            let stage = w.stage(Camera { lng: 0.0, lat: 0.0, zoom, width: 800, height: 600 })
+            w.lay_out(mut stage, [0, 1])
+            let (cam, ground, seen, air) = (stage.cam, stage.ground, stage.seen, w.air(stage))
+            let notes = w.trace_labels(Shot { cam, ground, seen, stage: move stage, width: 800.0, height: 600.0, air, above: false }, [0, 1])
+            let .Some(towns) = notes.get_view(0) else { fail std.Malformed { at: 0 } }
+            let .Some(roads) = notes.get_view(1) else { fail std.Malformed { at: 1 } }
+            // At size 20 it is 40 wide, from its anchor on.
+            let high = towns[0].box.y1 - towns[0].box.y0
+            assert towns.len() == 1 && std.f64.abs(towns[0].box.x0 - 400.0) < 0.01 && std.f64.abs(towns[0].box.x1 - 440.0) < 0.01
+            // Along a line it is as high as at that size, but as long as it is drawn: from the middle of the first letter to
+            // that of the last, and a little more.
+            let (x0, x1) = (1.0e9f64, -1.0e9f64)
+            for n in roads {
+                assert std.f64.abs(n.box.y1 - n.box.y0 - high) < 0.01
+                x0 = std.f64.min(x0, n.box.x0)
+                x1 = std.f64.max(x1, n.box.x1)
+            }
+            assert std.f64.abs(x1 - x0 - (15.0 * (zoom - 3.0) + high * 0.75)) < 0.01
         }
     }
 }

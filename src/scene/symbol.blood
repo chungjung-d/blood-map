@@ -345,6 +345,8 @@ pub struct Manner {
 /// How the symbols of a layer look, apart from what they say.
 pub struct Print {
     size: Dial = Dial {}
+    /// The size that the room it takes is for: see `held_at`.
+    held: Dial = Dial {}
     spacing: Dial = Dial {}
     pad: Dial = Dial {}
     turn: Dial = Dial {}
@@ -447,6 +449,16 @@ fn in_turn(move all: Vec<Place>) -> Vec<Place> {
     all
 }
 
+/// The zoom level that says how large symbols are as far as their room is concerned. Like in the reference it is the next whole
+/// one, for which a tile is laid out, so that who has a place stays the same while they grow until there.
+fn held_at(zoom: f64) -> f64 { std.f64.floor(zoom) + 1.0 }
+
+/// How large that is by property `key` of `l`, which is `now` at `m`.
+priv fn held_dial(l: bloodmap.style.Layer, key: str, now: Dial, m: bloodmap.style.Moment, fallback: f64, nowhere: bloodmap.tile.Layer) -> Dial {
+    let zoomed = if l.props.get_view(key) is .Some(e) { e.reads_view().0 } else { false }
+    if zoomed { dial_during(l, key, bloodmap.style.Moment { zoom: held_at(m.zoom), ..m.clone() }, fallback, nowhere) } else { now.clone() }
+}
+
 /// What the symbols of `l`, whose properties are `props` at `m`, have in common.
 fn Manner.new(l: bloodmap.style.Layer, props: Props, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Manner {
     let placement = props.text("symbol-placement", "point", 0, nowhere)
@@ -478,6 +490,8 @@ fn Manner.new(l: bloodmap.style.Layer, props: Props, m: bloodmap.style.Moment, n
         rank: props.dial_if("symbol-sort-key"),
         by_row: props.text("symbol-z-order", "auto", 0, nowhere) == "viewport-y",
     }
+    out.print.held = held_dial(l, "text-size", out.print.size, m, 16.0, nowhere)
+    out.badge.held = held_dial(l, "icon-size", out.badge.size, m, 1.0, nowhere)
     out.order = order_of(out, props, nowhere)
     out
 }
@@ -534,8 +548,9 @@ pub struct Ready {
     sign: Option<Sign>
     /// Whether the icon takes room without being drawn.
     homeless: bool
-    /// CSS pixels to a glyph unit.
+    /// CSS pixels to a glyph unit, and the same for the room it takes.
     size: f64
+    held: f64
     text_pad: f64
     /// Degrees clockwise, as radians.
     turn: f64
@@ -648,6 +663,7 @@ fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.L
         sign,
         homeless,
         size: size / EM,
+        held: std.f64.max(print.held.at(held_at(cam.zoom), f, src), 0.01) / EM,
         text_pad: print.pad.at(cam.zoom, f, src) * cam.scale,
         turn: print.turn.at(cam.zoom, f, src) * std.f64.PI / 180.0,
         apart: print.spacing.at(cam.zoom, f, src) / 2.0 / (512.0 * std.f64.exp2(d.level(place)) * fit.to_world.a),
