@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earthquakes of the last seven days</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { background: #0b1016; color: #fff; font: 15px/1.4 system-ui }
+  form { position: fixed; left: 12px; right: 12px; bottom: 34px; display: flex; gap: 14px; align-items: center; padding: 10px 14px; border-radius: 10px; background: #0b1016cc }
+  input { flex: 1; min-width: 0; accent-color: #ff8a3d }
+  output { min-width: 7.5em; text-align: right; font-variant-numeric: tabular-nums }
+  button { font: inherit; color: inherit; background: none; border: 1px solid #fff6; border-radius: 6px; padding: 4px 12px; cursor: pointer }
+  .card { padding: 8px 12px; border-radius: 8px; background: #fff; color: #111; max-width: 230px }
+</style>
+<div id="map"></div>
+<form><button type="button" id="play">Play</button><input id="time" type="range" min="0" max="168" value="168" aria-label="Hours"><output></output></form>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const HOUR = 3600e3
+  const DATA = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson'
+  const $ = what => document.querySelector(what)
+
+  const map = new BloodMap($('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/dark',
+    center: [150, 10],
+    zoom: 2,
+  })
+  const quakes = await (await fetch(DATA)).json()
+  const end = quakes.metadata.generated
+
+  await map.ready
+  map.change({ do: 'set_projection', value: { type: 'globe' } })
+  map.change({ do: 'add_source', source: 'quakes', value: { type: 'geojson', data: quakes, attribution: 'USGS' } })
+  map.change({
+    do: 'add_layer',
+    value: {
+      id: 'quakes',
+      type: 'circle',
+      source: 'quakes',
+      // The strongest come last, and so on top.
+      layout: { 'circle-sort-key': ['get', 'mag'] },
+      paint: {
+        // Each step of the scale is about 32 times the energy, so circles grow faster and faster.
+        'circle-radius': ['interpolate', ['exponential', 1.8], ['get', 'mag'], 2.5, 2.5, 8, 48],
+        'circle-color': ['interpolate', ['linear'], ['get', 'mag'], 2.5, '#ffd166', 5, '#ff8a3d', 7, '#ff2e4c'],
+        'circle-opacity': 0.55,
+        'circle-stroke-color': '#fff',
+        'circle-stroke-width': 0.6,
+      },
+    },
+  })
+  let card
+
+  /** Shows what happened until the hour of the slider. */
+  function show() {
+    card?.remove()
+    const until = end - (168 - $('#time').value) * HOUR
+    map.change({ do: 'set_filter', layer: 'quakes', value: ['<=', ['get', 'time'], until] })
+    $('output').textContent = new Date(until).toLocaleString('en', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+  }
+  $('#time').oninput = show
+  show()
+
+  let playing
+  $('#play').onclick = () => {
+    if (playing) playing = clearInterval(playing)
+    else {
+      if ($('#time').value === '168') $('#time').value = 0
+      playing = setInterval(() => {
+        $('#time').value++
+        show()
+        if ($('#time').value === '168') $('#play').click()
+      }, 60)
+    }
+    $('#play').textContent = playing ? 'Pause' : 'Play'
+  }
+
+  map.addEventListener('click', async ({ detail: { x, y } }) => {
+    card?.remove()
+    const [quake] = await map.featuresAt(x, y, { layers: ['quakes'] })
+    if (!quake) return
+    const text = document.createElement('div')
+    text.className = 'card'
+    text.textContent = `${quake.properties.mag.toFixed(1)}: ${quake.properties.place}`
+    card = map.pin(text, quake.geometry.coordinates)
+  })
+</script>
+</html>

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bikes to rent, right now</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { font: 15px/1.4 system-ui }
+  #what { position: fixed; left: 12px; top: 12px; padding: 8px 14px; border-radius: 8px; background: #fffe; box-shadow: 0 1px 8px #0003 }
+</style>
+<div id="map"></div>
+<div id="what" role="status">Asking for the stations…</div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const map = new BloodMap(document.querySelector('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/positron',
+    center: [2.3422, 48.8606],
+    zoom: 11.6,
+  })
+
+  const { network } = await (await fetch('https://api.citybik.es/v2/networks/velib')).json()
+  const stations = {
+    type: 'FeatureCollection',
+    features: network.stations.map(s => ({
+      type: 'Feature',
+      properties: { name: s.name, bikes: s.free_bikes ?? 0, free: s.empty_slots ?? 0 },
+      geometry: { type: 'Point', coordinates: [s.longitude, s.latitude] },
+    })),
+  }
+  const all = stations.features.reduce((sum, s) => sum + s.properties.bikes, 0)
+  const what = document.querySelector('#what')
+  what.textContent = `${all.toLocaleString()} bikes at ${stations.features.length.toLocaleString()} stations in Paris`
+
+  await map.ready
+  map.change({
+    do: 'add_source',
+    source: 'stations',
+    value: {
+      type: 'geojson',
+      data: stations,
+      cluster: true,
+      clusterRadius: 46,
+      clusterMaxZoom: 15,
+      // Groups know how many bikes there are in all of them.
+      clusterProperties: { bikes: ['+', ['get', 'bikes']] },
+      attribution: '<a href="https://citybik.es">CityBikes</a>, Vélib’ Métropole',
+    },
+  })
+  map.change({
+    do: 'add_layer',
+    value: {
+      id: 'stations',
+      type: 'circle',
+      source: 'stations',
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['sqrt', ['get', 'bikes']], 0, 7, 10, 18, 60, 44],
+        'circle-color': ['case', ['==', ['get', 'bikes'], 0], '#9a9a9a', ['has', 'point_count'], '#0b6e4f', '#12a674'],
+        'circle-stroke-color': '#fff',
+        'circle-stroke-width': 2,
+      },
+    },
+  })
+  map.change({
+    do: 'add_layer',
+    value: {
+      id: 'numbers',
+      type: 'symbol',
+      source: 'stations',
+      layout: { 'text-field': ['to-string', ['get', 'bikes']], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-allow-overlap': true },
+      paint: { 'text-color': '#fff' },
+    },
+  })
+
+  map.addEventListener('click', async ({ detail: { x, y } }) => {
+    const [one] = await map.featuresAt(x, y, { layers: ['stations'] })
+    if (!one) return
+    const { name, bikes, free, cluster_id: group } = one.properties
+    if (group === undefined) return (what.textContent = `${name}: ${bikes} bikes, ${free} free places`)
+    // Go as close as it takes for the group to fall apart.
+    const { zoom } = await map.cluster('stations', group)
+    map.easeTo({ center: one.geometry.coordinates, zoom }, 700)
+  })
+</script>
+</html>

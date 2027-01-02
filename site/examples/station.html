@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The space station, now</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { background: #0b1016; color: #fff; font: 15px/1.4 system-ui }
+  #what { position: fixed; left: 12px; top: 12px; padding: 8px 14px; border-radius: 8px; background: #0b1016cc; font-variant-numeric: tabular-nums }
+  #station { width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 6px #fff4, 0 0 24px 8px #fff8 }
+</style>
+<div id="map"></div>
+<div id="what" role="status">Where is it?</div>
+<div id="station"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const API = 'https://api.wheretheiss.at/v1/satellites/25544'
+  const map = new BloodMap(document.querySelector('#map'), { style: 'https://tiles.openfreemap.org/styles/fiord', center: [0, 20], zoom: 2 })
+  await map.ready
+  map.change({ do: 'set_projection', value: { type: 'globe' } })
+
+  // Where it was in the last 22 minutes and will be in the next 22, in two questions of ten places each.
+  const now = Math.round(Date.now() / 1000)
+  const times = Array.from({ length: 19 }, (_, i) => now + (i - 9) * 150)
+  const ask = async list => (await fetch(`${API}/positions?timestamps=${list.join(',')}`)).json()
+  const spots = (await Promise.all([ask(times.slice(0, 10)), ask(times.slice(10))])).flat()
+  let last = spots[0].longitude
+  const orbit = spots.map(({ longitude: lng, latitude }) => [(last = lng + Math.round((last - lng) / 360) * 360), latitude])
+  map.change({ do: 'add_source', source: 'orbit', value: { type: 'geojson', data: { type: 'LineString', coordinates: orbit } } })
+  map.change({ do: 'add_layer', value: { id: 'orbit', type: 'line', source: 'orbit', paint: { 'line-color': '#fff', 'line-width': 1.5, 'line-dasharray': [3, 3] } } })
+
+  const pin = map.pin(document.querySelector('#station'), [spots[9].longitude, spots[9].latitude], 'middle')
+  async function follow() {
+    const { longitude, latitude, altitude, velocity } = await (await fetch(API)).json()
+    pin.moveTo([longitude, latitude])
+    map.easeTo({ center: [longitude, latitude] }, 1500)
+    document.querySelector('#what').textContent = `${Math.round(altitude)} km up, at ${Math.round(velocity).toLocaleString()} km/h`
+  }
+  follow()
+  setInterval(follow, 5000)
+</script>
+</html>

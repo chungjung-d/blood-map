@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Figures on a map of the world</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { font: 15px/1.4 system-ui }
+  #what { position: fixed; left: 12px; top: 12px; padding: 8px 14px; border-radius: 8px; background: #fffe; box-shadow: 0 1px 8px #0003 }
+</style>
+<div id="map"></div>
+<div id="what" role="status">Life expectancy at birth, 2023. Point at a country.</div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  // The figures come from one place and the shapes from another. The code of the country brings them together.
+  const FIGURES = 'https://api.worldbank.org/v2/country/all/indicator/SP.DYN.LE00.IN?format=json&per_page=400&date=2023'
+  const box = document.querySelector('#map')
+  const what = document.querySelector('#what')
+
+  const [, rows] = await (await fetch(FIGURES)).json()
+  const years = new Map(rows.filter(r => r.value && r.countryiso3code).map(r => [r.countryiso3code, r.value]))
+
+  const map = new BloodMap(box, {
+    center: [15, 25],
+    zoom: 2,
+    style: {
+      version: 8,
+      projection: { type: 'globe' },
+      sources: {
+        world: {
+          type: 'vector',
+          url: 'https://demotiles.maplibre.org/tiles/tiles.json',
+          promoteId: 'ADM0_A3',
+          attribution: 'World Bank, Natural Earth',
+        },
+      },
+      layers: [
+        { id: 'sea', type: 'background', paint: { 'background-color': '#dfe9ee' } },
+        {
+          id: 'countries',
+          type: 'fill',
+          source: 'world',
+          'source-layer': 'countries',
+          paint: {
+            'fill-color': [
+              'interpolate-oklab', ['linear'],
+              ['match', ['get', 'ADM0_A3'], ...[...years].flat(), 0],
+              0, '#c9c9c9', 50, '#c9c9c9', 55, '#8c2d19', 65, '#e59a4f', 75, '#f3e9c6', 85, '#1d6f74',
+            ],
+          },
+        },
+        {
+          id: 'borders',
+          type: 'line',
+          source: 'world',
+          'source-layer': 'countries',
+          paint: { 'line-color': '#fff', 'line-width': ['case', ['boolean', ['feature-state', 'here'], false], 3, 0.6] },
+        },
+      ],
+    },
+  })
+
+  let here
+  const mark = (id, value) => map.change({ do: 'set_feature_state', source: 'world', source_layer: 'countries', id, value: { here: value } })
+  box.onpointermove = box.onpointerdown = async e => {
+    const [country] = await map.featuresAt(e.offsetX, e.offsetY, { layers: ['countries'] })
+    if (country?.id === here) return
+    if (here) mark(here, false)
+    here = country?.id
+    if (!here) return
+    mark(here, true)
+    what.textContent = `${country.properties.NAME}: ${years.get(here)?.toFixed(1) ?? 'no figure'}${years.has(here) ? ' years' : ''}`
+  }
+</script>
+</html>

@@ -16,6 +16,7 @@
 [![License](https://img.shields.io/badge/license-MIT-5592cf?style=flat-square&labelColor=2a2022)](LICENSE)
 
 **[지도 열기](https://chungjung-d.github.io/blood-map/map/)** ·
+[예제](https://chungjung-d.github.io/blood-map/examples/) ·
 [소개 페이지](https://chungjung-d.github.io/blood-map/) ·
 [설치](#설치) ·
 [속도](#속도) ·
@@ -80,6 +81,17 @@ const map = new BloodMap(document.querySelector('#map'), {
 
 설치하지 않고 시험해 보려면 `'https://chungjung.is-an.ai/blood-map/blood-map.mjs'`에서 바로 불러오면 됩니다. 항상 최신
 버전입니다.
+
+[예제 13개](https://chungjung-d.github.io/blood-map/examples/)는 그대로 복사해 쓸 수 있는 페이지입니다.
+
+<table>
+  <tr>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#train"><img src="site/examples/train.webp" alt="마터호른을 배경으로 고르너그라트에 오르는 철도"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#sun"><img src="site/examples/sun.webp" alt="센트럴 파크에 드리운 미드타운의 그림자"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#bikes"><img src="site/examples/bikes.webp" alt="파리 대여소마다 남은 자전거 수"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#quakes"><img src="site/examples/quakes.webp" alt="지구본 위에 그린 최근 7일간의 지진"></a></td>
+  </tr>
+</table>
 
 타입이 들어 있고, Vite와 webpack에서 그대로 묶입니다. 지도를 바꾸는 법, 이벤트, Content Security Policy에 허용할 것은
 [패키지 README](programs/embed/web#readme)(영어)에 있습니다.

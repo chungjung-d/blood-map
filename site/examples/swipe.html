@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two styles, one view</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { -webkit-user-select: none; user-select: none }
+  #map, #other { position: absolute; inset: 0 }
+  #other { clip-path: inset(0 0 0 var(--cut, 50%)) }
+  #cut { position: absolute; inset: 0 auto 0 var(--cut, 50%); width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none }
+  #cut::before { content: ''; position: absolute; inset: 0 21px; background: #fff; box-shadow: 0 0 6px #0008 }
+  #cut::after { content: '↔'; position: absolute; top: 50%; left: 0; width: 44px; height: 44px; margin-top: -22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 8px #0006; font: 22px/42px system-ui; text-align: center }
+</style>
+<div id="map"></div>
+<div id="other"></div>
+<div id="cut"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const $ = what => document.querySelector(what)
+  const view = { center: [12.3358, 45.4371], zoom: 14, pitch: 40 }
+
+  const map = new BloodMap($('#map'), { style: 'https://tiles.openfreemap.org/styles/liberty', ...view })
+  const other = new BloodMap($('#other'), { style: 'https://tiles.openfreemap.org/styles/fiord', ...view })
+
+  // Each follows the other.
+  map.addEventListener('move', () => other.jumpTo(map.view))
+  other.addEventListener('move', () => map.jumpTo(other.view))
+
+  $('#cut').onpointerdown = e => $('#cut').setPointerCapture(e.pointerId)
+  $('#cut').onpointermove = e => {
+    if (e.buttons) document.body.style.setProperty('--cut', `${Math.min(Math.max(e.clientX / innerWidth, 0), 1) * 100}%`)
+  }
+</script>
+</html>

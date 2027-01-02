@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lines around the globe</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { background: #0b1016 }
+</style>
+<div id="map"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const AIRPORTS = {
+    ICN: [126.45, 37.46], HND: [139.78, 35.55], PEK: [116.59, 40.07], HKG: [113.92, 22.31], SIN: [103.99, 1.36],
+    BKK: [100.75, 13.68], SYD: [151.18, -33.95], AKL: [174.79, -37.01], DEL: [77.1, 28.56], DXB: [55.36, 25.25],
+    IST: [28.75, 41.26], FRA: [8.57, 50.03], LHR: [-0.45, 51.47], MAD: [-3.57, 40.47], CAI: [31.4, 30.12],
+    NBO: [36.93, -1.32], JNB: [28.24, -26.13], LOS: [3.32, 6.58], KEF: [-22.61, 63.99], JFK: [-73.78, 40.64],
+    ORD: [-87.9, 41.98], SFO: [-122.38, 37.62], ANC: [-150, 61.17], HNL: [-157.92, 21.32], MEX: [-99.07, 19.44],
+    GRU: [-46.47, -23.43], EZE: [-58.54, -34.82],
+  }
+  // Made up, not a timetable.
+  const FLIGHTS = 'ICN-SFO ICN-FRA ICN-SYD ICN-JFK ICN-HNL ICN-DEL ICN-IST ICN-SIN HND-LHR HND-ANC PEK-FRA HKG-LHR SIN-SYD SIN-DXB BKK-DEL AKL-SFO AKL-SYD DXB-JNB DXB-JFK IST-GRU FRA-ORD LHR-JFK LHR-CAI MAD-EZE MAD-MEX CAI-NBO LOS-JNB LOS-GRU KEF-JFK KEF-FRA JFK-GRU SFO-MEX ORD-ANC HNL-SFO SYD-HNL'
+
+  const rad = Math.PI / 180
+  const point = ([lng, lat]) => [Math.cos(lat * rad) * Math.cos(lng * rad), Math.cos(lat * rad) * Math.sin(lng * rad), Math.sin(lat * rad)]
+
+  /** The shortest way from `a` to `b` in `n` steps. */
+  function way(a, b, n = 90) {
+    const [p, q] = [point(a), point(b)]
+    const angle = Math.acos(p[0] * q[0] + p[1] * q[1] + p[2] * q[2])
+    let last = a[0]
+    return Array.from({ length: n + 1 }, (_, i) => {
+      const [s, t] = [Math.sin((1 - i / n) * angle), Math.sin((i / n) * angle)]
+      const [x, y, z] = p.map((v, k) => v * s + q[k] * t)
+      let lng = Math.atan2(y, x) / rad
+      // Over the 180th meridian it counts on, and does not jump to the other side of the map.
+      lng += Math.round((last - lng) / 360) * 360
+      last = lng
+      return [lng, Math.atan2(z, Math.hypot(x, y)) / rad]
+    })
+  }
+  const ways = FLIGHTS.split(' ').map(f => way(...f.split('-').map(code => AIRPORTS[code])))
+
+  /** All planes at time `t`, in milliseconds. */
+  const planes = t => ({
+    type: 'FeatureCollection',
+    features: ways.map((line, i) => {
+      const at = ((t / 25000 + i * 0.37) % 1) * (line.length - 1)
+      const [a, b] = [line[Math.floor(at)], line[Math.floor(at) + 1]]
+      const k = at % 1
+      const turn = Math.atan2((b[0] - a[0]) * Math.cos(a[1] * rad), b[1] - a[1]) / rad
+      return { type: 'Feature', properties: { turn }, geometry: { type: 'Point', coordinates: [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k] } }
+    }),
+  })
+
+  const map = new BloodMap(document.querySelector('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/dark',
+    center: [150, 30],
+    zoom: 1.7,
+  })
+  await map.ready
+
+  // A plane that points north, drawn here.
+  const icon = Object.assign(document.createElement('canvas'), { width: 48, height: 48 })
+  const pen = icon.getContext('2d')
+  pen.fillStyle = '#ffd166'
+  pen.fill(new Path2D('M24 3c2 0 3 3 3 7v9l17 11v4l-17-6v9l6 5v3l-9-3-9 3v-3l6-5v-9L4 34v-4l17-11v-9c0-4 1-7 3-7z'))
+  await map.addImage('plane', await new Promise(done => icon.toBlob(done)), { pixelRatio: 2 })
+
+  map.change({ do: 'set_projection', value: { type: 'globe' } })
+  map.change({ do: 'add_source', source: 'ways', value: { type: 'geojson', data: { type: 'MultiLineString', coordinates: ways } } })
+  map.change({ do: 'add_source', source: 'planes', value: { type: 'geojson', data: planes(0) } })
+  map.change({ do: 'add_layer', value: { id: 'ways', type: 'line', source: 'ways', paint: { 'line-color': '#ffd166', 'line-width': 1.2, 'line-opacity': 0.45 } } })
+  map.change({
+    do: 'add_layer',
+    value: {
+      id: 'planes',
+      type: 'symbol',
+      source: 'planes',
+      layout: { 'icon-image': 'plane', 'icon-rotate': ['get', 'turn'], 'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map', 'icon-allow-overlap': true },
+    },
+  })
+
+  let held = false
+  document.querySelector('#map').onpointerdown = () => (held = true)
+  requestAnimationFrame(async function step(t) {
+    // The next one waits until the map has taken this one in.
+    await map.change({ do: 'set_data', source: 'planes', value: planes(t) })
+    if (!held) map.jumpTo({ center: [150 - t / 250, 30] })
+    requestAnimationFrame(step)
+  })
+</script>
+</html>

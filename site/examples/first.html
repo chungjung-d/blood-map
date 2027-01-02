@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A map</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+</style>
+<div id="map"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  new BloodMap(document.querySelector('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: [126.978, 37.5665],
+    zoom: 15,
+    pitch: 55,
+    bearing: -15,
+  })
+</script>
+</html>

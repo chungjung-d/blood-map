@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A million points</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { font: 15px/1.4 system-ui }
+  #bar { position: fixed; left: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 14px; border-radius: 8px; background: #fffe; box-shadow: 0 1px 8px #0003 }
+  output { font-variant-numeric: tabular-nums }
+</style>
+<div id="map"></div>
+<div id="bar">
+  <select aria-label="How many"><option value="1e4">10,000 points</option><option value="1e5" selected>100,000 points</option><option value="1e6">1,000,000 points</option></select>
+  <label><input type="checkbox"> without the GPU</label>
+  <output></output>
+</div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const $ = what => document.querySelector(what)
+  let map
+
+  /** `n` points around the middle of London, the more the closer. */
+  function points(n) {
+    const near = () => (Math.random() + Math.random() + Math.random() - 1.5) * 0.4
+    const coordinates = Array.from({ length: n }, () => [-0.12 + near() * 1.6, 51.507 + near()])
+    // One feature for each would do as well. This is less to hand over.
+    return { type: 'MultiPoint', coordinates }
+  }
+
+  async function show() {
+    const view = map?.view ?? { center: [-0.12, 51.507], zoom: 11 }
+    map?.remove()
+    map = new BloodMap($('#map'), { style: 'https://tiles.openfreemap.org/styles/positron', gpu: !$('input').checked, ...view })
+    map.addEventListener('picture', ({ detail }) => {
+      $('output').textContent = detail.waiting ? 'loading' : `${detail.took.toFixed(1)} ms for the last picture`
+    })
+    await map.ready
+    map.change({ do: 'add_source', source: 'points', value: { type: 'geojson', data: points(+$('select').value) } })
+    map.change({
+      do: 'add_layer',
+      value: {
+        id: 'points',
+        type: 'circle',
+        source: 'points',
+        paint: { 'circle-radius': ['interpolate', ['exponential', 1.6], ['zoom'], 8, 1.2, 16, 12], 'circle-color': '#c4162c', 'circle-opacity': 0.4 },
+      },
+    })
+  }
+  $('#bar').onchange = show
+  show()
+</script>
+</html>

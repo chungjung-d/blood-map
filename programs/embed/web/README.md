@@ -4,7 +4,7 @@ An interactive map for web pages that reads [MapLibre styles](https://maplibre.o
 the graphics card through WebGL 2, and with the processor, on several threads, where there is none. Either way it
 happens off the main thread, so a busy page does not hold up the map, nor the map the page.
 
-**[Try it](https://chungjung-d.github.io/blood-map/map/)** · [Repository](https://github.com/chungjung-d/blood-map)
+**[Try it](https://chungjung-d.github.io/blood-map/map/)** · **[Examples](https://chungjung-d.github.io/blood-map/examples/)** · [Repository](https://github.com/chungjung-d/blood-map)
 
 ```js
 import { BloodMap } from 'blood-map'

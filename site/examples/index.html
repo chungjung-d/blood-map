@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Examples of blood-map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="13 maps to try and to copy: live data, a globe, terrain, shadows, a million points and more. Each is one short page.">
+    <meta name="theme-color" content="#0c0909">
+    <meta property="og:title" content="Examples of blood-map">
+    <meta property="og:description" content="Maps to try and to copy: live data, a globe, terrain, shadows, a million points and more. Each is one short page.">
+    <meta property="og:image" content="https://chungjung-d.github.io/blood-map/social.jpg">
+    <meta property="og:url" content="https://chungjung-d.github.io/blood-map/examples/">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="../icon.svg">
+    <link rel="preload" href="../fonts/Overpass.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="../site.css">
+    <link rel="stylesheet" href="examples.css">
+  </head>
+  <body>
+    <header>
+      <a href="../"><img src="../logo-dark.svg" alt="blood-map" width="172" height="37"></a>
+      <nav aria-label="Main"><a href="../map/">Map</a><a href="./" aria-current="page">Examples</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
+    </header>
+    <main>
+      <h1>Examples</h1>
+      <p>Each one is a single short page. Copy it, change it, and it is yours.</p>
+      <section id="open" aria-labelledby="name" hidden>
+        <div class="about">
+          <h2 id="name"></h2>
+          <p id="about"></p>
+          <p class="do"><button type="button" id="take" class="button">Copy the page</button><a id="alone" class="button quiet">Open it alone</a></p>
+        </div>
+        <iframe id="stage" title="The example"></iframe>
+        <pre class="code" tabindex="0" aria-label="Its code"><code id="code"></code></pre>
+      </section>
+      <ul id="all">
+        <li><a href="first.html" id="first"><img src="first.webp" alt="" width="640" height="400" loading="lazy"><b>A map</b><span>All it takes is an element with a height, a style and a place. This style comes from OpenFreeMap and needs no key.</span></a></li>
+        <li><a href="pins.html" id="pins"><img src="pins.webp" alt="" width="640" height="400" loading="lazy"><b>Markers and popups</b><span>Any element can stand on the map. <code>pin</code> puts it there and takes it along with every move. Click a palace.</span></a></li>
+        <li><a href="bikes.html" id="bikes"><img src="bikes.webp" alt="" width="640" height="400" loading="lazy"><b>Bikes to rent, right now</b><span>How many bikes wait at the stations of Paris at this moment. Stations close to each other form groups that know the sum of their bikes. Click a group to go closer. From CityBikes.</span></a></li>
+        <li><a href="quakes.html" id="quakes"><img src="quakes.webp" alt="" width="640" height="400" loading="lazy"><b>Earthquakes of the last seven days</b><span>Every one of magnitude 2.5 and up that the USGS lists. Play the week, or click one to read where it was.</span></a></li>
+        <li><a href="countries.html" id="countries"><img src="countries.webp" alt="" width="640" height="400" loading="lazy"><b>Figures on a map of the world</b><span>Life expectancy from the World Bank on shapes from elsewhere, brought together by the code of each country. Point at one.</span></a></li>
+        <li><a href="sun.html" id="sun"><img src="sun.webp" alt="" width="640" height="400" loading="lazy"><b>From sunrise to sunset</b><span>Where the shadows of Midtown fall in Central Park, on three days of the year. Move the slider through the day, which is in solar time.</span></a></li>
+        <li><a href="train.html" id="train"><img src="train.webp" alt="" width="640" height="400" loading="lazy"><b>A train up a mountain</b><span>From Zermatt to the Gornergrat on hills made from heights, with the camera close behind. Drag the map to look around by yourself.</span></a></li>
+        <li><a href="flights.html" id="flights"><img src="flights.webp" alt="" width="640" height="400" loading="lazy"><b>Lines around the globe</b><span>The shortest ways between airports, with planes that turn as they go. The flights are made up.</span></a></li>
+        <li><a href="station.html" id="station"><img src="station.webp" alt="" width="640" height="400" loading="lazy"><b>The space station, now</b><span>Where it is, where it has been for 22 minutes and where it goes in the next 22. It moves about 38 kilometres between two looks.</span></a></li>
+        <li><a href="list.html" id="list"><img src="list.webp" alt="" width="640" height="400" loading="lazy"><b>A list of what is in view</b><span><code>featuresIn</code> reads the sights out of the tiles that the map has loaded already. The list changes as you move.</span></a></li>
+        <li><a href="many.html" id="many"><img src="many.webp" alt="" width="640" height="400" loading="lazy"><b>A million points</b><span>Ten thousand to a million points, with and without the GPU, and how long the last picture took on your computer.</span></a></li>
+        <li><a href="swipe.html" id="swipe"><img src="swipe.webp" alt="" width="640" height="400" loading="lazy"><b>Two styles, one view</b><span>Two maps on top of each other that move as one. Drag the handle.</span></a></li>
+        <li><a href="yours.html" id="yours"><img src="yours.webp" alt="" width="640" height="400" loading="lazy"><b>A file of your own</b><span>Drop a GeoJSON file on the map to see what is in it. It does not leave your computer.</span></a></li>
+      </ul>
+      <p class="note">A copied page loads the newest blood-map from this site, which is fine for a try. For anything that should last, <a href="../#use">install a version</a> and import that.</p>
+    </main>
+    <footer>
+      <p>Map data © <a href="https://openmaptiles.org">OpenMapTiles</a>, © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, served by <a href="https://openfreemap.org">OpenFreeMap</a>. Countries from <a href="https://www.naturalearthdata.com">Natural Earth</a> by way of <a href="https://demotiles.maplibre.org">MapLibre</a>. Heights from <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain Tiles</a>. Live data from <a href="https://earthquake.usgs.gov/earthquakes/feed/">USGS</a>, <a href="https://citybik.es">CityBikes</a>, <a href="https://wheretheiss.at">Where the ISS at?</a> and the <a href="https://data.worldbank.org/indicator/SP.DYN.LE00.IN">World Bank</a>.</p>
+    </footer>
+    <script type="module" src="examples.mjs"></script>
+  </body>
+</html>
