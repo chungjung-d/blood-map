@@ -123,7 +123,8 @@ priv struct Turn { job: Job, part: bloodmap.gfx.List, labels: Map<u64, Inked> }
 
 fn paint(w: World, i: u64, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let l = w.style.layers[i]
-    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    let own = w.look_anew(l, shot.cam)
+    let props = w.look(l, shot.cam) ?? own
     // Some layers are blended as a whole.
     let prefix = match l.kind {
         .Fill => "fill"

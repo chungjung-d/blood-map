@@ -83,6 +83,8 @@ pub struct World {
     learnt: Option<Basis>
     /// The colours of hills, as far as they have been worked out before.
     pub tints: Tints
+    /// How layers look, by serial number.
+    looks: Map<u64, Guise>
     /// An empty layer for evaluating properties that belong to no feature.
     pub nowhere: bloodmap.tile.Layer
 }
@@ -119,6 +121,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         book: Book.new(),
         learnt: .None,
         tints: Tints.new(),
+        looks: Map.new(),
         local: true,
         eastern: false,
         indian: false,

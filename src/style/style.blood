@@ -223,6 +223,14 @@ priv fn Layer.glide(mut l: Layer, key: str, usual: (f64, f64), now: f64) {
     let _ = l.fades.remove(key)
 }
 
+/// Property `key` of `l` at moment `m`, if there is one.
+pub fn Layer.property(l: Layer, key: str, m: Moment, nowhere: bloodmap.tile.Layer) -> Option<Expr> {
+    let to: Option<Expr> = if l.props.get_view(key) is .Some(e) { .Some(e.to_owned()) } else if l.fades.contains(key) { rest_of(key) } else { .None }
+    let .Some(e) = to else { return .None }
+    if l.fades.get_view(key) is .Some(f) { if f.on_way(e, m.now) is .Some(w) { return .Some(w.during(m, nowhere)) } }
+    if l.props.contains(key) { .Some(e.during(m, nowhere)) } else { .None }
+}
+
 /// The properties of `l` at moment `m`, with changes under way mixed in.
 pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> { all_during(l.props, l.fades, m, nowhere) }
 

@@ -807,6 +807,16 @@ pub fn combine(op: Op, a: bloodmap.Value, b: bloodmap.Value) -> Option<bloodmap.
     try e.eval(At { zoom: 0.0, feature: std.u64.MAX }, bloodmap.tile.Layer.new("", 1.0))
 }
 
+/// Whether `during` leaves this as it is, whenever that is.
+pub fn Expr.is_steady(e: Expr) -> bool {
+    match e {
+        .Zoom | .Pitch | .Bearing | .Global(_) => false
+        .Call { op, args } => args.all({ a => a.is_steady() }) && if op is .Case { !args.any({ a => a is .Lit(.Bool(_)) }) } else { op is .StateOf || !args.all({ a => a is .Lit(_) }) }
+        .Match { args, .. } | .Ramp { args, .. } => !(args[0] is .Lit(_)) && args.all({ a => a.is_steady() })
+        _ => true
+    }
+}
+
 /// Resolves everything that does not depend on the feature, so per-feature work stays small.
 pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
     match e {
@@ -821,31 +831,41 @@ pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
             settle(.Call { op, args: move next }, fixed, m.zoom, nowhere)
         }
         .Match { labels, args } => {
-            let next = [a.during(m, nowhere) for a in args]
-            if next[0] is .Lit(v) {
-                for i in 0..labels.len() {
-                    if labels[i].any({ l => l.same(v) }) { return next[i + 1].clone() }
-                }
-                return next[next.len() - 1].clone()
+            let of = args[0].during(m, nowhere)
+            if of is .Lit(v) {
+                for i in 0..labels.len() { if labels[i].any({ l => l.same(v) }) { return args[i + 1].during(m, nowhere) } }
+                return args[args.len() - 1].during(m, nowhere)
             }
-            .Match { labels: labels.clone(), args: move next }
+            .Match { labels: labels.clone(), args: rest_during(move of, args, m, nowhere) }
         }
         .Ramp { curve, space, stops, args } => {
-            let next = [a.during(m, nowhere) for a in args]
-            if next[0] is .Lit(.Num(x)) {
+            let along = args[0].during(m, nowhere)
+            if along is .Lit(.Num(x)) {
                 if x.is_nan() && stops.len() > 1 { return .Invalid }
+                // Only the stops on either side of it count.
                 let i = stop_index(stops, x)
-                let checked = space != .Rgb && !(next[i + 1] is .Lit(_))
-                if !checked && (curve is .Step || i + 1 >= stops.len() || x <= stops[i]) { return next[i + 1].clone() }
-                if checked && i + 1 >= stops.len() { return .Ramp { curve, space, stops: stops.clone(), args: move next } }
-                let fixed = next[i + 1] is .Lit(_) && next[i + 2] is .Lit(_)
-                let two: Vec<Expr> = [next[0].clone(), next[i + 1].clone(), next[i + 2].clone()]
-                return settle(.Ramp { curve, space, stops: [stops[i], stops[i + 1]], args: move two }, fixed, m.zoom, nowhere)
+                let low = args[i + 1].during(m, nowhere)
+                let (last, checked) = (i + 1 >= stops.len(), space != .Rgb && !(low is .Lit(_)))
+                if !checked && (last || curve is .Step || x <= stops[i]) { return low }
+                if !last {
+                    let high = args[i + 2].during(m, nowhere)
+                    if low is .Lit(.Num(a)) && high is .Lit(.Num(b)) { return .Lit(.Num(a + (b - a) * progress(curve, x, stops[i], stops[i + 1]))) }
+                    let fixed = low is .Lit(_) && high is .Lit(_)
+                    return settle(.Ramp { curve, space, stops: [stops[i], stops[i + 1]], args: [move along, move low, move high] }, fixed, m.zoom, nowhere)
+                }
             }
-            .Ramp { curve, space, stops: stops.clone(), args: move next }
+            .Ramp { curve, space, stops: stops.clone(), args: rest_during(move along, args, m, nowhere) }
         }
         _ => e.clone()
     }
+}
+
+/// `args` at moment `m`, of which the first is `first` by then.
+priv fn rest_during(move first: Expr, args: Vec<Expr>, m: Moment, nowhere: bloodmap.tile.Layer) -> Vec<Expr> {
+    let out: Vec<Expr> = Vec.with_capacity(args.len())
+    out.push(move first)
+    for i in 1..args.len() { out.push(args[i].during(m, nowhere)) }
+    out
 }
 
 /// `case` without the branches already known not to be taken.

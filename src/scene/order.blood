@@ -199,7 +199,8 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
         .Circle => "circle"
         _ => return false
     }
-    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    let own = w.look_anew(l, shot.cam)
+    let props = w.look(l, shot.cam) ?? own
     let opacity = props.num("$prefix-layer-opacity", 1.0, 0, w.nowhere)
     let blend = bloodmap.gfx.Blend.named(props.text("$prefix-layer-blend", "normal", 0, w.nowhere))
     if l.kind is .Extrusion {
@@ -224,7 +225,8 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
 
 /// Has `stock` keep what it takes to draw `l`, with what there is to draw on the side.
 fn World.keep_shapes(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) {
-    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    let own = w.look_anew(l, shot.cam)
+    let props = w.look(l, shot.cam) ?? own
     let layers = Layers { at: 0, open: false, again: false, on: [], strips: [], rows: 1.0 }
     let _ = match l.kind {
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
@@ -478,7 +480,7 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     let level = std.f64.floor(zoom)
     let grown = std.f64.exp2(zoom - level)
     let dashed = props.has("line-dasharray")
-    let even = if (dashed || patterned) && level != zoom { Props.new(l, bloodmap.style.Moment { zoom: level, ..w.moment(shot.cam) }, w.nowhere).dial("line-width", 1.0) } else { props.dial("line-width", 1.0) }
+    let even = if (dashed || patterned) && level != zoom { w.dial_at(l, "line-width", level, shot.cam, 1.0) } else { props.dial("line-width", 1.0) }
     if dashed && !even.is_fixed() { return false }
     let dash: Vec<f64> = if dashed { [d * even.fixed * grown for d in props.nums("line-dasharray", 0, w.nowhere)] } else { [] }
     if dash.len() % 2 == 1 { dash.append_copy(dash.clone()) }

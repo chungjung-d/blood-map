@@ -208,6 +208,7 @@ pub fn World.rehearse_on(mut w: World, cam0: Camera, stock: Stock) needs { std.t
     let stage = w.stage(cam0)
     let shown = w.shown(stage.cam)
     w.tint(stage.cam, shown)
+    w.look_at(shown, stage.cam)
     let symbols: Vec<u64> = w.telling(shown, stage.cam)
     if symbols.is_empty() { return }
     w.lay_out(mut stage, shown)
@@ -277,7 +278,8 @@ priv fn World.close_page(mut w: World, key: str, serial: u64, move page: Page) {
 
 /// What is not in the book yet about layer `l`.
 priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Lesson needs { std.tasks.Tasks } {
-    let d = w.desk(l, on, air)
+    let look = w.look_anew(l, on.cam)
+    let d = w.desk(l, w.look(l, on.cam) ?? look, on, air)
     let own = w.strands(l, d)
     let wanted = if d.on_line { w.strand_wishes(l, d, own) } else { wishes(w, l, d) }
     let known = w.known(d, wanted)
