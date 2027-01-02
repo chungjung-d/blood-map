@@ -27,12 +27,14 @@
     <script type="module">
       import { BloodMap } from './blood-map.mjs'
 
-      // `?style=address` shows another style, and `#zoom/latitude/longitude/bearing/pitch` another place.
-      const asked = new URLSearchParams(location.search)
+      // `?style=dark` shows another of OpenFreeMap's styles, and `#zoom/latitude/longitude/bearing/pitch` another place. Only
+      // these, so that nobody can hand out a link to this page that fetches something else.
+      const asked = new URLSearchParams(location.search).get('style')
+      const style = ['liberty', 'bright', 'positron', 'dark', 'fiord'].find(name => name === asked) ?? 'liberty'
       const [zoom, lat, lng, bearing, pitch] = location.hash.slice(1).split('/').map(Number)
       const $ = id => document.getElementById(id)
       const map = new BloodMap($('map'), {
-        style: asked.get('style') ?? 'https://tiles.openfreemap.org/styles/liberty',
+        style: `https://tiles.openfreemap.org/styles/${style}`,
         ...(Number.isFinite(lng) ? { center: [lng, lat], zoom, bearing: bearing || 0, pitch: pitch || 0 } : { center: [126.978, 37.5665], zoom: 14 }),
       })
       $('in').onclick = () => map.zoomBy(1)
