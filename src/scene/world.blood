@@ -79,8 +79,8 @@ pub struct World {
     letters_edition: u64
     /// What labels say, as far as that has been rehearsed.
     pub book: Book
-    /// The last view whose labels had all their letters.
-    learnt: Option<Basis>
+    /// The last view whose labels were rehearsed.
+    rehearsed: Option<Rehearsal>
     /// The colours of hills, as far as they have been worked out before.
     pub tints: Tints
     /// How layers look, by serial number.
@@ -119,7 +119,7 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         said: 0,
         letters_edition: 0,
         book: Book.new(),
-        learnt: .None,
+        rehearsed: .None,
         tints: Tints.new(),
         looks: Map.new(),
         local: true,

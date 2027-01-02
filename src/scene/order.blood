@@ -31,17 +31,19 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     let hilly = !stage.is_flat()
     // What lies flat on hills or a globe is drawn as a picture first, unless there is one that will do.
     let woven: Option<Woven> = .None
+    // What is up in the air shows although the ground below it may not, so this is not for the stage.
+    let seen = stage.seen
     if hilly {
         let (points, tiles) = w.outline(stage, stage.mesh(), width, height)
         if !points.is_empty() {
             let it = w.weave(cam0, stage, points, shown, before, mut stock)
             stock.press.land(w.footing(stage, tiles, it.cloth, mut stock, mut out), mut out)
-            stage.seen = bloodmap.tile.Box2.empty()
-            for p in points { stage.seen = stage.seen.with(p) }
+            seen = bloodmap.tile.Box2.empty()
+            for p in points { seen = seen.with(p) }
             woven = .Some(move it)
         }
     }
-    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
+    let shot = Shot { cam, ground: stage.ground, seen, stage: move stage, width, height, air, above: false }
     let layers = Layers { at: 0, open: false, again: false, on: [], strips: [], rows: 1.0 }
     // How the layers on it are seen, if it has to be drawn.
     let aside: Vec<Shot> = []

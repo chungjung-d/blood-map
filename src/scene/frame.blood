@@ -185,8 +185,9 @@ pub fn World.recompose(w: World, cam0: Camera, mut list: bloodmap.gfx.List) need
     w.lay_out(mut stage, shown)
     let hilly = !stage.is_flat()
     let drape: Option<Drape> = if hilly { w.drape(stage, width, height) } else { .None }
-    if drape is .Some(d) { stage.seen = d.seen }
-    let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
+    // What is up in the air shows although the ground below it may not.
+    let seen = if drape is .Some(d) { d.seen } else { stage.seen }
+    let shot = Shot { cam, ground: stage.ground, seen, stage: move stage, width, height, air, above: false }
     // What lies flat on hills or a globe is drawn as a picture first.
     let cloth: Option<Shot> = if drape is .Some(d) { .Some(Shot { cam: d.cam, ground: d.ground, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale, air: still(air), ..shot.clone() }) } else { .None }
     let rim = w.rim(shown)

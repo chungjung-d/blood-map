@@ -1,0 +1,67 @@
+/// What the rehearsal of a picture has found out and the picture itself needs as well: which symbols may show in it.
+namespace bloodmap.scene
+
+/// The symbols of a layer in one picture: the strands that are not in the book, by place, all that may show in the order in
+/// which they take turns, and the numbers of their phrases as `World.known` gives them.
+@derive(Default)
+struct Cue { strands: Vec<Option<Strands>>, wanted: Vec<Wish>, known: Vec<u32> }
+
+/// The last view that was rehearsed: whether its labels had all their letters, the edition of the book after that, and what
+/// its symbol layers show, `rooms` being what `World.marks` said about that.
+struct Rehearsal { basis: Basis, whole: bool, book: u64, rooms: bool, of: Vec<Cue> }
+
+/// What layer `l`, which `d` is for, shows.
+fn World.cue(w: World, l: bloodmap.style.Layer, d: Desk) -> Cue needs { std.tasks.Tasks } {
+    let strands = w.strands(l, d)
+    let wanted = if d.on_line { w.strand_wishes(l, d, strands) } else { wishes(w, l, d) }
+    let known = w.known(d, wanted)
+    Cue { strands, wanted, known }
+}
+
+/// What each of `layers` shows in the picture that `on` shows, if that was the last one to be rehearsed and nothing has
+/// changed since.
+fn World.cues(w: World, on: Stage, layers: Vec<u64>) -> Option<view Vec<Cue>> from { w } {
+    let .Some(r) = w.rehearsed else { return .None }
+    let b = r.basis
+    if b.look != on.cam || b.now != w.now || b.since != w.newest() || r.book != w.book.edition || r.rooms != w.marks.rooms { return .None }
+    if w.is_as_before(b, on, layers, false) { .Some(r.of) } else { .None }
+}
+
+/// The wishes of `c` that there is something to learn about: what they say, or where that goes on a strand in the book.
+fn World.unlearnt(w: World, d: Desk, c: Cue) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while from < c.wanted.len() {
+        let here = c.wanted[from].place
+        let to = from
+        while to < c.wanted.len() && c.wanted[to].place == here { to += 1 }
+        let on: Option<view Strands> = if d.on_line && w.is_bookish(c.strands, c.wanted[from]) { w.strands_at(d, c.strands, here.to_u64()) } else { .None }
+        for i in from..to {
+            let bare = if on is .Some(s) { s.all[c.wanted[i].cell.to_u64()].strung.is_none() } else { false }
+            if c.known[i] == NO_PHRASE || bare { out.push(i) }
+        }
+        from = to
+    }
+    out
+}
+
+test "what is high above ground that is out of view shows, whether that was rehearsed or not" {
+    let w = World.new(bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","projection":{"type":"globe"},"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"satellites","type":"symbol","source":"g","layout":{"symbol-height-offset":500000,"symbol-height-anchor":"absolute","text-field":"ab","text-font":["A"],"text-allow-overlap":true,"text-ignore-placement":true}}]}"##))?)
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[2.3522,45.9188]}}]}"#)?))
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    let cam = Camera { lng: 2.3522, lat: 52.0566, zoom: 4.3, bearing: 180.0, pitch: 95.0, width: 512, height: 512 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let plain = [b.x0 for b in w.compose(cam).glyph_boxes()]
+        w.rehearse(cam)
+        assert plain.len() == 2 && [b.x0 for b in w.compose(cam).glyph_boxes()] == plain
+    }
+}
+
+priv fn bloodmap.gfx.List.glyph_boxes(l: bloodmap.gfx.List) -> Vec<bloodmap.gfx.Bounds> {
+    let out: Vec<bloodmap.gfx.Bounds> = []
+    for c in l.cmds { if c is .Glyph { bounds, .. } { out.push(bounds) } }
+    out
+}

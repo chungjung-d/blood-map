@@ -71,6 +71,7 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
         let src = tile.layers[at]
         let fit = Fit.new(d.places[p], src.extent, cam, d.stage.ground, seen)
         let found = nearby(tile, at, l, if grounded || !d.stage.is_flat() { fit.view } else { fit.clip }, cam.zoom)
+        let window = Window.new(fit.mat, beside, width, height)
         let ids = found.ids
         let sifted = found.sifted
         let starts: Vec<u64> = [i * WISHES for i in 0..(ids.len() + WISHES - 1) / WISHES]
@@ -80,7 +81,7 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
                 let f = ids[k].to_u64()
                 let feature = src.features[f]
                 let b = feature.bounds
-                if grounded && fit.nearness(fit.mat, b, beside, width, height).is_none() { continue }
+                if grounded && !window.has(b) { continue }
                 if !sifted && !passes_at(keep, bloodmap.style.At { zoom: cam.zoom, feature: f, distance: fit.mat.w((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) }, src) { continue }
                 let cell = NOWHERE
                 if points && few && grounded && feature.kind is .Point && feature.parts.1 == feature.parts.0 + 1 {
@@ -243,7 +244,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
     let shown = w.telling(w.shown(from.cam), from.cam)
     let on = from.clone()
     w.lay_out(mut on, shown)
-    if w.learnt is .Some(s) { if w.is_as_before(s, on, shown, true) { return Letters { ranges: [], groups: [], words: [] } } }
+    if w.rehearsed is .Some(r) { if r.whole && w.is_as_before(r.basis, on, shown, true) { return Letters { ranges: [], groups: [], words: [] } } }
     let air = w.air(on)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()
@@ -666,12 +667,16 @@ priv fn World.spread_out(w: World, mut all: Vec<Ready>, aside: Vec<Phrase>) {
 /// How far down a symbol is, in steps of an eighth of a pixel.
 priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.anchors[0].text.y * 8.0).to_i64() } }
 
-/// Every symbol of layer `l`, which `d` is for, that might show, in placement order. With `whole` they are kept apart
-/// even when none minds the others; when it is `alone`, no other layer minds them.
-fn World.prepare(w: World, l: bloodmap.style.Layer, d: Desk, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
-    let own = w.strands(l, d)
-    let wanted = if d.on_line { w.strand_wishes(l, d, own) } else { wishes(w, l, d) }
-    let known = w.known(d, wanted)
+/// Every symbol of layer `l`, which `d` is for, that might show, in placement order; `cue` are these if they are known
+/// already. With `whole` they are kept apart even when none minds the others; when it is `alone`, no other layer minds them.
+fn World.prepare(w: World, l: bloodmap.style.Layer, d: Desk, cue: Option<view Cue>, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
+    if cue is .Some(c) { w.prepare_for(d, c, whole, alone) } else { w.prepare_for(d, w.cue(l, d), whole, alone) }
+}
+
+/// The same for those that `cue` tells of.
+priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
+    let wanted = cue.wanted.view_of()
+    let known = cue.known.view_of()
     let loose = is_loose(d) && !whole
     let order = order_of(d, w.nowhere)
     let one: Option<Sign> = if loose { w.one_sign(d) } else { .None }
@@ -697,7 +702,7 @@ fn World.prepare(w: World, l: bloodmap.style.Layer, d: Desk, whole: bool, alone:
             let src = tile.layers[sheet.to_u64()]
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
             if d.on_line {
-                let .Some(strands) = w.strands_at(d, own, at.to_u64()) else { continue }
+                let .Some(strands) = w.strands_at(d, cue.strands, at.to_u64()) else { continue }
                 for k in first..i { if move ready_along(w, d, wanted[k], known[k], strands.all[wanted[k].cell.to_u64()], src, fit, mut aside) is .Some(r) { out.push(move r) } }
             } else { for k in first..i { if move ready(w, d, wanted[k], known[k], src, fit, mut aside) is .Some(r) { out.push(move r) } } }
         }
@@ -788,8 +793,9 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
 fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Map<u64, Inked>, Option<Seats>) needs { std.tasks.Tasks } {
     let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
     let desks = w.desks(layers, own, shot)
+    let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]
-    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], w.marks.rooms, i == 0) })
+    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], if cues is .Some(all) { .Some(all[i]) } else { .None }, w.marks.rooms, i == 0) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
@@ -828,8 +834,9 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
 pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
     let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
     let desks = w.desks(layers, own, shot)
+    let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]
-    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], true, false) })
+    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], if cues is .Some(all) { .Some(all[i]) } else { .None }, true, false) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
