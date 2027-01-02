@@ -90,6 +90,16 @@ blood lint                                # advice; new warnings should have a r
 blood run --release bloodmap.demo.main    # three pictures without any network
 ```
 
+What other languages load is built first, and then tried from each of them. Nothing of it needs the network:
+
+```sh
+.github/scripts/library.sh library
+bindings/c/try.sh library tried
+BLOODMAP_LIBRARY=$(ls "$PWD"/library/lib/*bloodmap.*) PYTHONPATH=bindings/python python3 -m unittest discover bindings/python/tests
+```
+
+With the program in `BLOODMAP_PROGRAM` the last one compares pictures with it.
+
 Changes to what is drawn should not make the comparison with the reference worse:
 
 ```sh
@@ -178,6 +188,6 @@ git tag -a v1.2.3 --cleanup=whitespace -F notes.md    # the first line is the ti
 git push origin v1.2.3
 ```
 
-`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows, the library for other languages and
-the package for npm, tries them, and attaches them to the release. Pull requests that touch any of that do the same, without
-the release.
+`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows, the library for other languages, the
+wheels for Python and the package for npm, tries them, and attaches them to the release. Pull requests that touch any of that
+do the same, without the release.

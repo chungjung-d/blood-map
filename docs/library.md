@@ -1,7 +1,8 @@
 # The library
 
 blood-map as a shared library, for programs in other languages that make pictures of maps. It draws on the processor and
-needs no graphics card, no driver and no display. This page is for who calls it from C, or writes a binding.
+needs no graphics card, no driver and no display. This page is for who calls it from C, or writes a binding. For Python there
+is [one](python.md).
 
 ## Get it
 

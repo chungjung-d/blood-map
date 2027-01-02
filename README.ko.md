@@ -124,10 +124,23 @@ let camera = bloodmap.scene.Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, pit
 std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 ```
 
+### Python에서
+
+서버나 노트북에서 GPU 없이 지도 그림을 그립니다. 다음 릴리스부터 macOS(Apple Silicon), Linux(x64, arm64, glibc 2.28 이상),
+Windows(x64)용 wheel이 함께 올라갑니다.
+
+```python
+import blood_map
+
+map = blood_map.Map("https://tiles.openfreemap.org/styles/liberty", center=(126.978, 37.5665), zoom=14, pitch=45)
+map.render().save("seoul.png")
+```
+
+내 데이터 얹기, 한 지점에 무엇이 있는지 묻기, 키와 캐시, 서버에서 쓰는 법은 [docs/python.md](docs/python.md)(영어)에 있습니다.
+
 ### 다른 언어에서
 
-릴리스마다 `libbloodmap` 라이브러리도 들어 있습니다. C를 부를 수 있는 언어라면 어디서든 GPU 없이 지도 그림을 그립니다.
-macOS(Apple Silicon), Linux(x64, arm64, glibc 2.28 이상), Windows(x64)에서 됩니다. 쓰는 법은
+같은 릴리스에 `libbloodmap` 라이브러리도 들어 있어서, C를 부를 수 있는 언어라면 어디서든 쓸 수 있습니다. 쓰는 법은
 [docs/library.md](docs/library.md)(영어)에 있습니다.
 
 ### 소스에서 빌드
