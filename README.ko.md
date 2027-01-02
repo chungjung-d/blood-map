@@ -25,7 +25,9 @@
 
 </div>
 
-<a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="여섯 가지 스타일로 나눠 그린 맨해튼" width="100%"></a>
+<a href="https://chungjung-d.github.io/blood-map/"><img src="docs/intro.webp" alt="GPU로 돌다가 GPU 없이 도는 서울, 이어서 뉴욕, 마터호른, 건물 10만 개" width="100%"></a>
+
+애플 M5 Pro의 Chrome에서 실제로 돌아가는 모습을 녹화했습니다.
 
 - **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
 - **GPU로도 CPU로도 그립니다.** 웹 페이지와 폰 앱, 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가 나눠
@@ -37,6 +39,8 @@
 > [!WARNING]
 > 아직 초기 단계입니다. Blood 언어 자체도 프리알파라 호환성 없이 바뀝니다. 컴파일러 버전은
 > `workspace.blood`에 0.0.30으로 고정해 두었습니다.
+
+<a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="여섯 가지 스타일로 나눠 그린 맨해튼" width="100%"></a>
 
 <table>
   <tr>
