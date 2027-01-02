@@ -266,6 +266,26 @@ async function groups(page) {
   assert.deepEqual(apart.points.map(p => [p.properties, p.geometry]), [1, 2].map(n => [{ n, odd: n % 2 === 1 }, { type: 'Point', coordinates: [n / 10, 0] }]))
 }
 
+/** A map that was opened before there was a network. */
+async function waits(page) {
+  await page.goto(home)
+  const [tries, troubles] = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    let tries = 0
+    const request = url => {
+      if (url.endsWith('style.json') && ++tries < 3) throw new Error('there is no network')
+      return url
+    }
+    const map = new BloodMap(document.querySelector('#map'), { style: 'style.json', request })
+    const troubles = []
+    map.addEventListener('trouble', e => troubles.push(e.detail))
+    await map.ready
+    return [tries, troubles]
+  })
+  assert.equal(tries, 3)
+  assert.deepEqual(troubles, [`${home}style.json: no answer`])
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -305,6 +325,7 @@ for (const name of process.argv.slice(2)) {
   await keys(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }

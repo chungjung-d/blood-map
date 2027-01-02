@@ -57,6 +57,7 @@ let looked = { when: 0 } // the view that is measured from
 let home // the address of the style
 let given // the style itself, if the page has it
 let opened = false // whether it is there
+let said // why it is not, as the page was last told
 let asks // whether the page wants to say what is fetched for an address
 let asked = 0
 const answers = new Map() // what waits for that, by number
@@ -322,7 +323,8 @@ function turn() {
       postMessage({ kind: 'opened', cam: view.cam })
       dirty = true
     } else {
-      if (state.trouble) postMessage({ kind: 'trouble', what: state.trouble })
+      if (state.trouble && state.trouble !== said) postMessage({ kind: 'trouble', what: (said = state.trouble) })
+      if (state.waiting && !flying) setTimeout(soon, 1000)
       return
     }
   }

@@ -211,6 +211,8 @@ private final class Painter {
     private var map: UInt64 = 0
     /// Whether its style is there, and how many maps there were before it.
     private var open = false
+    /// Why it is not, as others were last told.
+    private var told = ""
     private var past = 0
     private var options: [String: Any] = [:]
     private var size = (width: 1.0, height: 1.0, scale: 1.0)
@@ -285,7 +287,7 @@ private final class Painter {
             map_free(map)
             // What the card has is of the other map.
             if card != nil { card = Card() }
-            (open, past, waiting, letters) = (false, past + 1, [], [])
+            (open, told, past, waiting, letters) = (false, "", past + 1, [], [])
             if let cam { options.merge(["center": [cam[0], cam[1]], "zoom": cam[2], "bearing": cam[3], "pitch": cam[4], "roll": cam[5]]) { $1 } }
             begin(style)
         }
@@ -453,7 +455,11 @@ private final class Painter {
         let state = (try? JSONSerialization.jsonObject(with: Data(answer(map_state(map)).utf8))) as? [String: Any] ?? [:]
         if !open {
             guard state["open"] as? Bool == true else {
-                if let what = state["trouble"] as? String, !what.isEmpty { DispatchQueue.main.async { [failed] in failed?(what) } }
+                if let what = state["trouble"] as? String, !what.isEmpty, what != told {
+                    told = what
+                    DispatchQueue.main.async { [failed] in failed?(what) }
+                }
+                if flying == 0, state["waiting"] as? Int ?? 0 > 0 { soon(in: 1) }
                 return
             }
             open = true

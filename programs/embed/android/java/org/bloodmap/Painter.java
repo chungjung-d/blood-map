@@ -90,6 +90,8 @@ final class Painter {
     private long map;
     /** Whether its style is there, and how many maps there were before it. */
     private boolean open;
+    /** Why it is not, as others were last told. */
+    private String told = "";
     private int past;
     private JSONObject options;
     /** Whether the graphics card was asked for, and what has a last look at what is fetched. */
@@ -176,6 +178,7 @@ final class Painter {
                 hire();
             }
             open = false;
+            told = "";
             past++;
             waiting.clear();
             letters.clear();
@@ -363,7 +366,9 @@ final class Painter {
         if (!open) {
             if (!state.optBoolean("open")) {
                 String what = state.optString("trouble");
-                if (!what.isEmpty()) main.post(() -> listener.failed(what));
+                if (!what.isEmpty() && !what.equals(told)) main.post(() -> listener.failed(what));
+                told = what;
+                if (flying == 0 && state.optInt("waiting") > 0) work.postDelayed(turn, 1000);
                 return;
             }
             open = true;

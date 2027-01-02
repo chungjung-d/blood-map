@@ -35,6 +35,8 @@ pub struct Page {
     mail: Vec<u32>
     /// What is wrong, for people.
     trouble: str
+    /// Whether the style may yet come, though it did not when it was asked for.
+    late: bool
     /// What a call says that says more than a number.
     answer: str
 }
@@ -93,6 +95,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         sent: bloodmap.gfx.Sent.new()
         mail: []
         trouble: ""
+        late: false
         answer: ""
     }
 }
@@ -134,7 +137,10 @@ pub fn Page.give(mut p: Page, url: str, bytes: [u8], status: u32) {
     if p.engine.is_none() && url == p.url {
         match got {
             .Ok(b) => p.open(b)
-            .Err(why) => { p.trouble = "$url: $why" }
+            .Err(why) => {
+                p.trouble = "$url: $why"
+                p.late = !bloodmap.host.LoadError { url: url.clone(), why }.is_final()
+            }
         }
         return
     }
@@ -148,17 +154,23 @@ priv fn sources_of(n: bloodmap.host.Need, fonts: bloodmap.host.Fonts) -> Vec<str
     out
 }
 
+/// Whether it is time to ask again for what the network did not deliver, if it `lacks` anything. That takes longer every time.
+priv fn Page.is_time(mut p: Page, lacks: bool, now: f64) -> bool {
+    if p.again is .Some(t) {
+        if t > now { return false }
+        p.again = .None
+        p.pause = std.f64.min(p.pause * 2.0, LAST_PAUSE)
+        return true
+    }
+    if lacks { p.again = .Some(now + p.pause) } else { p.pause = FIRST_PAUSE }
+    false
+}
+
 /// Works out what the view is lacking, and names the addresses among it that are new, one a line.
 pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
     let fresh: Vec<str> = []
     if std.mem.take(mut p.engine) is .Some(e) {
-        if p.again is .Some(t) {
-            if t <= now {
-                e.retry()
-                p.again = .None
-                p.pause = std.f64.min(p.pause * 2.0, LAST_PAUSE)
-            }
-        } else if e.is_lacking() { p.again = .Some(now + p.pause) } else { p.pause = FIRST_PAUSE }
+        if p.is_time(e.is_lacking(), now) { e.retry() }
         p.todo = e.wants(p.cam)
         for n in p.todo { for u in sources_of(n, p.fonts) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
@@ -168,7 +180,10 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
             p.here.retain({ u, _ => wanted.contains(u) })
         }
         p.engine = .Some(move e)
-    } else if p.trouble.is_empty() && p.asked.insert(p.url.clone()) { fresh.push(p.url.clone()) }
+    } else if !p.asked.contains(p.url) && (p.trouble.is_empty() || p.is_time(p.late, now)) {
+        p.asked.insert(p.url.clone())
+        fresh.push(p.url.clone())
+    }
     std.text.join(fresh, "\n")
 }
 
@@ -329,7 +344,7 @@ pub struct State {
 
 pub fn Page.state(p: Page) -> State {
     let c = p.cam
-    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: p.todo.len(), moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
+    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.len() }, moving: false, credit: "", trouble: p.trouble.clone(), notes: [] }
     if p.engine is .Some(e) {
         s.open = true
         s.round = e.world.roundness(c)
@@ -442,9 +457,15 @@ test "a map asks for what it needs, and draws what it gets" {
     p.cam = bloodmap.scene.Camera { width: 20, height: 10, ..p.cam }
     provide { std.tasks.Tasks.Deterministic } {
         assert p.asks(0.0) == "https://m.org/style.json" && p.asks(0.0) == ""
+        // No answer: it is asked for again a while later, and then after twice that.
+        p.give("https://m.org/style.json", [], 0)
+        assert p.asks(0.0) == "" && p.asks(900.0) == "" && p.state().waiting == 1 && p.state().trouble == "https://m.org/style.json: no answer"
+        assert p.asks(1000.0) == "https://m.org/style.json" && p.asks(1000.0) == ""
+        p.give("https://m.org/style.json", [], 503)
+        assert p.asks(1100.0) == "" && p.asks(3000.0) == "" && p.asks(3100.0) == "https://m.org/style.json"
         p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{"a":{"type":"geojson","data":"a.json"}},"layers":[
             {"id":"b","type":"background","paint":{"background-color":"#00ff00"}},{"id":"a","type":"fill","source":"a","paint":{"fill-color":"#ff0000"}}]}"##), 200)
-        assert p.cam.zoom == 1.0 && p.asks(0.0) == "https://m.org/a.json" && p.ready().is_none()
+        assert p.cam.zoom == 1.0 && p.state().trouble.is_empty() && p.asks(0.0) == "https://m.org/a.json" && p.ready().is_none()
         // Something else would not be of use, and this is.
         assert p.still_wants("https://m.org/a.json") && !p.still_wants("https://m.org/b.json")
         // No answer: it is asked for again a while later.
