@@ -251,7 +251,7 @@ fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) -
                     page.of.insert(n.feature, new)
                     cue.known[n.wish] = new
                 }
-            }
+            } else if cue.known[n.wish] == NO_PHRASE { cue.known[n.wish] = page.of.get_cloned(n.feature) ?? NO_PHRASE }
             if n.strung is .Some(on) {
                 if std.mem.take(mut page.strands) is .Some(s) {
                     s.all[n.strand.to_u64()].strung = .Some(on)
@@ -295,6 +295,8 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
     let starts: Vec<u64> = [i * SYMBOLS for i in 0..(left.len() + SYMBOLS - 1) / SYMBOLS]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let out: Vec<News> = []
+        // Which of them was the last to have a phrase.
+        let told: u64 = 0
         for k in from..std.num.min(from + SYMBOLS, left.len()) {
             let wish = cue.wanted[left[k]]
             let place = d.places[wish.place.to_u64()]
@@ -315,9 +317,16 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
             let .Some(strands) = w.strands_at(d, cue.strands, wish.place.to_u64()) else { continue }
             let s = strands.all[wish.cell.to_u64()]
             if cue.known[left[k]] == NO_PHRASE {
+                // The lines of a feature come one after the other, and all say the same.
+                if told < out.len() && out[told].feature == wish.feature && out[told].place == wish.place {
+                    if out[told].phrase is .Some(said) { if w.is_bookish(cue.strands, wish) { new.strung = .Some(d.string(said, w.outfit(d, said, f, src).0, s, src, place, fit)) } }
+                    out.push(move new)
+                    continue
+                }
                 let said = w.phrase(d, f, src)
                 if w.is_bookish(cue.strands, wish) { new.strung = .Some(d.string(said, w.outfit(d, said, f, src).0, s, src, place, fit)) }
                 new.phrase = .Some(move said)
+                told = out.len()
             } else {
                 let said = w.book.all[cue.known[left[k]].to_u64() - 1]
                 new.strung = .Some(d.string(said, w.outfit(d, said, f, src).0, s, src, place, fit))

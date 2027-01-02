@@ -451,7 +451,7 @@ priv fn World.hang_around(w: World, s: Sign, r: Ready, text: Shaped, a: Anchor, 
 pub struct Ruling { option: u32, text: bool, icon: bool }
 
 /// What became of the symbols of a layer, for other layers that only differ in how they look: their symbols
-/// share the places. By feature and number of the anchor.
+/// share the places. By feature or strand, and number of the anchor.
 pub struct Rulings { kept: bool, followed: bool, of: Map<(u32, u32, u32, u32), Ruling> }
 
 pub fn Rulings.new(kept: bool) -> Rulings { Rulings { kept, followed: false, of: Map.new() } }
@@ -473,7 +473,7 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
             let a = crowd.anchors[r.anchors.0 + nth]
             let text_way = a.road(d.text, flat, crowd.roads)
             let icon_way = a.road(d.icon, flat, crowd.roads)
-            let key = (r.origin.0, r.origin.1, r.origin.2, nth.to_u32())
+            let key = (r.origin.0, r.origin.1, if r.strand == NOWHERE { r.origin.2 } else { r.strand }, nth.to_u32())
             let told: Option<Ruling> = if past.followed { past.of.get_cloned(key) } else { a.told }
             let followed = past.followed || told.is_some()
             if followed && told.is_none() { continue }

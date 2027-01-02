@@ -616,7 +616,9 @@ priv fn World.add_along(w: World, d: Desk, wish: Wish, known: u32, s: Strand, sr
     let kept = known != NO_PHRASE && s.strung.is_some()
     if kept { if s.strung is .Some(on) { d.posts(w, fit, on, up, mut c.anchors, mut c.roads) } }
     if kept && c.anchors.len() == from { return }
-    let phrase = w.noted(d, known, f, src, mut c.aside)
+    // Another line of the same feature says the same.
+    let twin = known == NO_PHRASE && c.all.len() > 0 && c.all[c.all.len() - 1].origin == (wish.place, wish.layer, wish.feature)
+    let phrase = if twin { c.all[c.all.len() - 1].phrase } else { w.noted(d, known, f, src, mut c.aside) }
     let .Some((sign, homeless)) = w.shown_of(d, w.phrase_at(phrase, c.aside), f, src) else {
         c.anchors.truncate(from)
         c.roads.truncate(roads)

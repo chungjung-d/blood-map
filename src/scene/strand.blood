@@ -3,9 +3,11 @@
 namespace bloodmap.scene
 
 /// A line that is labelled, or several with the same text that go on from one another: it is better to write along one
-/// long line than along many short ones. `feature` is the first of them, which says how.
+/// long line than along many short ones. `feature` is the one that the first of them is of, which says how, and `part` which
+/// of its lines that is, or `EVERY` if they all are.
 struct Strand {
     feature: u32
+    part: u32
     order: f64
     bounds: bloodmap.tile.Box2
     /// Those of each of them, if they are several.
@@ -27,6 +29,9 @@ struct Strung { paths: Vec<Path>, stations: Vec<Station> }
 /// The strands of one tile in one layer, in the order in which they take turns. `laying` is what they were worked out for, and
 /// with `whole` they are all there are, and not only those near the view.
 struct Strands { laying: Reading, whole: bool, all: Vec<Strand> }
+
+/// The `part` of a strand that is a whole feature.
+const EVERY: u32 = 0xffff_ffff
 
 /// More than any tile.
 const ANYWHERE: bloodmap.tile.Box2 = bloodmap.tile.Box2 { x0: -1.0e300, y0: -1.0e300, x1: 1.0e300, y1: 1.0e300 }
@@ -106,43 +111,52 @@ priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Plac
     let starting: Map<LineEnd, u64> = Map.new()
     let gone: Vec<bool> = Vec.with_capacity(ids.len())
     for (order, feature) in ids {
-        let bounds = src.features[feature.to_u64()].bounds
-        let i = out.all.len()
-        gone.push(false)
-        out.all.push(Strand { feature, order, bounds, of: [], line: .None, strung: .None })
+        let of = src.features[feature.to_u64()]
         let text = if joins { line_text(d.props, feature.to_u64(), src) } else { 0 }
-        if text == 0 { continue }
-        let line = src.part(src.features[feature.to_u64()].parts.0)
-        let a = LineEnd.of(text, line[0])
-        let b = LineEnd.of(text, line[line.len() - 1])
-        let before = ending.get_cloned(a)
-        let after = starting.get_cloned(b)
-        if before is .Some(p) {
-            let _ = ending.remove(a)
-            out.all[p].go_on(line, [bounds], src)
-            gone[i] = true
-            if after is .Some(q) && p != q {
+        if text == 0 {
+            gone.push(false)
+            out.all.push(Strand { feature, part: EVERY, order, bounds: of.bounds, of: [], line: .None, strung: .None })
+            continue
+        }
+        // Each line of a feature is joined to whatever goes on from it, in the same feature or in another one.
+        for part in of.parts.0..of.parts.1 {
+            let line = src.part(part)
+            if line.len() < 2 { continue }
+            let bounds = if of.parts.1 == of.parts.0 + 1 { of.bounds } else { bounds_around(line) }
+            let i = out.all.len()
+            gone.push(false)
+            out.all.push(Strand { feature, part: part.to_u32(), order, bounds, of: [], line: .None, strung: .None })
+            let a = LineEnd.of(text, line[0])
+            let b = LineEnd.of(text, line[line.len() - 1])
+            let before = ending.get_cloned(a)
+            let after = starting.get_cloned(b)
+            if before is .Some(p) {
+                let _ = ending.remove(a)
+                out.all[p].go_on(line, [bounds], src)
+                gone[i] = true
+                if after is .Some(q) && p != q {
+                    let _ = starting.remove(b)
+                    let next = std.mem.replace(mut out.all[q], Strand { feature: 0, part: EVERY, order: 0.0, bounds, of: [], line: .None, strung: .None })
+                    let rest = next.points(src).to_vec()
+                    gone[q] = true
+                    out.all[p].go_on(rest.view_of(), if next.of.is_empty() { [next.bounds] } else { next.of.clone() }, src)
+                    ending.insert(LineEnd.of(text, rest[rest.len() - 1]), p)
+                } else { ending.insert(b, p) }
+                continue
+            }
+            if after is .Some(q) {
+                // It is the line that starts later, but its place is that of the one that came first.
                 let _ = starting.remove(b)
-                let next = std.mem.replace(mut out.all[q], Strand { feature: 0, order: 0.0, bounds, of: [], line: .None, strung: .None })
-                let rest = next.points(src).to_vec()
-                gone[q] = true
-                out.all[p].go_on(rest.view_of(), if next.of.is_empty() { [next.bounds] } else { next.of.clone() }, src)
-                ending.insert(LineEnd.of(text, rest[rest.len() - 1]), p)
-            } else { ending.insert(b, p) }
-            continue
+                let whole = joined_at(line.to_vec(), out.all[q].points(src))
+                out.all[q].line = .Some(move whole)
+                out.all[q].take_in([bounds])
+                gone[i] = true
+                starting.insert(a, q)
+                continue
+            }
+            starting.insert(a, i)
+            ending.insert(b, i)
         }
-        if after is .Some(q) {
-            // It is the line that starts later, but its place is that of the one that came first.
-            let _ = starting.remove(b)
-            let whole = joined_at(line.to_vec(), out.all[q].points(src))
-            out.all[q].line = .Some(move whole)
-            out.all[q].take_in([bounds])
-            gone[i] = true
-            starting.insert(a, q)
-            continue
-        }
-        starting.insert(a, i)
-        ending.insert(b, i)
     }
     if gone.any({ g => g }) {
         let all: Vec<Strand> = Vec.with_capacity(out.all.len())
@@ -156,8 +170,14 @@ priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Plac
     out
 }
 
+priv fn bounds_around(line: [bloodmap.tile.Pt]) -> bloodmap.tile.Box2 {
+    let out = bloodmap.tile.Box2.empty()
+    for p in line { out = out.with(p) }
+    out
+}
+
 /// The line, if it is one.
-priv fn Strand.points(s: Strand, src: bloodmap.tile.Layer) -> [bloodmap.tile.Pt] from { s, src } { if s.line is .Some(l) { l[0..l.len()] } else { src.part(src.features[s.feature.to_u64()].parts.0) } }
+priv fn Strand.points(s: Strand, src: bloodmap.tile.Layer) -> [bloodmap.tile.Pt] from { s, src } { if s.line is .Some(l) { l[0..l.len()] } else { src.part(s.part.to_u64()) } }
 
 /// Goes on with `line`, which begins where it ends; `of` are the bounds of what that consists of.
 priv fn Strand.go_on(mut s: Strand, line: [bloodmap.tile.Pt], of: Vec<bloodmap.tile.Box2>, src: bloodmap.tile.Layer) {
@@ -186,10 +206,8 @@ priv fn joined_at(move a: Vec<bloodmap.tile.Pt>, b: [bloodmap.tile.Pt]) -> Vec<b
     a
 }
 
-/// What a line is labelled with, as a number, or 0 for what is not a single line.
+/// What the lines of feature `f` are labelled with, as a number, or 0 for nothing.
 priv fn line_text(props: Props, f: u64, src: bloodmap.tile.Layer) -> u64 {
-    let feature = src.features[f]
-    if !(feature.kind is .Line) || feature.parts.1 != feature.parts.0 + 1 || src.part(feature.parts.0).len() < 2 { return 0 }
     let text = text_of(props, f, src)
     if text.is_empty() { 0 } else { sound_of(text) }
 }
@@ -258,7 +276,7 @@ fn Desk.string(d: Desk, said: Phrase, sign: Option<Sign>, s: Strand, src: bloodm
         middle: d.how.centred
         over: std.f64.exp2(std.f64.max(level - d.finest, 0.0))
     }
-    string_along(src, f, s.line, if d.in_one { fit.view } else { ANYWHERE }, row, d.margin, d.cells(place))
+    string_along(src, if s.part == EVERY { src.features[f].parts } else { (s.part.to_u64(), s.part.to_u64() + 1) }, s.bounds, s.line, if d.in_one { fit.view } else { ANYWHERE }, row, d.margin, d.cells(place))
 }
 
 /// A world of one vector tile in which three lines named "aab" go on from one another and a fourth one goes its own way, all
