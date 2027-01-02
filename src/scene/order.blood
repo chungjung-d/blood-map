@@ -58,7 +58,7 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     }
     let rim = w.rim(shown)
     let symbols: Vec<u64> = w.telling(shown, cam)
-    let labels = if symbols.is_empty() { Map.new() } else { w.place_labels(shot, symbols) }
+    let labels = w.labels_on(cam0, shot, symbols, before, mut stock)
     for k in 0..shown.len() {
         if k == rim {
             layers.spread(mut stock.press, mut out)
@@ -111,6 +111,23 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     w.mark(shot, mut list)
     w.hand_on(move list, mut stock, mut out)
     stock.press.finish(mut out)
+}
+
+/// The symbols of `layers` by layer, those that the last picture had if they will do. `before` is the view before.
+fn World.labels_on(w: World, cam: Camera, shot: Shot, layers: Vec<u64>, before: Option<Last>, mut stock: Stock) -> Map<u64, Inked> needs { std.tasks.Tasks } {
+    let have = std.mem.take(mut stock.seats)
+    if layers.is_empty() { return Map.new() }
+    if w.keeps(have, cam, shot.stage, layers, before) {
+        if move have is .Some(s) {
+            let out = w.keep_labels(shot, layers, s)
+            stock.seats = .Some(move s)
+            stock.owes = true
+            return out
+        }
+    }
+    let (out, seats) = w.seat_labels(shot, layers, w.now - stock.moved < SETTLES)
+    stock.seats = move seats
+    out
 }
 
 /// The pictures that are laid over the ground one after the other, with what stands on it in between.
@@ -300,6 +317,8 @@ priv fn World.kept(
     // Which features there are goes by the whole zoom level, unless that was settled when the tile came.
     let level: (f64, u64) = if t.picks.contains(l.serial) { (-1.0, 0u64) } else { (std.f64.floor(shot.cam.zoom), w.said) }
     if props.has("${looks.prefix}-sort-key") { level = (std.f64.floor(shot.cam.zoom), w.said) }
+    // As a rule it is all there.
+    if stock.tiles.get_view(s.key) is .Some(shelf) { if shelf.all.get_cloned(l.serial) is .Some(one) { if one.made == level && (!looks.tabled || one.worn == looks.worn) { return one } } }
     let shelf = stock.tiles.take_or(s.key, Shelf_ { edition: t.edition, all: Map.new() })
     let have = shelf.all.get_cloned(l.serial)
     let one = have ?? NONE_KEPT

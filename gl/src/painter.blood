@@ -22,6 +22,9 @@ pub fn Painter.turn_over(mut p: Painter) needs { Gl } {
     p.stock.allow(p.card.side.to_u64())
 }
 
+/// Works out what there is to know of labels before `w` is drawn as `cam` sees it; see `bloodmap.scene.World.rehearse`.
+pub fn Painter.rehearse(p: Painter, mut w: bloodmap.scene.World, cam: bloodmap.scene.Camera) needs { std.tasks.Tasks } { w.rehearse_on(cam, p.stock) }
+
 /// Draws `w` as `cam` sees it, on `paper` where there is nothing, and keeps that until the next time. `waste` hears which
 /// parts of the frame that is read from are not needed any more, for `glInvalidateFramebuffer` where there is one.
 pub fn Painter.draw(mut p: Painter, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba, waste: [u32] -> ()) needs { std.tasks.Tasks, Gl } fails { Trouble } {

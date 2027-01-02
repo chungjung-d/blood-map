@@ -547,6 +547,9 @@ pub fn World.lay_out(w: World, mut s: Stage, layers: Vec<u64>) {
     }
 }
 
+/// The same without what is laid out.
+fn Stage.bare(s: Stage) -> Stage { Stage { cam: s.cam, ground: s.ground, seen: s.seen, metre: s.metre, base: s.base, aloft: s.aloft, low: s.low, rise: s.rise, land: s.land.clone(), ball: s.ball.clone(), edge: s.edge.clone(), laid: Map.new() } }
+
 pub fn Stage.laid_out(s: Stage, source: str) -> Option<view Vec<Place>> from { s } { s.laid.get_view(source) }
 
 /// How far it is through the centre of the view down to sea level, the centre being 1 away.

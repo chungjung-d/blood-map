@@ -403,7 +403,7 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
     e.world.gentle = true
     e.trim(cam)
     e.tick(now + 1.0)
-    e.world.rehearse(cam)
+    e.world.rehearse_on(cam, p.stock)
     e.world.order(cam, paper(e.world.roundness(cam)), mut p.stock, mut p.orders)
     // What the card cannot draw is drawn here.
     for (id, list) in move std.mem.take(mut p.orders.rest) {
@@ -422,8 +422,8 @@ pub fn Page.paint(mut p: Page, now: f64, margin: u64, into: u32, waste: [u32] ->
     e.world.gentle = true
     e.trim(cam)
     e.tick(now + 1.0)
-    e.world.rehearse(cam)
     if p.cards.is_empty() { p.cards.push(bloodmap.gl.Painter.new(true, 4)) }
+    p.cards[0].rehearse(mut e.world, cam)
     let wrong = ""
     p.cards[0].draw(e.world, cam, paper(e.world.roundness(cam)), waste) catch { t => wrong = t.what }
     if wrong.is_empty() { p.cards[0].show(into, true) }

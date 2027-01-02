@@ -244,6 +244,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
     let shown = w.telling(w.shown(from.cam), from.cam)
     let on = from.clone()
     w.lay_out(mut on, shown)
+    if w.learnt is .Some(s) { if w.is_as_before(s, on, shown, true) { return Letters { ranges: [], groups: [], words: [] } } }
     let air = w.air(on)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()
@@ -412,7 +413,7 @@ priv fn offset_of(props: Props, src: bloodmap.tile.Layer) -> f64 {
 
 /// Tiles in the order their symbols choose places: the finest first, and among those west before east and
 /// north before south, so that it is not for the camera to say who wins.
-priv fn in_turn(move all: Vec<Place>) -> Vec<Place> {
+fn in_turn(move all: Vec<Place>) -> Vec<Place> {
     all.sort_by { a, b =>
         if a.id.z != b.id.z { return if a.id.z > b.id.z { .Less } else { .Greater } }
         if a.id.x != b.id.x { return if a.id.x < b.id.x { .Less } else { .Greater } }
@@ -432,7 +433,7 @@ fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
         cam,
         air,
         places: in_turn(w.places(l.source, on)),
-        stage: on.clone(),
+        stage: on.bare(),
         height: props.dial("symbol-height-offset", 0.0),
         absolute: props.has("symbol-height-offset") && props.text("symbol-height-anchor", "ground", 0, w.nowhere) == "absolute",
         text: w.stance(props, "text", cam, on_line, true),
@@ -467,6 +468,8 @@ pub struct Ready {
     /// The feature: its place, source layer and number.
     origin: (u32, u32, u32)
     anchors: Vec<Anchor>
+    /// The lines they are on, as far as they are on any.
+    lines: Vec<Path>
     sign: Option<Sign>
     /// Whether the icon takes room without being drawn.
     homeless: bool
@@ -510,10 +513,8 @@ priv fn ready(w: World, d: Desk, wish: Wish, known: u32, line: Option<Vec<bloodm
     let said = w.phrase_at(phrase, aside)
     if !said.speaks || said.silent { return .None }
     let options = said.options
-    // What goes around a text that can be on any side of its anchor does not show without one. The reference still
-    // keeps room for it, and with that decides which labels there are.
-    let homeless = options.is_empty() && d.fit != "none" && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset"))
-    let sign = w.sign_of(d, said.names, f, src)
+    let (sign, homeless) = w.outfit(d, said, f, src)
+    let lines: Vec<Path> = []
     if options.is_empty() && sign.is_none() { return .None }
     if on_line {
         // Tiles are worked out for whole zoom levels; in between everything grows.
@@ -535,26 +536,46 @@ priv fn ready(w: World, d: Desk, wish: Wish, known: u32, line: Option<Vec<bloodm
             middle: d.centred
             over: std.f64.exp2(std.f64.max(level - d.finest, 0.0))
         }
-        anchors = roads_of(w, d, src, f, line, fit, up, row, std.f64.exp2(std.f64.max(std.f64.min(level, d.finest) - place.id.z.to_f64(), 0.0)))
+        let found = roads_of(w, d, src, f, line, fit, up, row, std.f64.exp2(std.f64.max(std.f64.min(level, d.finest) - place.id.z.to_f64(), 0.0)))
+        anchors = std.mem.take(mut found.0)
+        lines = std.mem.take(mut found.1)
         if anchors.is_empty() { return .None }
     }
+    .Some(d.made(phrase, (wish.place, wish.layer, wish.feature), src, fit, place, anchors, lines, sign, homeless))
+}
+
+/// The icon of feature `f`, which says `said`, and whether it takes room without being drawn.
+fn World.outfit(w: World, d: Desk, said: Phrase, f: u64, src: bloodmap.tile.Layer) -> (Option<Sign>, bool) {
+    // What goes around a text that can be on any side of its anchor does not show without one. The reference still
+    // keeps room for it, and with that decides which labels there are.
+    let homeless = said.options.is_empty() && d.fit != "none" && (d.props.has("text-variable-anchor") || d.props.has("text-variable-anchor-offset"))
+    (w.sign_of(d, said.names, f, src), homeless)
+}
+
+/// The symbol with phrase number `phrase` of the feature `origin`, which is one of `src` on `place`.
+fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.Layer, fit: Fit, place: Place, move anchors: Vec<Anchor>, move lines: Vec<Path>, sign: Option<Sign>, homeless: bool) -> Ready {
+    let f = origin.2.to_u64()
+    let cam = d.cam
+    let print = d.print
+    let size = print.size_of(cam.zoom, f, src)
     let opacity = print.opacity.at(cam.zoom, f, src)
-    .Some(Ready {
+    Ready {
         phrase,
-        origin: (wish.place, wish.layer, wish.feature),
+        origin,
         anchors,
+        lines,
         sign,
         homeless,
         size: size / EM,
         text_pad: print.pad.at(cam.zoom, f, src) * cam.scale,
         turn: print.turn.at(cam.zoom, f, src) * std.f64.PI / 180.0,
-        apart: spacing / 2.0 / (512.0 * std.f64.exp2(if place.id.z >= d.deepest { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }) * fit.to_world.a),
+        apart: print.spacing.at(cam.zoom, f, src) / 2.0 / (512.0 * std.f64.exp2(if place.id.z >= d.deepest { std.f64.floor(cam.zoom) } else { place.id.z.to_f64() }) * fit.to_world.a),
         ink: faded(print.ink.at(cam.zoom, f, src), opacity),
         halo_ink: faded(print.halo_ink.at(cam.zoom, f, src), opacity),
         // Distance fields reach no further.
         halo: std.f64.min(print.halo.at(cam.zoom, f, src), size / 4.0),
         blur: print.blur.at(cam.zoom, f, src),
-    })
+    }
 }
 
 /// Symbols prepared together by one thread.
@@ -562,13 +583,13 @@ const SYMBOLS: u64 = 64
 
 /// A layer's symbols, with the phrases that are not in the book. When all of them may overlap they are placed already,
 /// and `boxes` is the room they take.
-priv enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, desk: Desk, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
+enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, desk: Desk, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
 
 /// Whether everything in the layer is shown no matter what it overlaps, and where it is is no matter either.
 priv fn is_loose(d: Desk) -> bool { !d.on_line && !d.props.has("text-variable-anchor") && !d.props.has("text-variable-anchor-offset") && (!d.props.has("icon-image") || d.icon_over is .Always) && (!d.props.has("text-field") || d.text_over is .Always) }
 
 /// Which symbols of a layer cover which.
-priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
+fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
     let mingles = !(d.icon_over is .Never) || !(d.text_over is .Never) || d.icon.quiet || d.text.quiet
     if !mingles { return .Placed }
     let how = d.props.text("symbol-z-order", "auto", 0, src)
@@ -730,7 +751,7 @@ priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.an
 
 /// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
 /// even when none minds the others; when it is `alone`, no other layer minds them.
-priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
+fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
     let wanted = wishes(w, l, d)
     let known = w.known(l, d, wanted)
@@ -838,12 +859,18 @@ priv fn World.party(w: World, i: u64) -> u32 {
 
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
-pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
+pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } { w.seat_labels(shot, layers, false).0 }
+
+/// The same, and if that is to be `noted` who has got a place, unless it cannot be.
+fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Map<u64, Inked>, Option<Seats>) needs { std.tasks.Tasks } {
     let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, w.marks.rooms, i == layers[0]) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
     taken.tracing = w.marks.rooms
+    let whole = noted
+    if noted { taken.seats = .Some([]) }
+    let seated: Vec<Option<Vec<Seat>>> = [.None for _ in layers]
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
         let i = layers.len() - 1 - k
@@ -854,6 +881,10 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
                 settle(w, some, aside, desk, order, mut past[twins[i]], mut taken, mut ink)
                 past[twins[i]].followed = true
                 ink.tried = std.mem.take(mut taken.tried)
+                if std.mem.take(mut taken.seats) is .Some(some) {
+                    seated[i] = .Some(move some)
+                    taken.seats = .Some([])
+                } else { whole = false }
                 out.insert(layers[i], if order is .Down { ink.downwards(shot.height) } else { ink })
             }
             .Placed { ink, boxes } => {
@@ -864,7 +895,7 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
             .Nothing => ()
         }
     }
-    out
+    (out, if whole { .Some(Seats { basis: w.basis(shot.stage, layers), book: w.book.edition, of: seated }) } else { .None })
 }
 
 /// Where the symbols of `layers` are, by layer.

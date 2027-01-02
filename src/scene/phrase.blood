@@ -42,10 +42,10 @@ priv struct Page { reading: Reading, of: Map<u32, u32> }
 /// Those of one edition of a tile, by the serial number of the layer.
 priv struct Leaf { edition: u64, pages: Map<u64, Page> }
 
-/// All that is kept. The first phrase has number 1.
-pub struct Book { all: Vec<Phrase>, free: Vec<u32>, leaves: Map<str, Leaf>, turns: u64 }
+/// All that is kept. The first phrase has number 1. `edition` counts how often there was something else under a number.
+pub struct Book { all: Vec<Phrase>, free: Vec<u32>, leaves: Map<str, Leaf>, turns: u64, edition: u64 }
 
-pub fn Book.new() -> Book { Book { all: [], free: [], leaves: Map.new(), turns: 0 } }
+pub fn Book.new() -> Book { Book { all: [], free: [], leaves: Map.new(), turns: 0, edition: 0 } }
 
 /// How many phrases there are.
 pub fn Book.count(b: Book) -> u64 { b.all.len() - b.free.len() }
@@ -62,6 +62,7 @@ priv fn Book.take(mut b: Book, move p: Phrase) -> u32 {
 }
 
 priv fn Book.drop_page(mut b: Book, p: Page) {
+    b.edition += 1
     for i in p.of.values() {
         b.all[i.to_u64() - 1] = Phrase.none()
         b.free.push(i)
@@ -175,7 +176,10 @@ priv struct News { place: u32, feature: u32, phrase: Phrase }
 
 /// Learns what the labels in view of `cam` say and what colours hills have, so that nobody has to work that out for the
 /// pictures that show them.
-pub fn World.rehearse(mut w: World, cam0: Camera) needs { std.tasks.Tasks } {
+pub fn World.rehearse(mut w: World, cam0: Camera) needs { std.tasks.Tasks } { w.rehearse_on(cam0, Stock.new()) }
+
+/// The same for a picture that is made with `stock`. Labels that keep their places need not learn anything.
+pub fn World.rehearse_on(mut w: World, cam0: Camera, stock: Stock) needs { std.tasks.Tasks } {
     w.tidy_book()
     let stage = w.stage(cam0)
     let shown = w.shown(stage.cam)
@@ -183,15 +187,18 @@ pub fn World.rehearse(mut w: World, cam0: Camera) needs { std.tasks.Tasks } {
     let symbols: Vec<u64> = w.telling(shown, stage.cam)
     if symbols.is_empty() { return }
     w.lay_out(mut stage, shown)
+    if w.keeps(stock.seats, cam0, stage, symbols, stock.last) { return }
     let air = w.air(stage)
-    w.rehearse_for(stage, air, symbols)
+    w.learnt = if w.rehearse_for(stage, air, symbols) { .Some(w.basis(stage, symbols)) } else { .None }
 }
 
-/// The same for the layers `symbols` and what is laid out on `stage`.
-fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) needs { std.tasks.Tasks } {
+/// The same for the layers `symbols` and what is laid out on `stage`. Whether no letters are missing for that.
+fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) -> bool needs { std.tasks.Tasks } {
     let found = std.tasks.par_map_dynamic(symbols.view_of(), 1, { i => w.learn(w.style.layers[i], stage, air) })
+    let complete = true
     for k in 0..symbols.len() {
-        let (news, keys, reading) = std.mem.replace(mut found[k], ([], [], Reading {}))
+        let (news, keys, reading, whole) = std.mem.replace(mut found[k], ([], [], Reading {}, true))
+        complete = complete && whole
         let serial = w.style.layers[symbols[k]].serial
         for n in move news {
             let key = keys[n.place.to_u64()]
@@ -202,15 +209,19 @@ fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) n
                 w.book.drop_page(page)
                 page = Page { reading, of: Map.new() }
             }
-            if page.of.get_cloned(n.feature) is .Some(old) { w.book.all[old.to_u64() - 1] = n.phrase } else { page.of.insert(n.feature, w.book.take(n.phrase)) }
+            if page.of.get_cloned(n.feature) is .Some(old) {
+                w.book.all[old.to_u64() - 1] = n.phrase
+                w.book.edition += 1
+            } else { page.of.insert(n.feature, w.book.take(n.phrase)) }
             leaf.pages.insert(serial, move page)
             w.book.leaves.insert(key.clone(), move leaf)
         }
     }
+    complete
 }
 
-/// The phrases of layer `l` that are not in the book yet.
-priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> (Vec<News>, Vec<str>, Reading) needs { std.tasks.Tasks } {
+/// The phrases of layer `l` that are not in the book yet, and whether none at all is lacking letters.
+priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> (Vec<News>, Vec<str>, Reading, bool) needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
     let wanted = wishes(w, l, d)
     let known = w.known(l, d, wanted)
@@ -232,7 +243,8 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> (
     })
     let out: Vec<News> = []
     for p in move parts { out.append_move(move p) }
-    (out, [p.key.clone() for p in d.places], d.reading)
+    let whole = known.all({ n => n == NO_PHRASE || !w.phrase_at(n, []).lacking }) && out.all({ n => !n.phrase.lacking })
+    (out, [p.key.clone() for p in d.places], d.reading, whole)
 }
 
 priv fn cased(text: str, how: str) -> str {

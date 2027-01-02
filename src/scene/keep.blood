@@ -62,6 +62,8 @@ pub struct Stock {
     /// The view before, when the camera last moved, and whether the picture of it is good enough to stay.
     last: Option<Last>
     moved: f64
+    /// Which labels the last picture had.
+    seats: Option<Seats>
     owes: bool
     /// How many pixels to a side a picture may have.
     side: f64
@@ -70,7 +72,7 @@ pub struct Stock {
 /// Every card has room for this many pixels to a side, or nearly every one.
 const SIDE: f64 = 4096.0
 
-pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), early: bloodmap.card.Orders.new(), left: .None, owed: [], known: Set.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0, cloth: .None, size: (0.0, 0.0), last: .None, moved: -1.0e9, owes: false, side: SIDE } }
+pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), early: bloodmap.card.Orders.new(), left: .None, owed: [], known: Set.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0, cloth: .None, size: (0.0, 0.0), last: .None, moved: -1.0e9, seats: .None, owes: false, side: SIDE } }
 
 /// Notes that the card has room for pictures of `side` pixels to a side, which is better for hills.
 pub fn Stock.allow(mut s: Stock, side: u64) { s.side = std.f64.clamp(side.to_f64(), 2048.0, 8192.0) }

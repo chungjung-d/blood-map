@@ -67,7 +67,7 @@ priv fn Stock.allows(s: Stock, screen: f64, moves: bool) -> Allowance {
 }
 
 /// The shortest way from bearing or longitude `a` to `b`, in degrees.
-priv fn turn(a: f64, b: f64) -> f64 { std.f64.rem_euclid(b - a + 180.0, 360.0) - 180.0 }
+fn turn(a: f64, b: f64) -> f64 { std.f64.rem_euclid(b - a + 180.0, 360.0) - 180.0 }
 
 /// Notes that the view is `cam` now. The answer is the view before.
 fn Stock.turn_to(mut s: Stock, cam: Camera, now: f64) -> Option<Last> {
@@ -91,12 +91,8 @@ priv fn ahead(l: Option<Last>, cam: Camera, now: f64, spare: f64) -> Camera {
     let (east, north) = (turn(was.cam.lng, cam.lng) / time, (cam.lat - was.cam.lat) / time)
     let (zoom, bearing, pitch) = ((cam.zoom - was.cam.zoom) / time, turn(was.cam.bearing, cam.bearing) / time, (cam.pitch - was.cam.pitch) / time)
     // How many pixels at the edge of the view that is in a millisecond.
-    let degree = cam.world() / 360.0
-    let girth = std.f64.cos(std.f64.clamp(cam.lat, -85.0, 85.0) * std.f64.PI / 180.0)
-    let pan = std.f64.hypot(east * degree, north * degree / girth)
-    let swing = (std.f64.abs(bearing) + std.f64.abs(pitch)) * std.f64.PI / 180.0 * cam.distance()
-    let grow = std.f64.abs(zoom) * 0.693 * std.num.max(cam.width, cam.height).to_f64() / 2.0
-    let speed = pan + swing + grow
+    let (pan, bend) = strides(was.cam, cam)
+    let speed = (pan + bend) / time
     if speed <= 0.0 { return cam }
     let t = std.f64.min(200.0, spare * 0.8 / speed)
     t = std.f64.min(t, NEARBY * 0.9 / std.f64.max(std.f64.abs(zoom), 1.0e-9))
