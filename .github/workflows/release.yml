@@ -1,11 +1,11 @@
-# Packs the programs and the web view. A tag `v1.2.3` makes that a release, with what the tag says as its notes.
+# Packs the programs, the library and the web view. A tag `v1.2.3` makes that a release, with what the tag says as its notes.
 name: Release
 
 on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [programs/render/**, programs/app/**, programs/embed/web/**, .github/scripts/**, .github/actions/**, .github/workflows/release.yml]
+    paths: [programs/render/**, programs/app/**, programs/embed/src/**, programs/embed/web/**, bindings/**, .github/scripts/**, .github/actions/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -66,6 +66,67 @@ jobs:
           name: release-${{ matrix.file }}
           path: out/*
 
+  # What programs in other languages load.
+  library:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: macos-latest, file: macos-arm64 }
+          - { on: ubuntu-24.04, file: linux-x64 }
+          - { on: ubuntu-24.04-arm, file: linux-arm64 }
+          - { on: windows-2025, file: windows-x64 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - name: Build
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          .github/scripts/library.sh library
+          if [ "$RUNNER_OS" = Windows ]; then llvm-objdump -p library/lib/bloodmap.dll | grep 'DLL Name'; else otool -L library/lib/libbloodmap.dylib; fi
+      # It runs on any Linux that is no older than the one it is built on. This one is from 2019, and has a Clang that Blood takes.
+      - name: Build on an old system
+        if: runner.os == 'Linux'
+        env:
+          OLD: almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+        run: |
+          mkdir library
+          git archive HEAD | docker run --rm -i -v "$RUNNER_TEMP/blood:/blood:ro" -v "$PWD/library:/library" "$OLD" sh -ec '
+            dnf -y -q install clang lld git < /dev/null
+            mkdir /work
+            cd /work
+            tar -x
+            PATH=/blood:$PATH .github/scripts/library.sh /library
+            CC=clang bindings/c/try.sh /library /tried'
+          ldd library/lib/libbloodmap.so
+          objdump -T library/lib/libbloodmap.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
+      - name: Call it from C, and compare
+        shell: bash
+        run: |
+          # Blood unpacks with the tar that it finds, and only that of Windows opens zip files.
+          if [ "$RUNNER_OS" = Windows ]; then first="$(cygpath "$SYSTEMROOT")/System32:"; else first=; fi
+          PATH="$first$PATH" blood build --release bloodmap.render.main -o blood-map.exe
+          bindings/c/try.sh library tried "$PWD/blood-map.exe"
+      - name: Pack
+        shell: bash
+        run: |
+          name="libbloodmap-$(.github/scripts/version.sh)-${{ matrix.file }}"
+          mkdir -p out "$name/licenses"
+          cp -R library/include library/lib bindings/c/example.c LICENSE THIRD-PARTY.md "$name"
+          # What the compiler puts in comes with licenses of its own.
+          for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do cp "$RUNNER_TEMP/blood/$file" "$name/licenses/blood-$file"; done
+          tar -czf "out/$name.tar.gz" "$name"
+          tar -tzvf "out/$name.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-library-${{ matrix.file }}
+          path: out/*
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -88,7 +149,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [programs, web]
+    needs: [programs, library, web]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

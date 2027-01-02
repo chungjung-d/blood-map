@@ -124,6 +124,12 @@ let camera = bloodmap.scene.Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, pit
 std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 ```
 
+### From other languages
+
+Every release has the library too, `libbloodmap`, which draws pictures without a graphics card for any language that can call
+C: on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or newer) and Windows (x64).
+[docs/library.md](docs/library.md) has how.
+
 ### From source
 
 ```sh
