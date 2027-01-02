@@ -223,15 +223,90 @@ priv fn draws(kind: bloodmap.style.LayerKind, shape: bloodmap.tile.Kind) -> bool
 
 /// Notes in `t`, a tile of `source`, which features each layer of `sifts` shows.
 pub fn sort_out(mut t: bloodmap.tile.Tile, source: str, sifts: [Sift]) {
+    let known: Vec<Likes> = []
     for s in sifts {
         if s.source != source { continue }
         let .Some(at) = source_layer(t, s.source_layer) else { continue }
-        let src = t.layers[at]
         // An index finds what is near faster than a list of all.
-        if !src.levels.is_empty() || !src.spans.is_empty() { continue }
-        let filter: Option<bloodmap.style.Expr> = .Some(s.filter.clone())
-        t.picks.insert(s.serial, [f.to_u32() for f in 0..src.features.len() if draws(s.kind, src.features[f].kind) && passes(filter, 0.0, f, src)])
+        if !t.layers[at].levels.is_empty() || !t.layers[at].spans.is_empty() { continue }
+        t.picks.insert(s.serial, chosen(s.kind, s.filter, at, t.layers[at], mut known))
     }
+}
+
+/// The features of source layer `at` by all that filters which read nothing but the properties `keys` can know of them:
+/// which group each is in, and the first of every group.
+priv struct Likes { at: u64, keys: Vec<str>, group: Vec<u32>, first: Vec<u32> }
+
+/// Filters that read more properties than this are asked about every feature.
+const TELLING: u64 = 8
+
+priv fn Likes.new(at: u64, src: bloodmap.tile.Layer, keys: Vec<str>) -> Likes {
+    let out = Likes { at, keys: keys.clone(), group: [], first: [] }
+    // Which of `keys` each key of the layer is.
+    let of: Vec<u64> = [keys.find_index({ k => k == name }) ?? TELLING for name in src.keys]
+    let many = src.values.len() + 1
+    let known: Map<u64, u32> = Map.new()
+    for f in 0..src.features.len() {
+        let it = src.features[f]
+        let has: [u64; 8] = [0u64; 8]
+        let i = it.tags.0
+        while i + 1 < it.tags.1 {
+            let (k, v) = (src.tags[i].to_u64(), src.tags[i + 1].to_u64())
+            i += 2
+            if k >= of.len() || v + 1 >= many || of[k] == TELLING { continue }
+            if has[of[k]] == 0 { has[of[k]] = v + 1 }
+        }
+        let all: u64 = match it.kind { .Point => 0, .Line => 1, .Polygon => 2 }
+        for k in 0..keys.len() { all = all * many + has[k] }
+        if known.get_cloned(all) is .Some(n) { out.group.push(n) } else {
+            let n = out.first.len().to_u32()
+            known.insert(all, n)
+            out.first.push(f.to_u32())
+            out.group.push(n)
+        }
+    }
+    out
+}
+
+/// The features of `src`, source layer `at`, that a layer of `kind` with `filter` shows. The filter looks at one of each
+/// group in `known`, to which groups may be added.
+priv fn chosen(kind: bloodmap.style.LayerKind, filter: bloodmap.style.Expr, at: u64, src: bloodmap.tile.Layer, mut known: Vec<Likes>) -> Vec<u32> {
+    if filter is .Lit(.Bool(true)) { return [f.to_u32() for f in 0..src.features.len() if draws(kind, src.features[f].kind)] }
+    let keys: Vec<str> = []
+    // All that a filter can know of a feature has to fit in one number.
+    let alike = filter.reads_only(mut keys) && keys.len() <= TELLING && std.f64.pow((src.values.len() + 1).to_f64(), keys.len().to_f64()) < 1.0e18
+    let filter: Option<bloodmap.style.Expr> = .Some(filter.clone())
+    if !alike { return [f.to_u32() for f in 0..src.features.len() if draws(kind, src.features[f].kind) && passes(filter, 0.0, f, src)] }
+    keys.sort_by { a, b => a.cmp(b) }
+    let i = known.find_index({ l => l.at == at && l.keys == keys }) ?? known.len()
+    if i == known.len() { known.push(Likes.new(at, src, keys)) }
+    let shows = [draws(kind, src.features[f.to_u64()].kind) && passes(filter, 0.0, f.to_u64(), src) for f in known[i].first]
+    let group = known[i].group.view_of()
+    [f.to_u32() for f in 0..group.len() if shows[group[f].to_u64()]]
+}
+
+test "features that are alike are sorted alike" {
+    let j = std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"class":"a","n":1},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","properties":{"class":"b","n":1},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","properties":{"n":2,"class":"a"},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","id":2,"properties":{"n":2},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","properties":{"class":"a","n":1},"geometry":{"type":"LineString","coordinates":[[0,0],[1,1]]}}]}"#)?
+    let t = bloodmap.tile.from_geojson(j)
+    let src = t.layers[0]
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{"p":{"type":"geojson","data":""}},"layers":[
+        {"id":"0","type":"circle","source":"p","filter":["==",["get","class"],"a"]},
+        {"id":"1","type":"circle","source":"p","filter":["!=",["get","class"],"a"]},
+        {"id":"2","type":"circle","source":"p","filter":["all",["has","class"],["<",["get","n"],2]]},
+        {"id":"3","type":"circle","source":"p","filter":["==",["geometry-type"],"LineString"]},
+        {"id":"4","type":"line","source":"p","filter":["match",["get","class"],["a","b"],true,false]},
+        {"id":"5","type":"circle","source":"p","filter":[">",["id"],1]}]}"#)) catch { _ => fail std.Malformed { at: 0 } }
+    let known: Vec<Likes> = []
+    let all: Vec<Vec<u32>> = []
+    for l in style.layers { all.push(if l.filter is .Some(e) { chosen(l.kind, e, 0, src, mut known) } else { [] }) }
+    // Those that read the same share what there is to know: two read the class, one that and a number, and one nothing.
+    assert known.len() == 3
+    assert all == [[0, 2, 4], [1, 3], [0, 1, 4], [4], [4], [3]]
 }
 
 /// The features of a source layer that may be on screen. Unless `sifted`, the filter is still to
