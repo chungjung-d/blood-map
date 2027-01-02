@@ -129,8 +129,8 @@ blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/inte
 
 Pull requests have all of this done, and fail when a test is further from its picture than `site/tests.json` says.
 
-Changes to the view for web pages can be tried in browsers, after building `programs/embed/web/blood-map.wasm` as the
-README says. Pull requests have that done in Chrome, Firefox and WebKit, and run both apps:
+Changes to the view for web pages can be tried in browsers, after `programs/embed/web/build.sh`. Pull requests have that
+done in Chrome, Firefox and WebKit, and run both apps:
 
 ```sh
 npm install --no-save playwright-core && npx playwright-core install firefox webkit

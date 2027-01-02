@@ -376,9 +376,7 @@ do most of it.
 ```sh
 programs/embed/ios/build.sh                       # the app for the iPhone simulator; needs Xcode
 programs/embed/android/build.sh                   # the app as an APK; needs the Android SDK and NDK
-
-# The web page. WebAssembly needs wasm-ld, from LLVM.
-blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+programs/embed/web/build.sh                       # the WebAssembly of the web page; needs wasm-ld, from LLVM
 python3 -m http.server -d programs/embed/web      # then open http://localhost:8000
 ```
 

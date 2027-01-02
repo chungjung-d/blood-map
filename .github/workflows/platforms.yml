@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/blood
       - run: sudo apt-get install -y -qq lld
-      - run: BLOOD_WASM_LD=$(ls /usr/bin/wasm-ld* | tail -1) blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+      - run: programs/embed/web/build.sh
       - run: node programs/embed/web/test.mjs
       - name: Try it in browsers
         run: |

@@ -185,7 +185,7 @@ jobs:
           node-version: 24
       - uses: ./.github/actions/blood
       - run: sudo apt-get install -y -qq lld
-      - run: BLOOD_WASM_LD=$(ls /usr/bin/wasm-ld* | tail -1) blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+      - run: programs/embed/web/build.sh
       - run: node programs/embed/web/test.mjs
       - run: .github/scripts/package.sh out
       # Under a name that does not change, for links to the latest.
