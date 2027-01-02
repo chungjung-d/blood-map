@@ -206,6 +206,30 @@ pub fn Value.from_json(j: std.json.Value) -> Value {
     .Null
 }
 
+/// The same for a part of a document.
+pub fn Value.from_node(j: std.json.DocNode) -> Value {
+    if j.as_f64() is .Some(n) { return .Num(n) }
+    if j.as_str() is .Some(s) { return .Str(s) }
+    if j.as_bool() is .Some(b) { return .Bool(b) }
+    if j.is_array() {
+        let out: Vec<Value> = []
+        let all = j.elems()
+        while all.next(j) is .Some(item) { out.push(Value.from_node(item)) }
+        return .List(move out)
+    }
+    if j.is_object() {
+        let names: Vec<str> = []
+        let out: Vec<Value> = []
+        let all = j.fields()
+        while all.next(j) is .Some(f) {
+            names.push(f.key_str())
+            out.push(Value.from_node(f.value))
+        }
+        return .Object { keys: move names, values: move out }
+    }
+    .Null
+}
+
 test "numbers print like JavaScript" {
     assert Value.Num(3.0).text() == "3"
     assert Value.Num(0.5).text() == "0.5"
@@ -219,7 +243,10 @@ test "equality never crosses types" {
 }
 
 test "lists and objects print as JSON" {
-    let j = std.json.Value.parse("{\"a\":[1,\"x\",null],\"b\":true}")?
-    assert Value.from_json(j).text() == "{\"a\":[1,\"x\",null],\"b\":true}"
+    let text = "{\"a\":[1,\"x\",null],\"b\":true}"
+    let j = std.json.Value.parse(text)?
+    assert Value.from_json(j).text() == text
+    let doc = std.json.Doc.parse(text)?
+    assert Value.from_node(doc.root()) == Value.from_json(j)
     assert Value.from_json(j).field("b").same(.Bool(true)) && Value.from_json(j).field("c") is .Null
 }

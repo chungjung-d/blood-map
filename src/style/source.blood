@@ -69,8 +69,8 @@ pub struct Source {
     pub heights: Heights
     /// The four corners of a picture, clockwise from the top left, in degrees.
     pub corners: Vec<(f64, f64)>
-    /// Inline GeoJSON.
-    pub data: Option<std.json.Value>
+    /// The GeoJSON that the style has in it, as text. Empty if there is none.
+    pub data: Vec<u8>
     pub keep: Option<Expr>
     pub generate_id: bool
     pub height_mode: HeightMode
@@ -103,7 +103,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         promotes: Map.new(),
         heights: MAPBOX,
         corners: [],
-        data: .None,
+        data: [],
         keep: .None,
         generate_id: false,
         height_mode: .None,
@@ -155,11 +155,36 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
     s
 }
 
+/// The same for a part of a document. Of GeoJSON in it, which there may be much of, only the text is taken.
+pub fn Source.from_node(name: str, n: std.json.DocNode) -> Source fails { Unsupported } {
+    let data = n.get("data")
+    let .Some(d) = data else { return Source.from_json(name, n.to_value())? }
+    if d.is_str() { return Source.from_json(name, n.to_value())? }
+    let s = Source.from_json(name, without(n, "data"))?
+    if s.kind is .GeoJson { s.data = d.raw_bytes().to_vec() }
+    s
+}
+
+/// The object `n` without what it has under `key`.
+fn without(n: std.json.DocNode, key: str) -> std.json.Value {
+    let out = std.bytes.Bytes.new()
+    let all = n.fields()
+    while all.next(n) is .Some(f) {
+        if f.key_eq(key) { continue }
+        out.push_str(if out.is_empty() { "{" } else { "," })
+        out.push_str(std.json.encode(f.key_str()))
+        out.push_str(":")
+        f.value.encode_into(mut out)
+    }
+    out.push_str(if out.is_empty() { "{}" } else { "}" })
+    std.json.Value.parse_bytes(out.view_of()) catch { _ => .Null }
+}
+
 priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupported } {
     s.max_zoom = 0
     s.finest = std.f64.clamp(number_of(j, "maxzoom", 18.0), 0.0, 24.0).to_u64()
     s.url = text_of(j, "data")
-    if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = .Some(d.to_owned()) } }
+    if s.url.is_empty() { if j.get_view("data") is .Some(d) { s.data = std.bytes.of_str(d.encode()) } }
     s.generate_id = flag_of(j, "generateId")
     s.margin = std.f64.clamp(number_of(j, "buffer", 128.0), 0.0, 512.0) / 512.0
     s.height_mode = match text_of(j, "heightMode") {

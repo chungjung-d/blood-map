@@ -479,18 +479,20 @@ priv fn read_sprites(j: std.json.Value) -> Vec<(str, str)> {
 
 /// Reads a style document. Unsupported parts become `warnings` instead of failures.
 pub fn read(bytes: [u8]) -> Style fails { Error } {
-    let j = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { at, .. } => fail .Json(at) }
+    let doc = std.json.Doc.parse_bytes(bytes) catch { std.json.Bad { at, .. } => fail .Json(at) }
+    let root = doc.root()
+    let j = without(root, "sources")
     if number_of(j, "version", 0.0) != 8.0 { fail .NotV8 }
     let warnings: Vec<str> = []
     let sources: Vec<Source> = []
-    let .Some(list) = j.get_view("sources") else { fail .Missing("sources") }
-    if list is .Object { keys, values } {
-        for i in 0..keys.len() {
-            let got: Result<Source, Unsupported> = try Source.from_json(keys.get(i), values.get(i))
-            match move got {
-                .Ok(s) => sources.push(move s)
-                .Err(e) => note(mut warnings, "source `${keys.get(i)}`: ${e.what} is not supported")
-            }
+    let .Some(list) = root.get("sources") else { fail .Missing("sources") }
+    let all = list.fields()
+    while all.next(list) is .Some(f) {
+        let name = f.key_str()
+        let got: Result<Source, Unsupported> = try Source.from_node(name, f.value)
+        match move got {
+            .Ok(s) => sources.push(move s)
+            .Err(e) => note(mut warnings, "source `$name`: ${e.what} is not supported")
         }
     }
     let layers: Vec<Layer> = []

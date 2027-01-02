@@ -286,7 +286,7 @@ pub fn map_spots(h: u64, cam: [f64], places: [f64], mut out: [f64]) {
 @export("map_change")
 pub fn map_change(h: u64, what: [u8]) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    let wrong = p.change(json_of(what))
+    let wrong = p.change(what)
     let n = p.say(move wrong)
     back(h, move p)
     n

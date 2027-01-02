@@ -546,8 +546,8 @@ test "what is in a part of the view" {
 priv fn at(layers: str, j: str, cam: Camera, x: f64, y: f64) -> Vec<Hit> {
     let style = bloodmap.style.read(std.bytes.of_str("{\"version\":8,\"sources\":{\"g\":{\"type\":\"geojson\",\"promoteId\":\"code\",\"data\":{}}},$layers}").view_of()) catch { _ => return [] }
     let w = World.new(move style)
-    let data = std.json.Value.parse("{\"type\":\"FeatureCollection\",\"features\":$j}") catch { _ => return [] }
-    w.tiles.insert("g/0/0/0", bloodmap.tile.from_source(w.style.sources[0], data))
+    let data = "{\"type\":\"FeatureCollection\",\"features\":$j}"
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_source(w.style.sources[0], std.bytes.of_str(data)) catch { _ => return [] })
     provide { std.tasks.Tasks.Deterministic } { w.features_at(cam, x, y, 0.0, []) }
 }
 
@@ -600,11 +600,11 @@ test "a land that is built up fills the view of a globe whose middle is elsewher
 test "what is in a group of points" {
     let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{},"cluster":true}},"layers":[{"id":"dot","type":"circle","source":"g"}]}"##).view_of())?
     let w = World.new(move style)
-    let j = std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+    let j = r#"{"type":"FeatureCollection","features":[
         {"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[10,10]}},
         {"type":"Feature","properties":{"n":2},"geometry":{"type":"Point","coordinates":[10.1,10]}},
-        {"type":"Feature","properties":{"n":3},"geometry":{"type":"Point","coordinates":[10,10.1]}}]}"#)?
-    w.tiles.insert("g/0/0/0", bloodmap.tile.from_source(w.style.sources[0], j))
+        {"type":"Feature","properties":{"n":3},"geometry":{"type":"Point","coordinates":[10,10.1]}}]}"#
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_source(w.style.sources[0], std.bytes.of_str(j))?)
     provide { std.tasks.Tasks.Deterministic } {
         let hits = w.features_at(Camera { lng: 10.0, lat: 10.0, zoom: 1.0, width: 200, height: 200 }, 100.0, 100.0, 1.0, [])
         let .Some(.Num(n)) = hits[0].id else { fail std.Malformed { at: 0 } }
