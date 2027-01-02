@@ -345,8 +345,10 @@ fn World.kept(
             // Something that was asked for just now does not wait, nor does data that changes all the time.
             if stock.left is .Some(left) { if stock.known.contains(l.serial) && !w.is_whole(l) {
                 let points = points_in(src, ids, l.kind)
-                if points > left && left < BITE {
-                    stock.owed.push((shelf.key.clone(), l.serial))
+                if points > left {
+                    // A tile may stand in for several.
+                    let what = (shelf.key.clone(), l.serial)
+                    if !stock.owed.contains(what) { stock.owed.push(move what) }
                     stock.tiles.insert(t.edition, move shelf)
                     return one
                 }

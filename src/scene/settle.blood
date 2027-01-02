@@ -467,7 +467,7 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
         let said = w.phrase_at(r.phrase, crowd.aside)
         let options = said.options
         let tall: Option<view Shaped> = if d.how.rises && options.len() > 1 { .Some(options[1]) } else { .None }
-        let flat: Option<view Vec<Path>> = if on_ground { w.lines_of(d, d.places[r.origin.0.to_u64()].key, r.strand, r.lines) } else { .None }
+        let flat: Option<view Vec<Path>> = if on_ground { w.lines_of(d, d.places[r.origin.0.to_u64()], r.strand, r.lines) } else { .None }
         for nth in 0..r.anchors.1 - r.anchors.0 {
             let a = crowd.anchors[r.anchors.0 + nth]
             let text_way = a.road(d.text, flat, crowd.roads)

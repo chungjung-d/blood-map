@@ -7,12 +7,12 @@ namespace bloodmap.scene
 struct Cue { strands: Vec<Option<Strands>>, wanted: Vec<Wish>, known: Vec<u32> }
 
 /// The last view that was rehearsed: whether its labels had all their letters, the edition of the book after that, and what
-/// its symbol layers show, `rooms` being what `World.marks` said about that.
-struct Rehearsal { basis: Basis, whole: bool, book: u64, rooms: bool, of: Vec<Cue> }
+/// its symbol layers show, `rooms` being what `World.marks` said about that. `late` is whether there is more to learn about them.
+struct Rehearsal { basis: Basis, whole: bool, book: u64, rooms: bool, of: Vec<Cue>, late: bool }
 
-/// What layer `l`, which `d` is for, shows.
-fn World.cue(w: World, l: bloodmap.style.Layer, d: Desk) -> Cue needs { std.tasks.Tasks } {
-    let strands = w.strands(l, d)
+/// What layer `l`, which `d` is for, shows, with new strands on no more than `most` places.
+fn World.cue(w: World, l: bloodmap.style.Layer, d: Desk, most: u64 = std.u64.MAX) -> Cue needs { std.tasks.Tasks } {
+    let strands = w.strands(l, d, most)
     let wanted = if d.how.on_line { w.strand_wishes(l, d, strands) } else { wishes(w, l, d) }
     let known = w.known(d, wanted)
     Cue { strands, wanted, known }

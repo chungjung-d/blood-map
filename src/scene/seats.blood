@@ -124,7 +124,7 @@ priv fn World.reseat(w: World, d: Desk, seat: Seat, mut c: Crowd) {
     let f = seat.origin.2.to_u64()
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
     let up = d.how.height.at(d.cam.zoom, f, src)
-    let lines = w.lines_of(d, place.key, seat.strand, seat.lines)
+    let lines = w.lines_of(d, place, seat.strand, seat.lines)
     let from = c.anchors.len()
     let last: Option<Whole> = .None
     for s in seat.stands {

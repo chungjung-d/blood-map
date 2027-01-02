@@ -36,6 +36,9 @@ const ASIDE: u32 = 0x8000_0000
 @derive(Copy, Eq)
 struct Reading { changes: u64 = 0, zoom: f64 = 0.0, pitch: f64 = 0.0, bearing: f64 = 0.0, said: u64 = 0, icons: u64 = 0, local: bool = false }
 
+/// In place of a strand: wishes from that one on were not learned about.
+const PUT_OFF: u32 = 0xffff_fffe
+
 /// The phrases of one tile in one layer, by feature, and the lines they go along, if they do.
 struct Page { reading: Reading, of: Map<u32, u32>, strands: Option<Strands> }
 
@@ -196,8 +199,17 @@ fn World.phrase_at(w: World, n: u32, aside: Vec<Phrase>) -> view Phrase from { w
 priv struct News { wish: u64, place: u32, feature: u32, phrase: Option<Phrase>, strand: u32, strung: Option<Strung> }
 
 /// What is new about a layer that shows what `cue` says. `keys` are those of its places, and with `whole` no letters are
-/// missing.
-priv struct Lesson { news: Vec<News>, cue: Cue, keys: Vec<str>, reading: Reading, whole: bool }
+/// missing. The wishes with the numbers in `late` have yet to be learned about, and with `more` there are places whose lines
+/// nobody has looked at. All of it was as much work as `cost` phrases.
+priv struct Lesson { news: Vec<News>, cue: Cue, keys: Vec<str>, reading: Reading, whole: bool, late: Vec<u64>, more: bool, cost: u64 }
+
+/// To find the lines of a tile that labels go along takes as long as so many phrases.
+const STRINGING: u64 = 8
+
+/// How much is learned for a picture while the map moves, in phrases, and how much at a time in between, where there is time for
+/// it. Labels may come a moment later, but pictures may not.
+const AT_ONCE: u64 = 16
+const IN_BETWEEN: u64 = 48
 
 /// Learns what the labels in view of `cam` say and what colours hills have, so that nobody has to work that out for the
 /// pictures that show them.
@@ -214,19 +226,36 @@ pub fn World.rehearse_on(mut w: World, cam0: Camera, stock: Stock) needs { std.t
     if symbols.is_empty() { return }
     w.lay_out(mut stage, shown)
     if w.keeps(stock.seats, cam0, stage, symbols, stock.last) { return }
-    let air = w.air(stage)
-    let (whole, of) = w.rehearse_for(stage, air, symbols)
-    w.rehearsed = .Some(Rehearsal { basis: w.basis(stage, symbols), whole, book: w.book.edition, rooms: w.marks.rooms, of })
+    // Whoever went somewhere else and stays there sees all of it at once.
+    let flows = if stock.last is .Some(l) { l.cam != cam0 && w.now - stock.moved < SETTLES } else { false }
+    w.study(stage, symbols, if w.gentle && flows { .Some(AT_ONCE) } else { .None })
+}
+
+/// Learns about `symbols`, as far as `stage` shows them, no more than `most` phrases.
+fn World.study(mut w: World, stage: Stage, symbols: Vec<u64>, most: Option<u64>) needs { std.tasks.Tasks } {
+    let (whole, of, late) = w.rehearse_for(stage, w.air(stage), symbols, most)
+    w.rehearsed = .Some(Rehearsal { basis: w.basis(stage, symbols), whole, book: w.book.edition, rooms: w.marks.rooms, of, late })
 }
 
 /// The same for the layers `symbols` and what is laid out on `stage`: whether no letters are missing for that, and what each
-/// of them shows.
-fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) -> (bool, Vec<Cue>) needs { std.tasks.Tasks } {
-    let found = std.tasks.par_map_dynamic(symbols.view_of(), 1, { i => w.learn(w.style.layers[i], stage, air) })
-    let complete = true
+/// of them shows. Where there would be more than `most` phrases to learn, the others are not shown, or as they were, and the
+/// last answer is true.
+fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>, most: Option<u64>) -> (bool, Vec<Cue>, bool) needs { std.tasks.Tasks } {
+    let found: Vec<Lesson> = []
+    if most is .Some(all) {
+        let room = all
+        // Layers further up come first when it is about who gets which place.
+        for k in 0..symbols.len() {
+            let one = w.learn(w.style.layers[symbols[symbols.len() - 1 - k]], stage, air, room)
+            room -= std.num.min(one.cost, room)
+            found.push(move one)
+        }
+        found.reverse()
+    } else { found = std.tasks.par_map_dynamic(symbols.view_of(), 1, { i => w.learn(w.style.layers[i], stage, air, std.u64.MAX) }) }
+    let (complete, late) = (true, false)
     let cues: Vec<Cue> = Vec.with_capacity(symbols.len())
     for k in 0..symbols.len() {
-        let lesson = std.mem.replace(mut found[k], Lesson { news: [], cue: Cue { strands: [], wanted: [], known: [] }, keys: [], reading: Reading {}, whole: true })
+        let lesson = std.mem.replace(mut found[k], Lesson { news: [], cue: Cue { strands: [], wanted: [], known: [] }, keys: [], reading: Reading {}, whole: true, late: [], more: false, cost: 0 })
         let cue = std.mem.take(mut lesson.cue)
         complete = complete && lesson.whole
         let serial = w.style.layers[symbols[k]].serial
@@ -261,9 +290,26 @@ fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) -
             }
             w.close_page(key, serial, move page)
         }
+        late = late || lesson.more
+        if !lesson.late.is_empty() {
+            late = true
+            for i in lesson.late { cue.known[i] = w.last_known(lesson.keys[cue.wanted[i].place.to_u64()], serial, lesson.reading, cue.wanted[i].feature) }
+            // Who gets to this later must not take them for something that is not in the book at all.
+            let here: Vec<bool> = Vec.filled(cue.wanted.len(), true)
+            for i in lesson.late { here[i] = cue.known[i] != NO_PHRASE }
+            cue.wanted = [cue.wanted[i] for i in 0..here.len() if here[i]]
+            cue.known = [cue.known[i] for i in 0..here.len() if here[i]]
+        }
         cues.push(move cue)
     }
-    (complete, cues)
+    (complete, cues, late)
+}
+
+/// The phrase that there is for that feature in the book, true or not, or `NO_PHRASE`.
+priv fn World.last_known(w: World, key: str, serial: u64, reading: Reading, feature: u32) -> u32 {
+    let .Some(leaf) = w.book.leaves.get_view(key) else { return NO_PHRASE }
+    let .Some(page) = leaf.pages.get_view(serial) else { return NO_PHRASE }
+    if page.reading == reading { page.of.get_cloned(feature) ?? NO_PHRASE } else { NO_PHRASE }
 }
 
 /// Takes the page of the layer with that serial number out of the book for tile `key`, an empty one if it is not for
@@ -288,17 +334,24 @@ priv fn World.close_page(mut w: World, key: str, serial: u64, move page: Page) {
 }
 
 /// What is not in the book yet about layer `l`.
-priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Lesson needs { std.tasks.Tasks } {
+priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, most: u64) -> Lesson needs { std.tasks.Tasks } {
     let own = w.guise_anew(l, on.cam)
     let d = w.desk(l, w.guise(l, on.cam) ?? own, on, air)
-    let cue = w.cue(l, d)
+    let cue = w.cue(l, d, if most == std.u64.MAX { most } else { most / STRINGING })
+    let (made, more) = looked_for(cue.strands)
     let left = w.unlearnt(d, cue)
-    let starts: Vec<u64> = [i * SYMBOLS for i in 0..(left.len() + SYMBOLS - 1) / SYMBOLS]
+    // All at once, or one after the other up to there.
+    let each = if most == std.u64.MAX { SYMBOLS } else { std.num.max(left.len(), 1) }
+    let starts: Vec<u64> = [i * each for i in 0..(left.len() + each - 1) / each]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let out: Vec<News> = []
         // Which of them was the last to have a phrase.
         let told: u64 = 0
-        for k in from..std.num.min(from + SYMBOLS, left.len()) {
+        for k in from..std.num.min(from + each, left.len()) {
+            if out.len() >= most {
+                out.push(News { wish: k, place: 0, feature: 0, phrase: .None, strand: PUT_OFF, strung: .None })
+                break
+            }
             let wish = cue.wanted[left[k]]
             let place = d.places[wish.place.to_u64()]
             let .Some(tile) = w.tile_of(place) else { continue }
@@ -338,8 +391,11 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
     })
     let out: Vec<News> = []
     for p in move parts { out.append_move(move p) }
+    let late: Vec<u64> = []
+    if out.len() > 0 && out[out.len() - 1].strand == PUT_OFF { if out.try_pop() is .Some(n) { late = left[n.wish..left.len()].to_vec() } }
     let whole = cue.known.all({ n => n == NO_PHRASE || !w.phrase_at(n, []).lacking }) && out.all({ n => if n.phrase is .Some(p) { !p.lacking } else { true } })
-    Lesson { news: out, cue, keys: [p.key.clone() for p in d.places], reading: d.reading, whole }
+    let cost = out.len() + made * STRINGING
+    Lesson { news: out, cue, keys: [p.key.clone() for p in d.places], reading: d.reading, whole: whole && late.is_empty() && !more, late, more, cost }
 }
 
 priv fn cased(text: str, how: str) -> str {
