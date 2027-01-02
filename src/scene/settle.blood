@@ -197,7 +197,7 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     let middle = road.at
     let total = path.at[path.at.len() - 1]
     // It is enough if the line goes on to the middle of the outermost characters, which is where they are put.
-    let (start, end) = (s.spots[0].mid, s.spots[s.spots.len() - 1].mid)
+    let (start, end) = s.reach()
     let from = middle + start * k
     let to = middle + end * k
     if from < 0.0 || to > total { return .None }
