@@ -16,8 +16,9 @@ header and a small example:
 | `windows-x64` | the Visual C++ runtime (`VCRUNTIME140.dll`), and a processor with AVX2 | Windows Server 2025 |
 
 With glibc 2.28 or newer come Debian 10, Ubuntu 20.04, RHEL 8 and Amazon Linux 2023. There is none for Alpine, which has
-another C library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends, so
-look for that first: for `avx2` in `/proc/cpuinfo`, or with `IsProcessorFeaturePresent` on Windows.
+another C library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends with an
+illegal instruction, so look for that first: for `avx2` in `/proc/cpuinfo`, or with `IsProcessorFeaturePresent` on Windows.
+In an x86-64 container on a Mac with Apple silicon it works, although `avx2` is not listed there.
 
 `SHA256SUMS.txt` in the release has the sums, and GitHub knows which workflow built the files:
 
