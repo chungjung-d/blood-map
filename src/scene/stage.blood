@@ -331,7 +331,7 @@ priv fn Ball.cap(b: Ball) -> (f64, V3) {
 pub fn Ball.ground(b: Ball) -> bloodmap.card.Ground {
     bloodmap.card.Ground {
         middle: b.middle.parts(), east: b.by_e.parts(), south: b.by_s.parts(), up: b.by_u.parts(), round: b.round, radius: b.radius, world: b.world, row: b.at.y, lat: b.lat
-        metre: 0.0, base: 0.0, cloth: bloodmap.gfx.IDENTITY, width: 1.0, height: 1.0, plots: []
+        metre: 0.0, base: 0.0, cloth: bloodmap.gfx.IDENTITY, width: 1.0, height: 1.0, strips: [], rows: 1.0, plots: []
     }
 }
 

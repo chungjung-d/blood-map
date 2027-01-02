@@ -1,7 +1,7 @@
 // Carries out the orders of a map (src/card/orders.blood) with WebGL 2. It knows shapes, tables, pictures and programs,
 // and nothing of maps.
 
-const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13
+const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13, STRIP = 14
 const BLEND = 1, NEAREST = 2, DEEP = 4, UNSEEN = 8, ONCE = 16, FRONT = 32, COUNT = 64, COUNTED = 128, BEHIND = 256, LIGHT = 512
 const TABLE = 3, PICTURE = 8, LETTERS = 9
 const TABLE_WIDTH = 1024, SHEET = 2048, OWN = 24, NOTHING = 0xffffffff
@@ -13,6 +13,8 @@ const IDLE = 60
 const FINE = 4e6
 /** Groups within such a picture have targets of their own, from this one on. */
 const WITHIN = 16
+/** What programs take for the strip that they draw on where nothing is squeezed. */
+const ALL = [1, 0, 1, 1]
 /** Programs that most maps need, in the order they do. */
 const COMMON = [0, 1, 2, 3, 11, 7]
 
@@ -85,6 +87,7 @@ export class Card {
     if (!gl.getProgramParameter(it.p, gl.LINK_STATUS)) throw new Error(`program ${i}: ${gl.getProgramInfoLog(it.p) || ''} ${(gl.getAttachedShaders(it.p) ?? []).map(s => gl.getShaderInfoLog(s)).join('\n')}`)
     it.set = gl.getUniformLocation(it.p, 'S')
     it.own = gl.getUniformLocation(it.p, 'O')
+    it.strip = gl.getUniformLocation(it.p, 'squeeze')
     gl.useProgram(it.p)
     for (const [slot, name] of ['table', 'picture', 'letters', 'under'].entries()) {
       const at = gl.getUniformLocation(it.p, name)
@@ -256,12 +259,14 @@ export class Card {
     return (this.targets[deep] = this.#surface(width, height, this.gl.DEPTH24_STENCIL8, this.gl.DEPTH_STENCIL_ATTACHMENT, ['drawn', 'under']))
   }
 
-  /** Somewhere to draw picture `id`, which has nothing that is nearer than anything else, and the picture. */
-  #aside(id, width, height) {
+  /** Somewhere to draw picture `id` in strips of up to `rows`, which has nothing that is nearer than anything else, and the
+   * picture. */
+  #aside(id, width, height, rows) {
     const { gl } = this
-    if (!this.#fits(this.easel, width, height)) {
+    const most = width * height > FINE ? 2 : this.most
+    if (!this.#fits(this.easel, width, rows) || this.easel.samples !== Math.min(this.samples, this.most, most)) {
       if (this.easel) this.#forget(this.easel)
-      this.easel = this.#surface(width, height, gl.STENCIL_INDEX8, gl.STENCIL_ATTACHMENT, [], width * height > FINE ? 2 : this.most)
+      this.easel = this.#surface(width, rows, gl.STENCIL_INDEX8, gl.STENCIL_ATTACHMENT, ['drawn'], most)
     }
     this.easel.last = this.turns
     let drawn = this.asides.get(id)
@@ -270,7 +275,7 @@ export class Card {
       this.asides.set(id, (drawn = this.#sheet(width, height, COPIES)))
     }
     drawn.last = this.turns
-    return { frame: this.easel.frame, drawn }
+    return { easel: this.easel, frame: this.easel.frame, drawn }
   }
 
   #tear({ texture, frame }) {
@@ -290,8 +295,9 @@ export class Card {
   draw(words, floats, wide, high) {
     const { gl } = this
     let width = wide, height = high
-    let aside // { it, id, mark } while a picture is drawn that is not the one on the screen
+    let aside // { it, mark, first, rows } while a picture is drawn that is not the one on the screen: where its strip goes
     let program, state = 0, mark = 0
+    let strip = ALL // what programs are told about the rows that are drawn on
     const bound = [] // textures by slot
     const open = [] // marks of the pictures that wait for the one that is being drawn
     this.draws = 0
@@ -333,6 +339,26 @@ export class Card {
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT)
     }
+    const use = i => {
+      program = this.#program(i)
+      if (!program.strip || program.on === strip) return
+      gl.uniform4fv(program.strip, strip)
+      program.on = strip
+    }
+    const putDown = () => {
+      const { it, first, rows } = aside
+      const from = height - rows
+      gl.disable(gl.SCISSOR_TEST)
+      settle(0)
+      // Samples can only be put together at the place where they are.
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, it.frame)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, it.easel.drawn.frame)
+      gl.blitFramebuffer(0, from, width, height, 0, from, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.STENCIL_ATTACHMENT])
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, it.easel.drawn.frame)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, it.drawn.frame)
+      gl.blitFramebuffer(0, from, width, height, 0, first, width, first + rows, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+    }
     const own = at => { if (at !== NOTHING) gl.uniform4fv(program.own, floats, at, OWN) }
     const box = at => {
       gl.bindVertexArray(this.empty)
@@ -343,7 +369,7 @@ export class Card {
     const screen = this.#screen(width, height)
     gl.bindFramebuffer(gl.FRAMEBUFFER, screen)
     gl.viewport(0, 0, width, height)
-    for (const what of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST]) gl.disable(what)
+    for (const what of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST, gl.SCISSOR_TEST]) gl.disable(what)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.depthFunc(gl.LEQUAL)
     gl.depthMask(false)
@@ -359,7 +385,7 @@ export class Card {
           i += 2
           break
         case USE:
-          program = this.#program(a)
+          use(a)
           i += 2
           break
         case STATE:
@@ -431,7 +457,7 @@ export class Card {
           if (c) copy(before, target.under.frame)
           gl.bindFramebuffer(gl.FRAMEBUFFER, before)
           mark = open.pop()
-          program = this.#program(a)
+          use(a)
           bind(1, target.drawn.texture)
           if (c) bind(3, target.under.texture)
           box(b)
@@ -439,23 +465,29 @@ export class Card {
           break
         }
         case ASIDE:
-          aside = { it: this.#aside(a, b, c), mark }
+          aside = { it: this.#aside(a, b, c, words[i + 4]), mark, rows: 0 }
           width = b
-          height = c
+          height = words[i + 4]
           bound[0] = undefined
+          gl.viewport(0, 0, width, height)
+          i += 5
+          break
+        case STRIP:
+          if (aside.rows) putDown()
+          strip = floats.slice(a, a + 4)
+          aside.first = floats[a + 4]
+          aside.rows = floats[a + 5]
           mark = 0
           gl.bindFramebuffer(gl.FRAMEBUFFER, aside.it.frame)
-          gl.viewport(0, 0, width, height)
+          gl.enable(gl.SCISSOR_TEST)
+          gl.scissor(0, height - aside.rows, width, aside.rows)
           wipe()
-          i += 4
+          i += 2
           break
         case BACK: {
           const { it } = aside
-          settle(0)
-          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, it.frame)
-          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, it.drawn.frame)
-          gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
-          gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.STENCIL_ATTACHMENT])
+          putDown()
+          strip = ALL
           bound[0] = undefined
           bind(0, it.drawn.texture)
           gl.generateMipmap(gl.TEXTURE_2D)
@@ -504,7 +536,7 @@ export class Card {
     const sheets = [...this.asides.values()].reduce((n, t) => n + t.width * t.height * 5.4, 0)
     const picture = (w, h, samples, each, more) => w * h * (Math.max(samples, 1) * each + more)
     const all = (of, each, more) => of.reduce((n, t) => n + picture(t.width, t.height, t.samples, each, more), 0)
-    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all(this.easel ? [this.easel] : [], 5, 0) + sheets
+    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all(this.easel ? [this.easel] : [], 5, 4) + sheets
   }
 
   /** Gives everything back. */

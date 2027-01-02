@@ -27,10 +27,18 @@ pub const PROGRAM_HAZE: u32 = 18
 pub const PROGRAM_AIR: u32 = 19
 pub const PROGRAM_DOME: u32 = 20
 
+/// Has a program draw on what `squeeze` says of the picture: what heights on the screen are multiplied by, and what is added,
+/// both as shares of half the picture. Where nothing is squeezed that is 1 and 0. Fragments get the row they are on from
+/// the other two; see `here` in `brushes.blood`.
+priv fn Program.on_strips(move p: Program) -> Program {
+    let (from, to) = ("void main() {", "void main_whole() {")
+    Program { vertex: "${p.vertex.replace(from, to)}uniform vec4 squeeze;\nvoid main() {\n    main_whole();\n    gl_Position.y = gl_Position.y * squeeze.x + gl_Position.w * squeeze.y;\n}\n", ..p }
+}
+
 /// All of them, by their numbers.
 pub fn programs() -> Vec<Program> {
-    let all = shapes()
-    all.append_move(brushes())
+    let all: Vec<Program> = [p.clone().on_strips() for p in shapes()]
+    all.append_move([p.clone().on_strips() for p in brushes()])
     all.append_move(grounds())
     all
 }

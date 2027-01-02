@@ -60,6 +60,7 @@
     X(void, glDeleteRenderbuffers, (int32_t a, const uint32_t *b), (a, b)) \
     X(void, glReadPixels, (int32_t a, int32_t b, int32_t c, int32_t d, uint32_t e, uint32_t f, void *g), (a, b, c, d, e, f, g)) \
     X(void, glViewport, (int32_t a, int32_t b, int32_t c, int32_t d), (a, b, c, d)) \
+    X(void, glScissor, (int32_t a, int32_t b, int32_t c, int32_t d), (a, b, c, d)) \
     X(void, glClearColor, (float a, float b, float c, float d), (a, b, c, d)) \
     X(void, glClear, (uint32_t a), (a)) \
     X(void, glBlendFunc, (uint32_t a, uint32_t b), (a, b)) \

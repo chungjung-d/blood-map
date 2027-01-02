@@ -41,7 +41,9 @@ pub struct Press {
     meshes: Map<u64, Mesh>
     /// The ground, unless it is level, and how large the screen is while something else is drawn on.
     laid: Option<Laid>
-    before: Option<(f64, f64)>
+    before: Option<Before>
+    /// How high what pictures of the ground are drawn on is.
+    easel: f64
     /// Where the last table of colours for hills begins in the list that is drawn, and its number.
     priv tint: Option<(u64, u32)>
     palettes: Map<u64, Palette>
@@ -61,7 +63,7 @@ pub fn Press.new() -> Press {
         dots: Load { id: 3, layout: LAYOUT_DOTS, brief: true }
         faces: Load { id: 4, layout: LAYOUT_FACES, brief: true }
         run: 0, from: 0, sheet: 0, page: 0, pages: Pages.new(), textures: Map.new(), reliefs: Map.new(), palettes: Map.new()
-        levels: Map.new(), meshes: Map.new(), laid: .None, before: .None, tint: .None
+        levels: Map.new(), meshes: Map.new(), laid: .None, before: .None, easel: 0.0, tint: .None
         sides: [], veiled: false, groups: [], ears: bloodmap.gfx.Ears.new()
     }
 }

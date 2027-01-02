@@ -30,8 +30,10 @@ uniform sampler2D table;
 uniform sampler2D picture;
 uniform sampler2D letters;
 uniform sampler2D under;
+uniform vec4 squeeze;
 out vec4 ink;
-vec2 here() { return vec2(gl_FragCoord.x, S[0].y - gl_FragCoord.y); }
+// Rows may be squeezed together, or the other way around.
+vec2 here() { return vec2(gl_FragCoord.x, S[0].y * squeeze.z - gl_FragCoord.y * squeeze.w); }
 "#
 
 /// Looks at the texture `picture`.

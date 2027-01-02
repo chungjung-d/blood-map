@@ -212,9 +212,9 @@ class Map_ {
     return this.core.lend([n * 4], p => (this.x.map_mail(this.h, p, n), new Uint32Array(this.x.memory.buffer, p, n).slice()))
   }
 
-  /** The programs for a `Card`. */
-  programs() {
-    return JSON.parse(this.answer(this.x.map_programs(this.h)))
+  /** The programs for a `Card` whose pictures can have `side` pixels to a side. */
+  programs(side) {
+    return JSON.parse(this.answer(this.x.map_programs(this.h, side)))
   }
 
   /**

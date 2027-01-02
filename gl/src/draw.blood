@@ -11,10 +11,14 @@ struct Now {
     program: u64
     /// What is drawn on, and how large it is.
     on: Surface
+    /// What strip of it; see `bloodmap.card.ORDER_STRIP`.
+    strip: [f32; 4]
     /// The pictures that wait for the one that is drawn, with their marks.
     open: Vec<(Surface, i32)>
-    /// The same while a picture is drawn aside, which those do not count that were open before.
-    aside: Option<(Surface, i32)>
+    /// The same while a picture is drawn aside, which those do not count that were open before, with that picture, and the
+    /// strip of it that is being drawn: the first row, counted from the bottom, and how many there are.
+    aside: Option<(Surface, i32, Aside)>
+    rows: (i32, i32)
 }
 
 fn Now.bind(mut n: Now, slot: u64, texture: u32) needs { Gl } {
@@ -83,6 +87,22 @@ fn Now.turn_to(mut n: Now, s: Surface) needs { Gl } {
     Gl.clear(COLOR_BIT | DEPTH_BIT | STENCIL_BIT)
 }
 
+/// Puts the strip that was drawn where it belongs in the picture that is drawn aside.
+fn Now.put_down(mut n: Now, waste: [u32] -> ()) needs { Gl } {
+    let .Some((_, _, to)) = n.aside else { return }
+    let (s, (first, rows)) = (n.on, n.rows)
+    Gl.disable(SCISSOR_TEST)
+    n.settle(0)
+    // Samples can only be put together at the place where they are.
+    Gl.bind_frame(READ_FRAME, s.frame)
+    Gl.bind_frame(DRAW_FRAME, s.drawn.frame)
+    Gl.blit(0, s.height - rows, s.width, s.height, 0, s.height - rows, s.width, s.height, COLOR_BIT, NEAREST)
+    waste([COLOR_POINT, STENCIL_POINT])
+    Gl.bind_frame(READ_FRAME, s.drawn.frame)
+    Gl.bind_frame(DRAW_FRAME, to.on.frame)
+    Gl.blit(0, s.height - rows, s.width, s.height, 0, first, s.width, first + rows, COLOR_BIT, NEAREST)
+}
+
 /// The numbers a shape has of its own begin at `at`.
 fn Card.own(c: Card, n: Now, o: bloodmap.card.Orders, at: u32) needs { Gl } {
     if at == bloodmap.card.NOTHING { return }
@@ -92,6 +112,15 @@ fn Card.own(c: Card, n: Now, o: bloodmap.card.Orders, at: u32) needs { Gl } {
 fn Card.use_in(mut c: Card, mut n: Now, program: u32) needs { Gl } fails { Trouble } {
     c.use(program.to_u64())?
     n.program = program.to_u64()
+    c.on_strip(n)
+}
+
+/// Tells the program in use which strip it draws on, if that is another than the last time.
+fn Card.on_strip(mut c: Card, n: Now) needs { Gl } {
+    let .Some(m) = c.programs[n.program] else { return }
+    if m.strip < 0 || m.on == n.strip { return }
+    Gl.uniform_fours(m.strip, 1, n.strip)
+    c.programs[n.program] = .Some(Made { on: n.strip, ..m })
 }
 
 /// Word `i` of the orders. What is not there is not looked at.
@@ -106,13 +135,13 @@ const WASTE: [u32; 3] = [COLOR_POINT, DEPTH_POINT, STENCIL_POINT]
 pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, waste: [u32] -> ()) needs { Gl } fails { Trouble } {
     for l in o.loads { c.keep(l) }
     c.turns += 1
-    for what in [BLEND, DEPTH_TEST, CULL_FACE, STENCIL_TEST] { Gl.disable(what) }
+    for what in [BLEND, DEPTH_TEST, CULL_FACE, STENCIL_TEST, SCISSOR_TEST] { Gl.disable(what) }
     Gl.blend(ONE, ONE_MINUS_SRC_ALPHA)
     Gl.depth_when(LEQUAL)
     Gl.depth_mask(0)
     Gl.color_mask(1, 1, 1, 1)
-    let main = c.surface(0, width.to_i32(), height.to_i32())?
-    let n = Now { state: 0, mark: 0, bound: [0; 4], program: 0, on: main, open: [], aside: .None }
+    let main = c.surface(0, width.to_i32(), height.to_i32(), false)?
+    let n = Now { state: 0, mark: 0, bound: [0; 4], program: 0, on: main, strip: ALL, open: [], aside: .None, rows: (0, 0) }
     for slot in 0..4u64 { n.bind(slot, c.blank) }
     n.turn_to(main)
     let i: u64 = 0
@@ -173,7 +202,7 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
             }
             bloodmap.card.ORDER_BEGIN => {
                 let within = if n.aside.is_some() { WITHIN } else { 1 }
-                let s = c.surface(within + n.open.len(), n.on.width, n.on.height)?
+                let s = c.surface(within + n.open.len(), n.on.width, n.on.height, false)?
                 n.open.push((n.on, n.mark))
                 n.turn_to(s)
                 i += 1
@@ -196,20 +225,34 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
                 i += 4
             }
             bloodmap.card.ORDER_ASIDE => {
-                let s = c.aside(a, b.to_i32(), d.to_i32())?
-                n.aside = .Some((n.on, n.mark))
+                let on = c.aside(a, b.to_i32(), d.to_i32())
+                let s = c.surface(ASIDE, on.width, e.to_i32(), on.width.to_i64() * on.height.to_i64() > FINE)?
+                n.aside = .Some((n.on, n.mark, on))
+                n.rows = (0, 0)
                 n.turn_to(s)
-                i += 4
+                i += 5
+            }
+            bloodmap.card.ORDER_STRIP => {
+                let f = a.to_u64()
+                if n.rows.1 > 0 {
+                    n.put_down(waste)
+                    let s = n.on
+                    n.turn_to(s)
+                }
+                n.strip = [o.floats[f], o.floats[f + 1], o.floats[f + 2], o.floats[f + 3]]
+                n.rows = (o.floats[f + 4].to_i32(), o.floats[f + 5].to_i32())
+                Gl.enable(SCISSOR_TEST)
+                Gl.only_on(0, n.on.height - n.rows.1, n.on.width, n.rows.1)
+                c.on_strip(n)
+                i += 2
             }
             bloodmap.card.ORDER_BACK => {
-                let s = n.on
-                n.settle(0)
-                copy(s.frame, s.drawn.frame, s.width, s.height)
-                waste([COLOR_POINT, STENCIL_POINT])
+                let .Some((before, mark, on)) = n.aside else { fail Trouble { what: "nothing was drawn aside" } }
+                n.put_down(waste)
+                n.strip = ALL
                 n.bound[0] = 0
-                n.bind(0, s.drawn.texture)
+                n.bind(0, on.on.texture)
                 Gl.make_mips(TEXTURE_2D)
-                let .Some((before, mark)) = n.aside else { fail Trouble { what: "nothing was drawn aside" } }
                 n.aside = .None
                 n.on = before
                 n.mark = mark

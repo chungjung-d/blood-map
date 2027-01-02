@@ -9,12 +9,17 @@ pub struct Painter {
 
 /// With `es` the context is one of OpenGL ES. `samples` is how many there should be to a pixel, 0 for hard edges. Fine
 /// screens do with two.
-pub fn Painter.new(es: bool, samples: i32) -> Painter needs { Gl } { Painter { card: Card.new(es, samples), stock: bloodmap.scene.Stock.new(), orders: bloodmap.card.Orders.new() } }
+pub fn Painter.new(es: bool, samples: i32) -> Painter needs { Gl } {
+    let p = Painter { card: Card.new(es, samples), stock: bloodmap.scene.Stock.new(), orders: bloodmap.card.Orders.new() }
+    p.stock.allow(p.card.side.to_u64())
+    p
+}
 
 /// Forgets what it knows of the world it drew, so that it can draw another.
 pub fn Painter.turn_over(mut p: Painter) needs { Gl } {
     p.card.clear()
     p.stock = bloodmap.scene.Stock.new()
+    p.stock.allow(p.card.side.to_u64())
 }
 
 /// Draws `w` as `cam` sees it, on `paper` where there is nothing, and keeps that until the next time. `waste` hears which
