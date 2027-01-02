@@ -25,9 +25,9 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 
 </div>
 
-<a href="https://chungjung-d.github.io/blood-map/"><img src="docs/intro.webp" alt="Seoul turns, first with the GPU and then without, then New York, the Matterhorn and 100,000 buildings" width="100%"></a>
+<a href="https://chungjung-d.github.io/blood-map/intro.mp4"><img src="docs/intro.webp" alt="Seoul turns, first with the GPU and then without, then New York, the Matterhorn and 100,000 buildings" width="100%"></a>
 
-Recorded as it ran, in Chrome on an Apple M5 Pro.
+Recorded as it ran, in Chrome on an Apple M5 Pro. **[Watch all of it, with sound](https://chungjung-d.github.io/blood-map/intro.mp4)** (44 seconds).
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
 - **On the GPU or the CPU.** Web pages, the apps and the window draw with the graphics card where there is one.
