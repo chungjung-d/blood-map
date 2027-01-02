@@ -230,13 +230,20 @@ fn frame_of(mat: bloodmap.gfx.Mat3, seen: Vec<bloodmap.tile.Pt>) -> Option<blood
 }
 
 /// How the picture laid over the ground is taken: what of the world is on it, its camera, where world positions are on
-/// it, and how many pixels of it are needed.
-struct Framing { seen: bloodmap.tile.Box2, cam: Camera, ground: bloodmap.gfx.Mat3, wide: f64, tall: f64 }
+/// it, and how many pixels of it are needed. What of that is drawn higher than it is, and how many rows that makes, is in
+/// `strips`.
+struct Framing { seen: bloodmap.tile.Box2, cam: Camera, ground: bloodmap.gfx.Mat3, wide: f64, tall: f64, strips: Vec<bloodmap.card.Strip>, rows: f64 }
 
-/// The best way to take it for a screen of `screen` pixels that shows `points`, or at least their hull.
-fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64) -> Framing {
+/// How many pixels a picture with strips may have, and how many rows.
+@derive(Copy)
+struct Allowance { pixels: f64, rows: f64 }
+
+/// The best way to take it for a screen of `screen` pixels that shows `points`, or at least their hull. It only has strips
+/// if there is an allowance for them.
+fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64, most: Option<Allowance>) -> Framing {
     let seen = bloodmap.tile.Box2.empty()
     for p in points { seen = seen.with(p) }
+    if most is .Some(m) { if s.land.is_some() && s.ball.is_none() { if s.spread_out(seen, points, m) is .Some(f) { return f } } }
     // The less the picture leans, the better hillsides look, but the more there is to draw.
     let best = Camera { roll: 0.0, altitude: 0.0, pitch: 0.0, ..s.cam }
     let view = bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 1.0e6, y1: 1.0e6 }
@@ -254,7 +261,97 @@ fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64) -> Framin
     // Where the ball shows the map larger than it is, a larger picture is needed.
     let k = std.f64.min(std.f64.min(Stage { seen, ..s.clone() }.widest(), std.f64.sqrt(CLOTH / (wide * tall))), 8000.0 / std.f64.max(wide, tall))
     let ground = bloodmap.gfx.Mat3 { a: k, e: k, c: 1.0 - view.x0 * k, f: 1.0 - view.y0 * k, ..bloodmap.gfx.IDENTITY }.after(best.matrix(0.0))
-    Framing { seen, cam: Camera { scale: best.scale * k, ..best }, ground, wide: wide * k + 2.0, tall: tall * k + 2.0 }
+    Framing { seen, cam: Camera { scale: best.scale * k, ..best }, ground, wide: wide * k + 2.0, tall: tall * k + 2.0, strips: [WHOLE_STRIP], rows: tall * k + 2.0 }
+}
+
+const WHOLE_STRIP: bloodmap.card.Strip = bloodmap.card.Strip { from: 0.0, to: 0.0, by: 1.0 }
+
+/// How many rows a pixel across gets down a hillside that faces the camera, if there is room for them: as many as there are
+/// for one that is this steep.
+const STEEP: f64 = 0.75
+
+/// No row is drawn higher than that.
+const HIGHEST: f64 = 32.0
+
+/// The rows from `y0` to `y1` of what `cam` sees, each so high that hillsides which are so `steep` look as sharp down as they
+/// are across. Rows count from `y0`.
+priv fn Camera.strips(cam: Camera, y0: f64, y1: f64, steep: f64) -> Vec<bloodmap.card.Strip> {
+    let (sin, cos) = std.f64.sin_cos(cam.pitch * std.f64.PI / 180.0)
+    if sin < 0.05 { return [WHOLE_STRIP] }
+    // The row of the horizon. Ground `n` times as far away as the centre is `far * cos / sin / n` below it, and there it is
+    // `n / cos` times as long as it looks.
+    let far = cam.distance() * cam.scale
+    let sky = cam.middle().1 * cam.scale - far * cos / sin
+    let most = steep * far / sin
+    // Between these it takes more and more.
+    let (top, end) = (std.f64.max(y0 - sky, most / HIGHEST), std.f64.min(y1 - sky, most))
+    if end <= top { return [WHOLE_STRIP] }
+    let level = y1 - sky > end
+    let n = std.f64.clamp(std.f64.ceil(std.f64.ln(end / top) / 0.9), 1.0, (bloodmap.card.STRIPS - if level { 1 } else { 0 }).to_f64()).to_u64()
+    let step = std.f64.pow(end / top, 1.0 / n.to_f64())
+    let out: Vec<bloodmap.card.Strip> = []
+    let (row, to): (f64, f64) = (top, 0.0)
+    for i in 0..n {
+        let from = if i == 0 { 0.0 } else { row + sky - y0 }
+        let by = std.f64.max(most / (row * std.f64.sqrt(step)), 1.0)
+        out.push(bloodmap.card.Strip { from, to, by })
+        row *= step
+        to += (row + sky - y0 - from) * by
+    }
+    if level { out.push(bloodmap.card.Strip { from: end + sky - y0, to, by: 1.0 }) }
+    out
+}
+
+/// How many rows `all` take for `tall` of the picture.
+priv fn rows_for(all: Vec<bloodmap.card.Strip>, tall: f64) -> f64 {
+    let s = all[all.len() - 1]
+    s.to + (tall - s.from) * s.by
+}
+
+test "far rows of the ground are drawn higher, without a gap between them" {
+    let cam = Camera { lng: 7.7, lat: 46.0, zoom: 12.0, pitch: 75.0, width: 800, height: 600 }
+    let all = cam.strips(-100.0, 700.0, STEEP)
+    assert all.len() == bloodmap.card.STRIPS && all[0].from == 0.0 && all[0].to == 0.0
+    for i in 1..all.len() {
+        let (a, b) = (all[i - 1], all[i])
+        assert a.by > b.by && b.by >= 1.0 && a.by <= HIGHEST * 1.5
+        assert std.f64.abs(a.to + (b.from - a.from) * a.by - b.to) < 1.0e-6
+    }
+    assert rows_for(all, 800.0) > 1600.0 && rows_for(cam.strips(-100.0, 700.0, STEEP / 2.0), 800.0) < rows_for(all, 800.0)
+    // From above there is nothing to gain.
+    assert Camera { pitch: 0.0, ..cam }.strips(-100.0, 700.0, STEEP) == [WHOLE_STRIP]
+}
+
+/// The same as `framing`, with strips. `.None` if no camera that is as high sees all of it.
+priv fn Stage.spread_out(s: Stage, seen: bloodmap.tile.Box2, points: Vec<bloodmap.tile.Pt>, most: Allowance) -> Option<Framing> {
+    let best: Option<(Camera, bloodmap.gfx.Bounds, f64)> = .None
+    for lean in [1.0f64, 0.75, 0.5] {
+        let cam = Camera { roll: 0.0, altitude: 0.0, pitch: s.cam.pitch * lean, ..s.cam }
+        let .Some(b) = frame_of(cam.matrix(0.0), points) else { continue }
+        let size = (b.x1 - b.x0) * rows_for(cam.strips(b.y0, b.y1, STEEP), b.y1 - b.y0)
+        let least = if best is .Some(have) { have.2 } else { 1.0e18 }
+        if size < least { best = .Some((cam, b, size)) }
+    }
+    let .Some((cam, b, _)) = best else { return .None }
+    let (wide, tall) = (b.x1 - b.x0, b.y1 - b.y0)
+    let room = std.f64.min(most.pixels, wide * (most.rows - 4.0))
+    // As many rows as there is room for.
+    let (steep, step) = (STEEP, STEEP)
+    for _ in 0..12 {
+        step /= 2.0
+        steep += if wide * rows_for(cam.strips(b.y0, b.y1, steep), tall) > room { -step } else { step }
+    }
+    steep = std.f64.min(steep, STEEP)
+    let strips = cam.strips(b.y0, b.y1, steep)
+    let rows = rows_for(strips, tall)
+    let k = std.f64.min(std.f64.min(1.0, std.f64.sqrt(most.pixels / (wide * rows))), (most.rows - 4.0) / std.f64.max(wide, rows))
+    let ground = bloodmap.gfx.Mat3 { a: k, e: k, c: 1.0 - b.x0 * k, f: 1.0 - b.y0 * k, ..bloodmap.gfx.IDENTITY }.after(cam.matrix(0.0))
+    // There is one more pixel all around.
+    for i in 0..strips.len() {
+        let t = strips[i]
+        strips[i] = bloodmap.card.Strip { from: if i == 0 { 0.0 } else { t.from * k + 1.0 }, to: if i == 0 { 0.0 } else { t.to * k + strips[0].by }, by: t.by }
+    }
+    .Some(Framing { seen, cam: Camera { scale: cam.scale * k, ..cam }, ground, wide: wide * k + 2.0, tall: tall * k + 2.0, rows: std.f64.ceil(rows_for(strips, tall * k + 2.0)), strips })
 }
 
 /// Whether what stands on `ends`, from one height to the other, is on a `width` by `height` screen: all of it, none of it,
@@ -309,7 +406,9 @@ fn World.footing(w: World, s: Stage, tiles: Vec<TileId>, c: Cloth, mut stock: St
     let (at, ws) = (bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat), s.cam.world())
     g.cloth = c.mat.after(bloodmap.gfx.Mat3 { a: 1.0 / ws, e: 1.0 / ws, c: at.x, f: at.y, ..bloodmap.gfx.IDENTITY })
     g.width = c.room.0
-    g.height = c.room.1
+    g.height = std.f64.ceil(c.tall)
+    g.strips = c.strips.clone()
+    g.rows = c.room.1
     g.base = s.base * s.metre
     if s.land is .Some(l) { g.metre = s.metre * l.lift }
     for t in tiles {
@@ -350,7 +449,7 @@ pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape>
     let points: Vec<bloodmap.tile.Pt> = []
     for p in patches { points.append_copy(p.seen) }
     if points.is_empty() { return .None }
-    let taken = s.framing(hull(points), width * height)
+    let taken = s.framing(hull(points), width * height, .None)
     let (seen, ground, scale) = (taken.seen, taken.ground, taken.cam.scale)
     let cam = Camera { width: std.f64.max(std.f64.ceil(taken.wide / scale), 1.0).to_u64(), height: std.f64.max(std.f64.ceil(taken.tall / scale), 1.0).to_u64(), ..taken.cam }
     let out = Drape { knots: [], folds: [], seen, cam, ground }

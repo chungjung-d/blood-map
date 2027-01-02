@@ -231,10 +231,11 @@ pub fn map_shape_data(h: u64, i: u32, mut words: [u32], mut index: [u32], mut fl
     back(h, move p)
 }
 
-/// The programs of a graphics card, as JSON.
+/// The programs of a graphics card, as JSON. `side` is how many pixels to a side its pictures can have.
 @export("map_programs")
-pub fn map_programs(h: u64) -> u32 {
+pub fn map_programs(h: u64, side: u32) -> u32 {
     let .Some(p) = held(h) else { return 0 }
+    p.stock.allow(side.to_u64())
     let all: Vec<str> = ["[${std.json.encode(q.vertex)},${std.json.encode(q.fragment)}]" for q in bloodmap.card.programs()]
     let n = p.say("[${std.text.join(all, ",")}]")
     back(h, move p)

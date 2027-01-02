@@ -203,7 +203,7 @@ function hire() {
       dirty = true
       soon()
     })
-    card = new Card(gl, map.programs(), samples())
+    card = new Card(gl, map.programs(gl.getParameter(gl.MAX_TEXTURE_SIZE)), samples())
     had = true
   } catch (e) {
     fire(e)

@@ -39,13 +39,15 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
         }
     }
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width, height, air, above: false }
-    let layers = Layers { at: 0, open: false, again: false, on: [] }
+    let layers = Layers { at: 0, open: false, again: false, on: [], strips: [], rows: 1.0 }
     // How the layers on it are seen, if it has to be drawn.
     let aside: Vec<Shot> = []
     if woven is .Some(it) {
         if it.from is .Some(s) {
             let c = it.cloth
-            aside.push(Shot { cam: c.cam, ground: c.mat, seen: c.seen, stage: Stage { seen: c.seen, ..s.clone() }, width: c.room.0, height: c.room.1, air, above: false })
+            aside.push(Shot { cam: c.cam, ground: c.mat, seen: c.seen, stage: Stage { seen: c.seen, ..s.clone() }, width: c.room.0, height: std.f64.ceil(c.tall), air, above: false })
+            layers.strips = c.strips.clone()
+            layers.rows = c.room.1
         } else {
             layers.again = true
             layers.on = it.cloth.on.clone()
@@ -114,11 +116,14 @@ priv struct Layers {
     /// Whether the card has them already, and on which of them each layer is, by serial number.
     again: bool
     on: Vec<(u64, u32)>
+    /// Where the rows of the pictures go, and how many there is memory for.
+    strips: Vec<bloodmap.card.Strip>
+    rows: f64
 }
 
 /// Draws what comes on a picture of that `size`, beginning with layer `serial`.
 priv fn Layers.begin(mut l: Layers, serial: u64, size: (f64, f64), mut press: bloodmap.card.Press, mut out: bloodmap.card.Orders) {
-    if !l.open { press.aside(std.num.min(l.at, bloodmap.card.CLOTHS - 1), size.0, size.1, mut out) }
+    if !l.open { press.aside(std.num.min(l.at, bloodmap.card.CLOTHS - 1), size.0, size.1, l.strips, l.rows, mut out) }
     l.open = true
     l.on.push((serial, l.at))
 }

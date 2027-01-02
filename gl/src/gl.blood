@@ -67,6 +67,7 @@ pub shareable extern service Gl {
     fn read_bytes(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
 
     fn view_port(x: i32, y: i32, w: i32, h: i32) = "glViewport"
+    fn only_on(x: i32, y: i32, w: i32, h: i32) = "glScissor"
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
     fn clear(what: u32) = "glClear"
     fn blend(src: u32, dst: u32) = "glBlendFunc"
@@ -97,6 +98,7 @@ const BACK: u32 = 0x405
 const CULL_FACE: u32 = 0xb44
 const DEPTH_TEST: u32 = 0xb71
 const STENCIL_TEST: u32 = 0xb90
+const SCISSOR_TEST: u32 = 0xc11
 const DITHER: u32 = 0xbd0
 const BLEND: u32 = 0xbe2
 const UNPACK_ALIGNMENT: u32 = 0xcf5
@@ -146,3 +148,4 @@ const DEPTH_POINT: u32 = 0x8d00
 const STENCIL_POINT: u32 = 0x8d20
 const DEPTH_STENCIL_POINT: u32 = 0x821a
 const MAX_SAMPLES: u32 = 0x8d57
+const MAX_TEXTURE_SIZE: u32 = 0xd33

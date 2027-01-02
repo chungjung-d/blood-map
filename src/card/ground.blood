@@ -27,6 +27,16 @@ pub struct Plot {
     pub south: bool = false
 }
 
+/// Ground that is far away is seen at a low angle, and a picture of it has few rows there, but on hillsides that face the
+/// camera they are seen in full. So rows of it are drawn more than once as high the farther away they are: those from `from`
+/// on begin at row `to` of what is drawn, `by` times as high. The first strip begins at the top, and there is no gap between
+/// two of them.
+@derive(Copy, Eq)
+pub struct Strip { pub from: f64, pub to: f64, pub by: f64 }
+
+/// How many of them there can be.
+pub const STRIPS: u64 = 4
+
 /// The ground of one picture.
 pub struct Ground {
     /// Where the centre of the view is on the screen in pixels, times its distance, and that distance; then what a CSS
@@ -46,10 +56,13 @@ pub struct Ground {
     /// How much a metre of the heights is, and how high the ground is at the centre.
     pub metre: f64
     pub base: f64
-    /// Positions to pixels of the picture laid over it, and how large that is.
+    /// Positions to pixels of the picture laid over it, how large that is, and where its rows are in the memory for it,
+    /// which has `rows` of them.
     pub cloth: bloodmap.gfx.Mat3
     pub width: f64
     pub height: f64
+    pub strips: Vec<Strip>
+    pub rows: f64
     pub plots: Vec<Plot>
 }
 
@@ -147,6 +160,11 @@ pub fn Press.land(mut p: Press, g: Ground, mut out: Orders) {
     let (north, south) = (-g.row * g.world, (1.0 - g.row) * g.world)
     out.four(north, south, g.base, g.world)
     out.four(if g.round > 0.0 { std.f64.min(2.0, g.world * 0.002) } else { -1.0e9 }, std.f64.min(24.0, g.world * 0.02), (0.5 - g.row) * std.f64.TAU - angle, 0.0)
+    let strip: fn(Vec<Strip>, u64) -> Strip = { all, i => if i < all.len() { all[i] } else { Strip { from: 1.0e9, to: 0.0, by: 1.0 } } }
+    let (a, b, c, d) = (strip(g.strips, 0), strip(g.strips, 1), strip(g.strips, 2), strip(g.strips, 3))
+    out.four(b.from, c.from, d.from, g.rows)
+    out.four(a.by, b.by, c.by, d.by)
+    out.four(a.to - a.from * a.by, b.to - b.from * b.by, c.to - c.from * c.by, d.to - d.from * d.by)
     let laid = Laid { set, parts: [] }
     for q in g.plots {
         let mesh = match p.meshes.get_cloned(q.cells) {
@@ -186,25 +204,170 @@ priv fn Press.over_ground(p: Press, program: u32, state: u32, mut out: Orders) {
     }
 }
 
-const SET_FOR_GROUND: u32 = 10
+const SET_FOR_GROUND: u32 = 13
 
-/// What comes until `fold` is drawn as picture number `at`, below `CLOTHS`, of that size, which can then be laid over the
-/// ground as often as need be.
-pub fn Press.aside(mut p: Press, at: u32, width: f64, height: f64, mut out: Orders) {
+/// What comes until `fold` is drawn as picture number `at`, below `CLOTHS`, which can then be laid over the ground as often
+/// as need be. It is as large as `width` by `height`, and `strips` say where its rows go in the memory for it, which has
+/// `rows` of them.
+pub fn Press.aside(mut p: Press, at: u32, width: f64, height: f64, strips: Vec<Strip>, rows: f64, mut out: Orders) {
     p.flush(mut out)
-    p.before = .Some((p.width, p.height))
+    let most = 0.0
+    for i in 0..strips.len() {
+        let all = height_of(strips, i, rows)
+        most = std.f64.max(most, std.f64.ceil(all / pieces(all, rows)))
+    }
+    // New memory takes longer than what is drawn on it, so this is as high as the last time, if that will do.
+    if most > p.easel || p.easel > most * 1.8 { p.easel = std.f64.ceil(most / 256.0) * 256.0 }
+    out.tell([ORDER_ASIDE, CLOTH + at, width.to_u32(), rows.to_u32(), p.easel.to_u32()])
+    p.before = .Some(Before { width: p.width, height: p.height, words: out.words.len(), strips: strips.clone(), rows })
     p.width = width
     p.height = height
-    out.tell([ORDER_ASIDE, CLOTH + at, width.to_u32(), height.to_u32()])
 }
+
+/// How many rows strip `i` of `all` takes, if there are `rows` for all of them.
+priv fn height_of(all: Vec<Strip>, i: u64, rows: f64) -> f64 { (if i + 1 == all.len() { rows } else { std.f64.round(all[i + 1].to) }) - std.f64.round(all[i].to) }
+
+/// In how many pieces a strip of `n` rows is drawn. All samples of every pixel need far more memory than what comes of them,
+/// but the smaller the pieces are, the more is drawn in more than one of them.
+priv fn pieces(n: f64, rows: f64) -> f64 { std.f64.max(std.f64.round(n / std.f64.max(rows / 4.0, 1024.0)), 1.0) }
+
+/// The screen while something else is drawn on, and how that is drawn: with the orders from `words` on.
+struct Before { width: f64, height: f64, words: u64, strips: Vec<Strip>, rows: f64 }
 
 pub fn Press.fold(mut p: Press, mut out: Orders) {
     p.flush(mut out)
-    let .Some((width, height)) = p.before else { return }
-    p.before = .None
-    p.width = width
-    p.height = height
+    let have: Option<Before> = std.mem.take(mut p.before)
+    let .Some(b) = have else { return }
+    // All of it once for every strip, or for every piece of one that is too high.
+    let words = out.words.view_of()[b.words..].to_vec()
+    out.words.truncate(b.words)
+    for i in 0..b.strips.len() {
+        let s = b.strips[i]
+        let row = std.f64.round(s.to)
+        let all = height_of(b.strips, i, b.rows)
+        let high = std.f64.ceil(all / pieces(all, b.rows))
+        let end = row + all
+        while row < end {
+            let n = std.f64.min(end - row, high)
+            let k = s.by * p.height / p.easel
+            let add = 1.0 - 2.0 * (s.to - row - s.from * s.by) / p.easel - k
+            out.tell([ORDER_STRIP, out.here()])
+            out.four(k, add, (1.0 + (1.0 + add) / k) / 2.0, 1.0 / s.by)
+            out.four(b.rows - row - n, n, 0.0, 0.0)
+            let first = s.from + (row - s.to) / s.by
+            out.again(words, (first - 1.0, first + n / s.by + 1.0), p.height)
+            row += n
+        }
+    }
+    p.width = b.width
+    p.height = b.height
     out.tell([ORDER_BACK])
+}
+
+/// Repeats the orders `words` for what is on the rows `seen` of a picture `height` high.
+priv fn Orders.again(mut o: Orders, words: Vec<u32>, seen: (f64, f64), height: f64) {
+    let (i, program) = (0u64, 0u32)
+    // What was settled since the last thing that was drawn, each by where it is in `words`, or `NOTHING`: the program, its
+    // numbers, the state, and the slots.
+    let wait = [NOTHING; 7]
+    while i < words.len() {
+        let n: u64 = match words[i] {
+            ORDER_END | ORDER_DRAW => 4
+            ORDER_SET | ORDER_BIND => 3
+            ORDER_PART | ORDER_ASIDE => 5
+            ORDER_BEGIN | ORDER_BACK => 1
+            _ => 2
+        }
+        let at = i
+        i += n
+        match words[at] {
+            ORDER_USE => {
+                program = words[at + 1]
+                wait[0] = at.to_u32()
+                wait[1] = NOTHING
+                continue
+            }
+            ORDER_SET => {
+                wait[1] = at.to_u32()
+                continue
+            }
+            ORDER_STATE => {
+                wait[2] = at.to_u32()
+                continue
+            }
+            ORDER_BIND => {
+                wait[3 + words[at + 1].to_u64()] = at.to_u32()
+                continue
+            }
+            ORDER_DRAW => if o.misses(words[at + 3].to_u64(), seen, height) { continue }
+            // Others may have to do more than to draw: to clean up where something was counted.
+            ORDER_BOX => if program == PROGRAM_RELIEF || program == PROGRAM_IMAGE {
+                let box = words[at + 1].to_u64()
+                if o.floats[box + 3].to_f64() < seen.0 || o.floats[box + 1].to_f64() > seen.1 { continue }
+            }
+            _ => ()
+        }
+        for k in 0..wait.len() {
+            if wait[k] == NOTHING { continue }
+            let from = wait[k].to_u64()
+            o.tell(words.view_of()[from..from + if words[from] == ORDER_SET || words[from] == ORDER_BIND { 3 } else { 2 }])
+            wait[k] = NOTHING
+        }
+        o.tell(words.view_of()[at..at + n])
+    }
+}
+
+/// Whether nothing of a shape is on the rows `seen`, whose own numbers begin at `at`. It ends where its tile does.
+priv fn Orders.misses(o: Orders, at: u64, seen: (f64, f64), height: f64) -> bool {
+    let f = [v.to_f64() for v in o.floats.view_of()[at..at + 16]]
+    let (above, below) = (true, true)
+    for (x, y) in [(f[12], f[13]), (f[14], f[13]), (f[12], f[15]), (f[14], f[15])] {
+        let w = f[8] * x + f[9] * y + f[10]
+        if w <= 0.0 { return false }
+        let row = (1.0 - (f[4] * x + f[5] * y + f[6]) / w) / 2.0 * height
+        above = above && row < seen.0
+        below = below && row > seen.1
+    }
+    above || below
+}
+
+test "a strip of a picture only has what is on it" {
+    let o = Orders.new()
+    // Two shapes of 10 by 10 units, at the top and at the bottom of a picture of 100 rows.
+    for up in [0.8f64, -0.8] {
+        o.four(0.0, 0.0, 0.0, 0.0)
+        o.four(0.0, 0.01, up, 0.0)
+        o.four(0.0, 0.0, 1.0, 0.0)
+        o.four(0.0, 0.0, 10.0, 10.0)
+    }
+    let words: Vec<u32> = [ORDER_USE, PROGRAM_FILL, ORDER_SET, 7, 2, ORDER_BIND, 0, 5, ORDER_DRAW, 1, 0, 0, ORDER_BIND, 0, 6, ORDER_DRAW, 2, 0, 16, ORDER_USE, PROGRAM_PAPER, ORDER_BOX, 9]
+    o.again(words, (0.0, 50.0), 100.0)
+    assert o.words == [ORDER_USE, PROGRAM_FILL, ORDER_SET, 7, 2, ORDER_BIND, 0, 5, ORDER_DRAW, 1, 0, 0, ORDER_USE, PROGRAM_PAPER, ORDER_BIND, 0, 6, ORDER_BOX, 9]
+    // What was settled for a shape that is not there holds for those after it.
+    o.words.clear()
+    o.again(words, (50.0, 100.0), 100.0)
+    assert o.words == [ORDER_USE, PROGRAM_FILL, ORDER_SET, 7, 2, ORDER_BIND, 0, 6, ORDER_DRAW, 2, 0, 16, ORDER_USE, PROGRAM_PAPER, ORDER_BOX, 9]
+}
+
+test "the pieces of a picture are as many rows as there is room for" {
+    let p = Press.new()
+    let out = Orders.new()
+    let strips: Vec<Strip> = [Strip { from: 0.0, to: 0.0, by: 8.0 }, Strip { from: 100.5, to: 804.0, by: 4.0 }, Strip { from: 300.0, to: 1602.0, by: 1.0 }]
+    p.aside(0, 640.0, 900.0, strips, 2304.0, mut out)
+    out.tell([ORDER_BOX, 0])
+    p.fold(mut out)
+    let end = 2304.0
+    let n: u64 = 0
+    for i in 1..out.words.len() {
+        if out.words[i - 1] != ORDER_STRIP { continue }
+        let at = out.words[i].to_u64()
+        // The next begins where this one ends.
+        let (from, rows) = (out.floats[at + 4].to_f64(), out.floats[at + 5].to_f64())
+        assert from + rows == end && rows > 0.0 && rows <= p.easel
+        end = from
+        n += 1
+    }
+    assert end == 0.0 && n >= 3 && out.words[out.words.len() - 1] == ORDER_BACK
 }
 
 /// Lays picture number `at` over the ground.
@@ -255,14 +418,16 @@ fn Press.air(mut p: Press, g: bloodmap.gfx.Glow, mut out: Orders) {
 // the latitude. `S[5]` to `S[7]` are the rows of a matrix from there to the picture laid over the ground, with the size of
 // that and how high a metre is, `S[8]` where the world ends in the north and in the south, how high the centre is and how
 // wide the world is, and `S[9]` how close to these ends the picture is looked at, that on the way to a pole, and how far
-// from the centre the map has it if it is not on the map.
+// from the centre the map has it if it is not on the map. `S[10]` to `S[12]` are the strips of the picture: the rows where
+// the second and those after it begin, and how many rows there is memory for, how often each row of them is there, and what
+// to add to that.
 // `O[0]` is the corner of the plot, its side and how far its hems hang down, `O[1]` its corner and side among the heights
 // and how many of those go to a row, and `O[2].x` which pole it is the way to.
 priv const GROUND_VERTEX: str = r#"#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform vec4 S[10];
+uniform vec4 S[13];
 uniform vec4 O[6];
 uniform sampler2D table;
 layout(location = 0) in vec2 corner;
@@ -316,7 +481,7 @@ priv const GROUND_HEAD: str = r#"#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform vec4 S[10];
+uniform vec4 S[13];
 uniform sampler2D picture;
 in vec3 on_cloth;
 out vec4 ink;
@@ -325,8 +490,9 @@ out vec4 ink;
 priv const GROUND_FRAGMENT: str = r#"
 void main() {
     vec2 size = vec2(S[5].w, S[6].w);
-    vec2 at = clamp(on_cloth.xy / on_cloth.z, vec2(0.5), size - 0.5) / size;
-    ink = texture(picture, vec2(at.x, 1.0 - at.y));
+    vec2 at = clamp(on_cloth.xy / on_cloth.z, vec2(0.5), size - 0.5);
+    int i = int(at.y >= S[10].x) + int(at.y >= S[10].y) + int(at.y >= S[10].z);
+    ink = texture(picture, vec2(at.x / size.x, 1.0 - (at.y * S[11][i] + S[12][i]) / S[10].w));
 }
 "#
 

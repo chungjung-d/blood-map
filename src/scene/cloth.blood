@@ -14,6 +14,8 @@ struct Cloth {
     wide: f64
     tall: f64
     room: (f64, f64)
+    /// Where its rows are in that.
+    strips: Vec<bloodmap.card.Strip>
     /// What of the world is on it, and the camera it was drawn with.
     seen: bloodmap.tile.Box2
     cam: Camera
@@ -53,6 +55,17 @@ const TURNED: f64 = 6.0
 /// How much larger than the view a cloth is on each side while the camera moves, as a share of its shorter side.
 const SPARE: f64 = 0.14
 
+/// How many pixels a cloth on hills may have for each of the screen, and how many at all: fewer while the camera moves, when
+/// there are new ones all the time and nobody looks that closely.
+const AMPLE: f64 = 4.5
+const LARGEST: f64 = 1.6e7
+const MOVING: f64 = 0.67
+
+/// What there is room for where the screen has that many pixels.
+priv fn Stock.allows(s: Stock, screen: f64, moves: bool) -> Allowance {
+    Allowance { pixels: std.f64.min(screen * AMPLE, LARGEST) * if moves { MOVING } else { 1.0 }, rows: s.side }
+}
+
 /// The shortest way from bearing or longitude `a` to `b`, in degrees.
 priv fn turn(a: f64, b: f64) -> f64 { std.f64.rem_euclid(b - a + 180.0, 360.0) - 180.0 }
 
@@ -91,17 +104,17 @@ priv fn ahead(l: Option<Last>, cam: Camera, now: f64, spare: f64) -> Camera {
     Camera { lng: cam.lng + east * t, lat: cam.lat + north * t, zoom: cam.zoom + zoom * t, bearing: cam.bearing + bearing * t, pitch: std.f64.clamp(cam.pitch + pitch * t, 0.0, std.f64.max(cam.pitch, MAX_PITCH)), ..cam }
 }
 
-/// Whether all of `points` are on the picture.
-priv fn Framing.has(f: Framing, points: Vec<bloodmap.tile.Pt>) -> bool {
-    let .Some(b) = frame_of(f.ground, points) else { return false }
-    b.x0 >= -1.0 && b.y0 >= -1.0 && b.x1 <= f.wide + 1.0 && b.y1 <= f.tall + 1.0
+/// Whether all of `points` are on a picture of `wide` by `tall` pixels where `mat` says.
+priv fn holds_all(mat: bloodmap.gfx.Mat3, wide: f64, tall: f64, points: Vec<bloodmap.tile.Pt>) -> bool {
+    let .Some(b) = frame_of(mat, points) else { return false }
+    b.x0 >= -1.0 && b.y0 >= -1.0 && b.x1 <= wide + 1.0 && b.y1 <= tall + 1.0
 }
 
 /// Whether cloth `c` covers all of `points`, which `cam` sees, and looks about right from there.
 priv fn Cloth.suits(c: Cloth, cam: Camera, points: Vec<bloodmap.tile.Pt>) -> bool {
     let l = c.look
     if cam.scale != l.scale || cam.chart != l.chart || std.f64.abs(cam.zoom - l.zoom) > NEARBY || std.f64.abs(turn(l.bearing, cam.bearing)) > TURNED || std.f64.abs(cam.pitch - l.pitch) > TURNED { return false }
-    Framing { seen: c.seen, cam: c.cam, ground: c.mat, wide: c.wide, tall: c.tall }.has(points)
+    holds_all(c.mat, c.wide, c.tall, points)
 }
 
 /// Whether cloth `c` is not what the layers `flat` would draw now of the ground that `s` shows.
@@ -140,7 +153,7 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
     let (wide, tall) = (std.f64.round(s.cam.width.to_f64() * s.cam.scale), std.f64.round(s.cam.height.to_f64() * s.cam.scale))
     let from = s.clone()
     let look = cam
-    let taken = s.framing(points, wide * tall)
+    let taken = s.framing(points, wide * tall, .Some(stock.allows(wide * tall, moves)))
     let exact = true
     if moves {
         let spare = std.f64.round(std.num.min(cam.width, cam.height).to_f64() * SPARE)
@@ -150,8 +163,8 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
             let (x, y) = (far.width.to_f64() * far.scale, far.height.to_f64() * far.scale)
             let (all, _) = w.outline(other, other.mesh(), x, y)
             if all.is_empty() { continue }
-            let larger = other.framing(all, x * y)
-            if !larger.has(points) { continue }
+            let larger = other.framing(all, x * y, .Some(stock.allows(wide * tall, true)))
+            if !holds_all(larger.ground, larger.wide, larger.tall, points) { continue }
             w.lay_out(mut other, shown)
             from = other
             look = next
@@ -161,7 +174,7 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
         }
     }
     let c = Cloth {
-        mat: taken.ground, wide: taken.wide, tall: taken.tall, room: stock.room(taken.wide, taken.tall), seen: taken.seen, cam: taken.cam, look, exact
+        mat: taken.ground, wide: taken.wide, tall: taken.tall, room: stock.room(taken.wide, taken.rows), strips: taken.strips, seen: taken.seen, cam: taken.cam, look, exact
         flat: [w.style.layers[i].serial for i in flat], on: [], said: w.said, icons: w.icons_edition(), since: w.newest(), fading: w.is_restless(), late: 0
     }
     Woven { cloth: c, from: .Some(from) }

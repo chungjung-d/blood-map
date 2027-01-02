@@ -30,9 +30,14 @@ pub const ORDER_BEGIN: u32 = 10
 /// Lays that picture over the one before, by program `w1` with numbers of its own from `floats[w2..]`. With `w3` of 1
 /// the program sees what is there in `SLOT_UNDER`.
 pub const ORDER_END: u32 = 11
-/// What is drawn until `ORDER_BACK` becomes picture `w1`, which is `w2` by `w3` pixels large and gets smaller copies.
+/// What is drawn until `ORDER_BACK` becomes picture `w1`, which is `w2` by `w3` pixels large and gets smaller copies. It is
+/// drawn in strips of no more than `w4` rows.
 pub const ORDER_ASIDE: u32 = 12
 pub const ORDER_BACK: u32 = 13
+/// The next strip of that picture: `floats[w1..]` are the four numbers that programs know as `squeeze`, by which what is
+/// drawn gets higher or lower, the first row of the strip, counted from the bottom, and how many there are. They are drawn
+/// at the top of something `w4` rows high.
+pub const ORDER_STRIP: u32 = 14
 
 /// How many times four numbers every shape has of its own.
 pub const OWN: u64 = 6
