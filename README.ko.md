@@ -29,7 +29,7 @@
 
 - **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
 - **GPU로도 CPU로도 그립니다.** 웹 페이지와 폰 앱, 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가 나눠
-  그립니다.
+  그립니다. [소개 페이지](https://chungjung-d.github.io/blood-map/)에서 GPU를 직접 꺼 볼 수 있습니다.
 - **여러 곳에서 돕니다.** 웹 페이지, macOS, Linux, Windows의 창과 그림 파일, 아이폰과 안드로이드 앱에서 쓸 수 있습니다.
 - **모두 직접 만들었습니다.** MapLibre를 쓰거나 감싸거나 옮긴 것이 아닙니다. 타일 해석, 표현식, 라벨 배치, 지형, 지구본,
   래스터라이저가 모두 이 저장소에 있습니다.
@@ -40,24 +40,20 @@
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/seoul.jpg" alt="기울여 본 서울과 건물들"></td>
-    <td width="33%"><img src="docs/terrain.jpg" alt="서울 북쪽의 산"></td>
-    <td width="33%"><img src="docs/globe.jpg" alt="대기가 있는 지구본"></td>
+    <td width="50%"><img src="docs/seoul.jpg" alt="기울여 본 서울과 건물들"></td>
+    <td width="50%"><img src="docs/terrain.jpg" alt="마터호른과 지평선의 토리노"></td>
   </tr>
   <tr>
-    <td align="center">건물, 라벨, 안개</td>
-    <td align="center">지형</td>
+    <td align="center">건물과 라벨</td>
+    <td align="center">지형, 하늘, 안개</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/globe.jpg" alt="대기가 있는 지구본"></td>
+    <td width="50%"><img src="docs/cairo.jpg" alt="아랍어 라벨이 있는 카이로"></td>
+  </tr>
+  <tr>
     <td align="center">대기가 있는 지구본</td>
-  </tr>
-  <tr>
-    <td><img src="docs/cairo.jpg" alt="아랍어 라벨이 있는 카이로"></td>
-    <td><img src="docs/roofs.jpg" alt="여러 모양의 지붕과 그림자"></td>
-    <td><img src="docs/markers.jpg" alt="서울 위의 마커 10만 개"></td>
-  </tr>
-  <tr>
     <td align="center">모든 문자</td>
-    <td align="center">지붕, 그림자, 둥근 모서리</td>
-    <td align="center">마커 10만 개</td>
   </tr>
 </table>
 
@@ -331,6 +327,6 @@ programs/embed/android/build.sh                   # APK. 안드로이드 SDK와 
 
 기본 스타일은 OpenFreeMap에서 옵니다. © [OpenMapTiles](https://openmaptiles.org), 데이터는
 [OpenStreetMap](https://www.openstreetmap.org/copyright)입니다. 쓰는 스타일의 저작자 표시를 지도에 함께 보여
-주세요. 지형 그림의 고도 데이터는 AWS의 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)입니다.
+주세요. 지형 그림의 고도 데이터는 [Mapterhorn](https://mapterhorn.com/attribution)에서 왔습니다.
 
 코드는 [MIT](LICENSE) 라이선스입니다. 다른 곳에서 온 것은 [THIRD-PARTY.md](THIRD-PARTY.md)에 있습니다. MapLibre와는 관련이 없는 프로젝트입니다.
