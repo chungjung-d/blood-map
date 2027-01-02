@@ -59,7 +59,10 @@ def read_file(path: str, most: int = MOST) -> bytes | None:
             raise FetchError("it is not a file")
         if about.st_size <= most:
             with open(at, "rb", closefd=False) as f:
-                data = f.read(most + 1)
+                # Python makes room for as much as it is asked for, so that is what there seems to be, and not `most`.
+                data = f.read(about.st_size + 1)
+                while len(data) <= most and (more := f.read(1 << 16)):
+                    data += more
             if len(data) <= most:
                 return data
         raise FetchError(f"the file has more than {most} bytes")

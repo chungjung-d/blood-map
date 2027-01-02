@@ -473,7 +473,7 @@ print(before, most() - before)
         said = subprocess.run([sys.executable, "-c", code, self.style], check=True, capture_output=True, text=True).stdout
         before, more = map(int, said.split())
         print(f"1500 more maps: {more} KB more than the {before} before", file=sys.stderr)
-        self.assertGreater(before, 8192)
+        self.assertTrue(8192 < before < 131072)
         self.assertLess(more, 16384)
 
     @unittest.skipUnless(hasattr(os, "fork"), "there is no fork here")

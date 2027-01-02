@@ -6,6 +6,7 @@ import socket
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -219,6 +220,13 @@ class Files(unittest.TestCase):
         for name in names:
             with self.subTest(name), self.assertRaises(blood_map.FetchError):
                 self.get(name)
+
+    def test_room(self):
+        """What may be read at most is not what there is made room for."""
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(self.get("a b.txt"), b"in/a b.txt")
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 20)
 
     def test_what_is_no_file(self):
         names = [""]
