@@ -42,6 +42,25 @@ pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<b
     out
 }
 
+/// `src` with the corners of the features `ids` `by` metres round, and no other features. They are round enough for all of the
+/// whole zoom level of `shot`.
+fn bent_layer(src: bloodmap.tile.Layer, ids: Vec<u32>, by: f64, fit: Fit, shot: Shot) -> bloodmap.tile.Layer {
+    let px = fit.unit * shot.cam.scale * std.f64.exp2(std.f64.floor(shot.cam.zoom) + 1.0 - shot.cam.zoom)
+    let units: Vec<f64> = Vec.filled(src.parts.len(), -1.0)
+    for id in ids {
+        let f = src.features[id.to_u64()]
+        let k = by * fit.per_metre(f.bounds)
+        for p in f.parts.0..f.parts.1 { units[p] = k }
+    }
+    let out = bloodmap.tile.Layer.new(src.name, src.extent)
+    out.features = src.features.clone()
+    for p in 0..src.parts.len() - 1 {
+        if units[p] >= 0.0 { out.pts.append_move(rounded(src.part(p), units[p], src.extent, px)) }
+        out.parts.push(out.pts.len())
+    }
+    out
+}
+
 test "corners are cut back and stay inside" {
     let square: [bloodmap.tile.Pt; 5] = [
         bloodmap.tile.Pt { x: 10.0, y: 10.0 }, bloodmap.tile.Pt { x: 50.0, y: 10.0 }, bloodmap.tile.Pt { x: 50.0, y: 50.0 }

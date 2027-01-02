@@ -291,10 +291,11 @@ void main() {
 }
 "#
 
-// What buildings look like: `S[1]` is the colour if they share it, `S[3]` the way to the light and how strong it is,
-// `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what it all adds up to. The table says how high
-// they are at the top and at the base, the ground under them, and how far walls go on into that. `S[0].y` is the height
-// that the matrix is for, and `S[0].z` that of ground nobody knows.
+// What buildings look like. Each has `S[0].w` fours in the table: the colour of its walls, how high it is at the top and at the
+// base with the ground under it and how far walls go on into that, and the colour of its roof if that is another one. Number
+// `S[0].x` of them is the colour to take. `S[0].y` is the height that the matrix is for, and `S[0].z` that of ground nobody knows.
+// `S[3]` is the way to the light and how strong it is, `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what
+// it all adds up to, with how dark walls get towards the ground at last, which begins `S[2].w` metres above it.
 priv const SOLID: str = r#"
 flat out vec4 tint;
 out vec3 lit;
@@ -312,11 +313,14 @@ vec4 rise(vec2 p, vec4 tall, float up) { return seen(ground(p) + S[2].xyz * (up 
 priv const WALL_VERTEX: str = r#"
 layout(location = 0) in ivec4 places;
 layout(location = 1) in uint number;
+#ifdef DARK
+out float above;
+#endif
 void main() {
     vec4 ends = vec4(local(places.xy), local(places.zw));
     float feature = float(number);
-    vec4 tall = row(feature * 2.0 + 1.0);
-    vec4 own = S[0].x > 0.0 ? row(feature * 2.0) : S[1];
+    vec4 tall = row(feature * S[0].w + 1.0);
+    vec4 own = row(feature * S[0].w + S[0].x);
     vec2 p = (gl_VertexID & 1) == 0 ? ends.zw : ends.xy;
     bool top = gl_VertexID > 1;
     vec2 d = ends.zw - ends.xy;
@@ -329,7 +333,11 @@ void main() {
     lit = light(own.rgb, normal, shade);
     tint = vec4(own.a * S[6].z);
     on_tile = p;
-    gl_Position = tall.x > tall.y ? rise(p, tall, top ? tall.x : tall.y - tall.w) : vec4(2.0, 2.0, 2.0, 1.0);
+    float up = top ? tall.x : tall.y - tall.w;
+#ifdef DARK
+    above = up;
+#endif
+    gl_Position = tall.x > tall.y && own.a > 0.0 ? rise(p, tall, up) : vec4(2.0, 2.0, 2.0, 1.0);
 }
 "#
 
@@ -339,24 +347,38 @@ layout(location = 1) in uint number;
 void main() {
     vec2 at = local(place);
     float feature = float(number);
-    vec4 tall = row(feature * 2.0 + 1.0);
-    vec4 own = S[0].x > 0.0 ? row(feature * 2.0) : S[1];
+    vec4 tall = row(feature * S[0].w + 1.0);
+    vec4 own = row(feature * S[0].w + S[0].x);
     lit = light(own.rgb, vec3(0.0, 0.0, 1.0), 1.0);
     tint = vec4(own.a * S[6].z);
     on_tile = at;
-    gl_Position = tall.x >= tall.y ? rise(at, tall, tall.x) : vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = tall.x >= tall.y && own.a > 0.0 ? rise(at, tall, tall.x) : vec4(2.0, 2.0, 2.0, 1.0);
 }
 "#
 
 priv const SOLID_FRAGMENT: str = r#"
 flat in vec4 tint;
 in vec3 lit;
+#ifdef DARK
+in float above;
+#endif
 void main() {
     stay();
     float d = depth(), k = haze(d), t = past(d, S[10].x);
-    ink = vec4(mix(lit, mix(S[8].rgb, S[9].rgb, t * t * (3.0 - 2.0 * t)), k) * tint.a, tint.a);
+    vec3 c = lit;
+#ifdef DARK
+    float low = clamp(1.0 - max(above, 0.0) / S[2].w, 0.0, 1.0);
+    c = max(c * (1.0 - S[6].w * 0.7 * low * low), 0.3 * (1.0 - S[4].rgb));
+#endif
+    ink = vec4(mix(c, mix(S[8].rgb, S[9].rgb, t * t * (3.0 - 2.0 * t)), k) * tint.a, tint.a);
 }
 "#
+
+/// Walls that get dark towards the ground.
+fn dark_wall() -> Program {
+    let (from, to) = ("#version 300 es\n", "#version 300 es\n#define DARK\n")
+    Program { vertex: "${VERTEX_HEAD.replace(from, to)}${SOLID}${WALL_VERTEX}", fragment: "${FRAGMENT_HEAD.replace(from, to)}${SOLID_FRAGMENT}" }
+}
 
 /// Lines that end, meet and have dashes as the table says: after what it has for other lines comes what `S[3]` and the first
 /// three of `S[4]` are for these, and then the lengths. `S[5]` is what the lengths are multiplied by, and how many fours come

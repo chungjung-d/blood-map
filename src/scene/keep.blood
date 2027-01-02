@@ -98,6 +98,9 @@ fn Stock.forget(mut s: Stock, k: Kept, mut out: bloodmap.card.Orders) {
     for id in [k.shape, k.more, k.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } }
 }
 
+/// In the serial number under which the outlines of the buildings of a layer are kept.
+const AT_FEET: u64 = 1 << 62
+
 /// Forgets what belongs to tiles that are not here any more or have changed, and now and then what belongs to layers
 /// that are gone.
 fn Stock.sweep(mut s: Stock, w: World, mut out: bloodmap.card.Orders) {
@@ -115,7 +118,7 @@ fn Stock.sweep(mut s: Stock, w: World, mut out: bloodmap.card.Orders) {
     let old: Vec<Kept> = []
     s.tiles.for_each_mut { _, shelf =>
         for serial in shelf.all.keys() {
-            if here.contains(serial) { continue }
+            if here.contains(serial & (AT_FEET - 1)) { continue }
             if shelf.all.remove(serial) is .Some(one) { old.push(one) }
         }
     }

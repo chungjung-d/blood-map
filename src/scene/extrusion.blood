@@ -413,12 +413,24 @@ pub fn darkens(w: World, props: Props, shot: Shot) -> bool {
     w.lamp(shot.cam).shadow > 0.0 || (props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere) > 0.0 && props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere) > 0.0)
 }
 
+/// How much of their effect on the ground buildings have that can be seen through.
+priv fn Build.strength(b: Build) -> f64 { if b.opacity.is_fixed() { std.f64.clamp(b.opacity.fixed, 0.0, 1.0) } else { 1.0 } }
+
+/// How dark the ground gets at the feet of buildings, and how many metres from them that ends.
+fn gloom_of(w: World, props: Props, how: Build) -> (f64, f64) {
+    (std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere), 0.0, 1.0) * how.strength() * 0.6, props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere))
+}
+
 /// Paints what buildings do to the ground: the shadows they cast, and the gloom at their feet.
 pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    shadow_layer(w, l, props, shot, mut list)
+    gloom_layer(w, l, props, shot, mut list)
+}
+
+/// The shadows alone.
+fn shadow_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
     let how = build_of(w, l, props, shot)
-    let strength = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
-    let gloom = std.f64.clamp(props.num("fill-extrusion-ambient-occlusion-ground-intensity", 0.0, 0, w.nowhere), 0.0, 1.0) * strength
-    let reach = props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere)
+    let strength = how.strength()
     let sheets = w.plots(l, props, "fill-extrusion", shot)
     if how.lamp.shadow * strength > 0.0 {
         let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
@@ -436,8 +448,15 @@ pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
         for part in parts { list.join(part) }
         list.cmds.push(.End)
     }
+}
+
+/// The gloom alone.
+priv fn gloom_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut list: bloodmap.gfx.List) needs { std.tasks.Tasks } {
+    let how = build_of(w, l, props, shot)
+    let (gloom, reach) = gloom_of(w, props, how)
     if gloom <= 0.0 || reach <= 0.0 { return }
-    let ink = bloodmap.color.Rgba { a: gloom * 0.6, ..bloodmap.color.BLACK }
+    let sheets = w.plots(l, props, "fill-extrusion", shot)
+    let ink = bloodmap.color.Rgba { a: gloom, ..bloodmap.color.BLACK }
     let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
         let part = bloodmap.gfx.List.new(list.width, list.height)
         let src = w.on(s)
