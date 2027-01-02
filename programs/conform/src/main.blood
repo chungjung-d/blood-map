@@ -172,6 +172,7 @@ priv fn run(dir: str, paths: Paths) -> Verdict needs { bloodmap.host.Files, std.
         scale: num_in(spec, "pixelRatio", 1.0)
     }.sane()
     e.world.marks = bloodmap.scene.Marks { tiles: asks(spec, "debug"), rooms: asks(spec, "collisionDebug"), padding: asks(spec, "showPadding"), overdraw: asks(spec, "showOverdrawInspector") }
+    if spec.get_view("crossSourceCollisions") is .Some(.Bool(b)) { e.world.apart = !b }
     if spec.get_view("addFakeCanvas") is .Some(c) { paint_canvas(mut e, bloodmap.style.text_of(c, "image")) }
     // Whether the centre of the view stays on the ground, and how high it is if not.
     let held = true

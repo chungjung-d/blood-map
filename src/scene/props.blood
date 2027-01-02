@@ -29,6 +29,12 @@ priv fn is_layout(key: str) -> bool {
 
 pub fn Props.of(all: Map<str, bloodmap.style.Expr>, fades: Map<str, bloodmap.style.Fade>, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Props { Props { map: bloodmap.style.all_during(all, fades, m, nowhere), zoom: m.zoom } }
 
+/// The number `v` is, unless it is none. What cannot be worked out, such as zero by zero, is none either.
+priv fn sound(v: bloodmap.Value) -> Option<f64> {
+    if v is .Num(n) { if !n.is_nan() { return .Some(n) } }
+    .None
+}
+
 /// Property `key` for feature `f`. `.None` when unset, null or of the wrong type.
 pub fn Props.value(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Option<bloodmap.Value> {
     let .Some(e) = p.map.get_view(key) else { return .None }
@@ -44,7 +50,7 @@ pub fn Props.has(p: Props, key: str) -> bool { p.map.contains_str(key) }
 
 pub fn Props.num(p: Props, key: str, fallback: f64, f: u64, src: bloodmap.tile.Layer) -> f64 {
     let .Some(v) = p.value(key, f, src) else { return fallback }
-    if v is .Num(n) { n } else { fallback }
+    sound(v) ?? fallback
 }
 
 pub fn Props.flag(p: Props, key: str, fallback: bool, f: u64, src: bloodmap.tile.Layer) -> bool {
@@ -67,7 +73,7 @@ pub fn Props.nums(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<f
     let .Some(v) = p.value(key, f, src) else { return [] }
     let .List(xs) = v else { return [] }
     let out: Vec<f64> = []
-    for x in xs { if x is .Num(n) { out.push(n) } }
+    for x in xs { out.push(sound(x) ?? { return [] }) }
     out
 }
 
@@ -98,7 +104,7 @@ pub struct Dial { pub fixed: f64, priv by: Option<bloodmap.style.Expr> }
 pub fn Props.dial(p: Props, key: str, fallback: f64) -> Dial {
     let .Some(e) = p.map.get_view(key) else { return Dial { fixed: fallback, by: .None } }
     match e {
-        .Lit(v) => Dial { fixed: if v is .Num(n) { n } else { fallback }, by: .None }
+        .Lit(v) => Dial { fixed: sound(v) ?? fallback, by: .None }
         _ => Dial { fixed: fallback, by: .Some(e.to_owned()) }
     }
 }
@@ -112,14 +118,16 @@ pub fn Dial.is_fixed(d: Dial) -> bool { d.by.is_none() }
 pub fn Dial.at(d: Dial, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> f64 {
     let .Some(e) = d.by else { return d.fixed }
     let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
-    if v is .Some(.Num(n)) { n } else { d.fixed }
+    let .Some(n) = v else { return d.fixed }
+    sound(n) ?? d.fixed
 }
 
 /// The number of feature `f`, unless the style leaves it open.
 pub fn Dial.maybe(d: Dial, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> Option<f64> {
     let .Some(e) = d.by else { return .Some(d.fixed) }
     let v: Option<bloodmap.Value> = try e.eval(bloodmap.style.At { zoom, feature: f }, src)
-    if v is .Some(.Num(n)) { .Some(n) } else { .None }
+    let .Some(n) = v else { return .None }
+    sound(n)
 }
 
 /// The same for colours.

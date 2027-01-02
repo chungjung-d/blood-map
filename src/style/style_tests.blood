@@ -159,6 +159,37 @@ test "a change takes its time" {
     assert l.is_fading(1200.0) && !l.is_fading(1250.0)
 }
 
+/// What property `key` of `l` is at each of `times`.
+priv fn seen(l: Layer, key: str, times: Vec<f64>) -> str {
+    let out: Vec<bloodmap.Value> = []
+    for now in times { out.push(if l.during(Moment { now, ..Moment.at(1.0) }, sample()).get_cloned(key) is .Some(.Lit(v)) { v.clone() } else { .Null }) }
+    bloodmap.Value.List(out).text()
+}
+
+test "a change begins where the property is, also when the style does not say" {
+    let l = Layer.custom("a")
+    l.set("circle-radius", .Lit(.Num(9.0)), (100.0, 0.0), 0.0)
+    assert seen(l, "circle-radius", [0.0, 50.0, 100.0]) == "[5,7,9]"
+    // Called back half way.
+    l.set("circle-radius", .Lit(.Num(5.0)), (100.0, 0.0), 50.0)
+    assert seen(l, "circle-radius", [50.0, 100.0, 150.0]) == "[7,6,5]"
+    l.set("circle-radius", .Lit(.Num(9.0)), (0.0, 0.0), 150.0)
+    l.unset("circle-radius", (100.0, 0.0), 200.0)
+    assert seen(l, "circle-radius", [200.0, 250.0, 300.0]) == "[9,7,null]"
+    // The same again is no change.
+    l.set("circle-blur", .Lit(.Num(1.0)), (100.0, 0.0), 0.0)
+    l.set("circle-blur", .Lit(.Num(1.0)), (100.0, 0.0), 50.0)
+    assert seen(l, "circle-blur", [50.0]) == "[0.5]"
+}
+
+test "zero by zero is no input" {
+    for text in [r#"["interpolate",["linear"],["/",0,["zoom"]],1,1,2,2]"#, r#"["step",["/",0,["zoom"]],1,2,2]"#] {
+        let e = property("circle-radius", json(text))?
+        assert (try e.eval(At { zoom: 0.0, feature: 0 }, sample())) is .Err(_)
+        assert e.during(Moment.at(0.0), sample()) is .Invalid
+    }
+}
+
 test "a bare font list is a value, not an expression" {
     let j = std.json.Value.parse("[\"Noto Sans Regular\", \"Arial\"]")?
     let e = property("text-font", j)?

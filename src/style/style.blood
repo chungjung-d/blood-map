@@ -34,7 +34,13 @@ pub fn Layer.places_like(a: Layer, b: Layer) -> bool {
 priv fn is_look(key: str) -> bool { ["-color", "-opacity", "-halo-", "-translate"].any({ part => key.contains(part) }) }
 
 /// A property on its way from an earlier value to the one in `Layer.props`.
-pub struct Fade { pub from: Expr, pub start: f64, pub span: f64 }
+pub struct Fade {
+    pub from: Expr
+    pub start: f64
+    pub span: f64
+    /// How many earlier changes `from` still holds.
+    pub depth: u32 = 0
+}
 
 /// A font file and the characters it is for, as ranges with both ends included.
 pub struct FontFile { pub url: str, pub ranges: Vec<(u32, u32)> }
@@ -138,13 +144,51 @@ priv fn glide_of(j: std.json.Value, usual: (f64, f64)) -> (f64, f64) { (number_o
 priv fn is_gliding(key: str) -> bool {
     match key {
         "heatmap-color" | "color-relief-color" | "icon-offset" | "text-offset" | "text-radial-offset" | "text-max-width" | "text-line-height" => return false
-        "symbol-height-offset" => return false
+        "symbol-height-offset" | "icon-rotate" | "text-rotate" => return false
         _ => ()
     }
     for end in ["-opacity", "-color", "-translate", "-height", "-base", "-intensity", "-radius", "-width", "-offset", "-blur", "-rotate", "-min", "-max", "-saturation", "-contrast", "-exaggeration"] {
         if key.ends_with(end) { return true }
     }
     false
+}
+
+/// What a gliding property is when the style does not say, unless it then goes by another property.
+priv fn rest_of(key: str) -> Option<Expr> {
+    match key {
+        "fill-outline-color" | "fill-extrusion-roof-color" | "fill-extrusion-roof-height" => return .None
+        "icon-halo-color" | "text-halo-color" => return .Some(.Lit(.Str("rgba(0,0,0,0)")))
+        "hillshade-highlight-color" => return .Some(.Lit(.Str("#ffffff")))
+        _ => ()
+    }
+    if key.ends_with("-color") { return .Some(.Lit(.Str("#000000"))) }
+    if key.ends_with("-translate") { return .Some(.Lit(.List([.Num(0.0), .Num(0.0)]))) }
+    if key.ends_with("-opacity") { return .Some(.Lit(.Num(1.0))) }
+    let n = match key {
+        "line-width" | "heatmap-intensity" | "raster-brightness-max" => 1.0
+        "circle-radius" => 5.0
+        "heatmap-radius" => 30.0
+        "fill-extrusion-ambient-occlusion-wall-radius" | "fill-extrusion-ambient-occlusion-ground-radius" => 3.0
+        "hillshade-exaggeration" => 0.5
+        _ => 0.0
+    }
+    .Some(.Lit(.Num(n)))
+}
+
+/// The part `t` of the way from `from` to `to`.
+priv fn midway(from: Expr, to: Expr, t: f64) -> Expr {
+    .Ramp { curve: .Exponential(1.0), space: .Rgb, stops: [0.0, 1.0], args: [.Lit(.Num(std.f64.clamp(t, 0.0, 1.0))), from.clone(), to.clone()] }
+}
+
+/// Starts a change that lasts `span` from `start` on, away from what a property is at `now`: `old`,
+/// or somewhere on the way there when its last change is not over.
+priv fn Fade.leave(old: Expr, last: Option<view Fade>, now: f64, start: f64, span: f64) -> Fade {
+    let .Some(f) = last else { return Fade { from: old.clone(), start, span } }
+    let t = (now - f.start) / f.span
+    // Who changes something again and again should not pile up all that it ever was.
+    if t >= 1.0 || f.depth >= 8 { return Fade { from: old.clone(), start, span } }
+    let here = midway(f.from, old, t)
+    if f.from is .Lit(_) && old is .Lit(_) { Fade { from: here.settled(), start, span } } else { Fade { from: here, start, span, depth: f.depth + 1 } }
 }
 
 /// A layer that the application draws.
@@ -154,18 +198,28 @@ pub fn Layer.custom(id: str) -> Layer {
 
 /// Sets property `key`; `now` in milliseconds is when a gradual change begins.
 pub fn Layer.set(mut l: Layer, key: str, move to: Expr, usual: (f64, f64), now: f64) {
-    l.changes += 1
-    let (span, delay) = l.glides.get_cloned(key) ?? usual
-    if is_gliding(key) && span > 0.0 {
-        if l.props.get_view(key) is .Some(e) { l.fades.insert(key.clone(), Fade { from: e.to_owned(), start: now + delay, span }) }
-    }
+    if l.props.get_view(key) is .Some(e) { if e == to { return } }
+    l.glide(key, usual, now)
     l.props.insert(key.clone(), move to)
 }
 
-/// Goes back to what property `key` is when the style does not say.
-pub fn Layer.unset(mut l: Layer, key: str) {
-    l.changes += 1
+/// Goes back to what property `key` is when the style does not say, gradually as well.
+pub fn Layer.unset(mut l: Layer, key: str, usual: (f64, f64), now: f64) {
+    if !l.props.contains(key) { return }
+    l.glide(key, usual, now)
     let _ = l.props.remove(key)
+}
+
+/// Lets property `key` leave for what it is about to be.
+priv fn Layer.glide(mut l: Layer, key: str, usual: (f64, f64), now: f64) {
+    l.changes += 1
+    let (span, delay) = l.glides.get_cloned(key) ?? usual
+    let old: Option<Expr> = if l.props.get_view(key) is .Some(e) { .Some(e.to_owned()) } else { rest_of(key) }
+    if is_gliding(key) && span > 0.0 && old is .Some(from) {
+        let next = Fade.leave(from, l.fades.get_view(key), now, now + delay, span)
+        l.fades.insert(key.clone(), next)
+        return
+    }
     let _ = l.fades.remove(key)
 }
 
@@ -176,17 +230,25 @@ pub fn Layer.during(l: Layer, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<st
 pub fn all_during(props: Map<str, Expr>, fades: Map<str, Fade>, m: Moment, nowhere: bloodmap.tile.Layer) -> Map<str, Expr> {
     let out: Map<str, Expr> = Map.with_capacity(props.len())
     props.for_each { k, e =>
-        let now: Expr = e.during(m, nowhere)
-        if fades.get_view(k) is .Some(f) {
-            let t = (m.now - f.start) / f.span
-            if t < 1.0 {
-                let both: Vec<Expr> = [.Lit(.Num(std.f64.max(t, 0.0))), f.from.clone(), now]
-                now = Expr.Ramp { curve: .Exponential(1.0), space: .Rgb, stops: [0.0, 1.0], args: both }.during(m, nowhere)
-            }
+        let way: Option<Expr> = .None
+        if fades.get_view(k) is .Some(f) { way = f.on_way(e, m.now) }
+        out.insert(k.clone(), if way is .Some(w) { w.during(m, nowhere) } else { e.during(m, nowhere) })
+    }
+    // What the style no longer says is still on its way back.
+    fades.for_each { k, f =>
+        if !props.contains(k) {
+            let way: Option<Expr> = .None
+            if rest_of(k) is .Some(e) { way = f.on_way(e, m.now) }
+            if way is .Some(w) { out.insert(k.clone(), w.during(m, nowhere)) }
         }
-        out.insert(k.clone(), now)
     }
     out
+}
+
+/// Where a property that is to become `to` is at `now`, unless it is there.
+priv fn Fade.on_way(f: Fade, to: Expr, now: f64) -> Option<Expr> {
+    let t = (now - f.start) / f.span
+    if t < 1.0 { .Some(midway(f.from, to, t)) } else { .None }
 }
 
 /// What a property of the light or the sky is when the style does not say.
@@ -201,28 +263,29 @@ priv fn usual_of(key: str) -> Option<Expr> {
     }
 }
 
-/// Makes `next` the properties `now` drawn out over `glide`, and says which are changing.
-priv fn drift(old: Map<str, Expr>, mut next: Map<str, Expr>, glide: (f64, f64), now: f64) -> Map<str, Fade> {
+/// Draws out the change from the properties `old`, themselves changing by `last`, to `next` over
+/// `glide`, and says which are changing.
+priv fn drift(old: Map<str, Expr>, last: Map<str, Fade>, mut next: Map<str, Expr>, glide: (f64, f64), now: f64) -> Map<str, Fade> {
     let out: Map<str, Fade> = Map.new()
     if glide.0 <= 0.0 { return out }
     for key in old.keys() { if !next.contains(key) { if usual_of(key) is .Some(e) { next.insert(key.clone(), e) } } }
     for key in next.keys() {
         let .Some(usual) = usual_of(key) else { continue }
         let from = if old.get_view(key) is .Some(e) { e.to_owned() } else { usual }
-        out.insert(key.clone(), Fade { from, start: now + glide.1, span: glide.0 })
+        out.insert(key.clone(), Fade.leave(from, last.get_view(key), now, now + glide.1, glide.0))
     }
     out
 }
 
 /// Changes the light, gradually from `now` on.
 pub fn Style.relight(mut s: Style, move next: Map<str, Expr>, now: f64) {
-    s.light_fades = drift(s.light, mut next, s.glide, now)
+    s.light_fades = drift(s.light, s.light_fades, mut next, s.glide, now)
     s.light = move next
 }
 
 /// Changes the sky the same way, unless it comes or goes altogether.
 pub fn Style.recolor_sky(mut s: Style, move next: Map<str, Expr>, now: f64) {
-    s.sky_fades = if s.sky.is_empty() || next.is_empty() { Map.new() } else { drift(s.sky, mut next, s.glide, now) }
+    s.sky_fades = if s.sky.is_empty() || next.is_empty() { Map.new() } else { drift(s.sky, s.sky_fades, mut next, s.glide, now) }
     s.sky = move next
 }
 
