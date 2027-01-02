@@ -479,16 +479,19 @@ private final class Painter {
         let due = dirty || animated || (news && rest <= 0)
         let draws = seen?.cam != view || (still && !full) || (due && CACurrentMediaTime() >= begun + Self.frame)
         if draws { draw(view, still, state) }
-        if more {
-            soon()
-        } else if animated || (due && !draws) {
-            soon(in: begun + Self.frame - CACurrentMediaTime())
+        if more { return soon() }
+        // Once the map rests there should be a better picture than those of the way there.
+        var next = Double.infinity
+        if let better = state["due"] as? Double, better > 0 { next = better / 1000 }
+        if animated || (due && !draws) {
+            next = min(next, begun + Self.frame - CACurrentMediaTime())
         } else if news {
-            soon(in: rest)
+            next = min(next, rest)
         } else if lacking > 0, flying == 0 {
             // The network failed; the map knows when to ask again.
-            soon(in: 1)
+            next = min(next, 1)
         }
+        if next < .infinity { soon(in: next) }
     }
 
     private func draw(_ view: [Double], _ still: Bool, _ state: [String: Any]) {

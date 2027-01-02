@@ -254,7 +254,7 @@ test "the top of a pattern is on the right of its line" {
             let p = pen(boxed(0.0, 0.0, 20.0, 20.0))
             p.stroke(mut l, [at(from, 10.0), at(to, 10.0)], bloodmap.gfx.Stroke { half: 8.0, cap: .Butt, join: .Miter })
             for (x, d) in [(from, 0.0f64), (to, 20.0)] { l.path.push(bloodmap.gfx.Step { x, y: 10.0, d, row: 10.0, reach: 8.0 }) }
-            l.cmds.push(.Along { from: 0, to: l.mark(), steps: 0, end: 2, inv: bloodmap.gfx.IDENTITY, half: 8.0, blur: 0.0, strip: .Picture { texture: 0, src: bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: 1.0, h: 2.0 }, per: 1.0, ink: 0 }, opacity: 1.0 })
+            l.cmds.push(.Along { from: 0, to: l.mark(), steps: 0, end: 2, inv: bloodmap.gfx.IDENTITY, half: 8.0, blur: bloodmap.gfx.Fade { past: 0.0, over: 0.0 }, strip: .Picture { texture: 0, src: bloodmap.gfx.Texels { x: 0.0, y: 0.0, w: 1.0, h: 2.0 }, per: 1.0, ink: 0 }, opacity: 1.0 })
             let f = bloodmap.gfx.Renderer.draw(l, assets)
             assert f.px[4 * 20 + 10] == upper && f.px[16 * 20 + 10] == 0xff00ffff - (upper & 0xffffff)
         }

@@ -46,7 +46,9 @@ export class Card {
     this.most = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES)?.[0] ?? 0
     this.sharp = gl.getExtension('EXT_texture_filter_anisotropic')
     this.targets = []
+    /** Pictures drawn aside by their numbers, and the surface that they are drawn on before. */
     this.asides = new Map()
+    this.easel = undefined
     /** How many pictures there were. */
     this.turns = 0
     /** What says that the card is done, for every picture that it may still be at. */
@@ -195,11 +197,29 @@ export class Card {
     this.things.delete(id)
   }
 
-  /** Surfaces to draw on, and the pictures named, which have `levels` of smaller copies and what is drawn is copied to. */
-  #surface(width, height, depth, point, names, levels = 1) {
+  /** A picture to copy to what was drawn, with `levels` of smaller copies. */
+  #sheet(width, height, levels = 1) {
+    const { gl } = this
+    const texture = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, levels > 1 ? gl.LINEAR : gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    if (levels > 1 && this.sharp) gl.texParameterf(gl.TEXTURE_2D, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8)
+    const frame = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
+    return { texture, frame, width, height, last: this.turns }
+  }
+
+  /** Surfaces to draw on, with at most `most` samples a pixel, and the pictures named that what is drawn is copied to. */
+  #surface(width, height, depth, point, names, most = this.most) {
     const { gl } = this
     const wanted = this.samples
-    const samples = Math.min(wanted, this.most, levels > 1 && width * height > FINE ? 2 : wanted)
+    const samples = Math.min(wanted, this.most, most)
     const buffer = format => {
       const b = gl.createRenderbuffer()
       gl.bindRenderbuffer(gl.RENDERBUFFER, b)
@@ -210,21 +230,7 @@ export class Card {
     gl.bindFramebuffer(gl.FRAMEBUFFER, it.frame)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, it.color)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, it.depth)
-    for (const name of names) {
-      const texture = gl.createTexture()
-      gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, texture)
-      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, levels > 1 ? gl.LINEAR : gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-      if (levels > 1 && this.sharp) gl.texParameterf(gl.TEXTURE_2D, this.sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8)
-      const frame = gl.createFramebuffer()
-      gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
-      it[name] = { texture, frame }
-    }
+    for (const name of names) it[name] = this.#sheet(width, height)
     return it
   }
 
@@ -250,15 +256,26 @@ export class Card {
     return (this.targets[deep] = this.#surface(width, height, this.gl.DEPTH24_STENCIL8, this.gl.DEPTH_STENCIL_ATTACHMENT, ['drawn', 'under']))
   }
 
-  /** Somewhere to draw picture `id`, which has nothing that is nearer than anything else. */
+  /** Somewhere to draw picture `id`, which has nothing that is nearer than anything else, and the picture. */
   #aside(id, width, height) {
-    const have = this.asides.get(id)
-    if (have) have.last = this.turns
-    if (this.#fits(have, width, height)) return have
-    if (have) this.#forget(have)
-    const it = this.#surface(width, height, this.gl.STENCIL_INDEX8, this.gl.STENCIL_ATTACHMENT, ['drawn'], COPIES)
-    this.asides.set(id, it)
-    return it
+    const { gl } = this
+    if (!this.#fits(this.easel, width, height)) {
+      if (this.easel) this.#forget(this.easel)
+      this.easel = this.#surface(width, height, gl.STENCIL_INDEX8, gl.STENCIL_ATTACHMENT, [], width * height > FINE ? 2 : this.most)
+    }
+    this.easel.last = this.turns
+    let drawn = this.asides.get(id)
+    if (drawn?.width !== width || drawn.height !== height) {
+      if (drawn) this.#tear(drawn)
+      this.asides.set(id, (drawn = this.#sheet(width, height, COPIES)))
+    }
+    drawn.last = this.turns
+    return { frame: this.easel.frame, drawn }
+  }
+
+  #tear({ texture, frame }) {
+    this.gl.deleteTexture(texture)
+    this.gl.deleteFramebuffer(frame)
   }
 
   #forget(it) {
@@ -266,10 +283,7 @@ export class Card {
     gl.deleteFramebuffer(it.frame)
     gl.deleteRenderbuffer(it.color)
     gl.deleteRenderbuffer(it.depth)
-    for (const name of it.names) {
-      gl.deleteTexture(it[name].texture)
-      gl.deleteFramebuffer(it[name].frame)
-    }
+    for (const name of it.names) this.#tear(it[name])
   }
 
   /** Draws a picture of `wide` by `high` pixels. */
@@ -386,10 +400,13 @@ export class Card {
           box(a)
           i += 2
           break
-        case BIND:
-          bind(a, this.asides.get(b)?.drawn.texture ?? this.things.get(b).texture)
+        case BIND: {
+          const drawn = this.asides.get(b)
+          if (drawn) drawn.last = this.turns
+          bind(a, (drawn ?? this.things.get(b)).texture)
           i += 3
           break
+        }
         case BEGIN: {
           const target = this.#target(open.length + (aside ? WITHIN : 0), width, height)
           bound[0] = undefined
@@ -467,7 +484,8 @@ export class Card {
     }
     const idle = it => this.turns - it.last > IDLE
     this.targets.forEach((t, i) => { if (idle(t)) { this.#forget(t); delete this.targets[i] } })
-    for (const [id, t] of this.asides) if (idle(t)) { this.#forget(t); this.asides.delete(id) }
+    for (const [id, t] of this.asides) if (idle(t)) { this.#tear(t); this.asides.delete(id) }
+    if (this.easel && idle(this.easel)) { this.#forget(this.easel); this.easel = undefined }
     this.pending.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0))
     gl.flush()
   }
@@ -483,16 +501,18 @@ export class Card {
   get memory() {
     const { drawingBufferWidth: w, drawingBufferHeight: h } = this.gl
     // Every sample has a colour and how near it is, aside only a colour and a count, and then there is what came of them.
+    const sheets = [...this.asides.values()].reduce((n, t) => n + t.width * t.height * 5.4, 0)
     const picture = (w, h, samples, each, more) => w * h * (Math.max(samples, 1) * each + more)
     const all = (of, each, more) => of.reduce((n, t) => n + picture(t.width, t.height, t.samples, each, more), 0)
-    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all([...this.asides.values()], 5, 5.4)
+    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all(this.easel ? [this.easel] : [], 5, 0) + sheets
   }
 
   /** Gives everything back. */
   free() {
     for (const id of [...this.things.keys()]) this.drop(id)
-    for (const t of [this.screen, ...this.targets, ...this.asides.values()]) if (t) this.#forget(t)
-    this.screen = undefined
+    for (const t of [this.screen, this.easel, ...this.targets]) if (t) this.#forget(t)
+    for (const t of this.asides.values()) this.#tear(t)
+    this.screen = this.easel = undefined
     this.targets = []
     this.asides.clear()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()

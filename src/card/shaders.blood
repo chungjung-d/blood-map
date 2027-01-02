@@ -194,14 +194,18 @@ vec4 shade(float k) {
     float a = knot(low * 2 + 1).x, b = knot(high * 2 + 1).x;
     return mix(knot(low * 2), knot(high * 2), clamp((k - a) / max(b - a, 1e-12), 0.0, 1.0));
 }
-// How much of a pixel `per` wide is covered by what reaches `half_width` to both sides, `d` from its middle.
-float cover(float d, float half_width, float per) { return clamp((half_width - d) / per + 0.5, 0.0, 1.0) - clamp((-half_width - d) / per + 0.5, 0.0, 1.0); }
+// How much of a pixel `per` wide the line covers, `d` from its middle.
+// What is blurred fades over as much more as any edge does.
+float cover(float d, float per) {
+    if (blur > per * 0.4) return clamp((size.x + per * 0.5 - d) / (blur + per), 0.0, 1.0);
+    return clamp((size.x - d) / per + 0.5, 0.0, 1.0) - clamp((-size.x - d) / per + 0.5, 0.0, 1.0);
+}
 void main() {
     vec2 dx = dFdx(way.xy), dy = dFdy(way.xy);
     float s = way.y - size.z;
     float off = size.y > 0.0 ? abs(abs(s) - size.y) : abs(s);
     float across = length(vec2(dx.y, dy.y));
-    float full = cover(off, size.x, across);
+    float full = cover(off, across);
     bool first = way.x < -way.z;
     vec2 mine = first ? corner.xy : corner.zw;
     // How far beyond the end, which is on the line that goes half way around the corner.
@@ -211,7 +215,7 @@ void main() {
         if (S[3].x > 1.5 && past > 0.0) {
             float r = length(vec2(past, off));
             vec2 g = vec2(past, off) / r;
-            full = min(full, cover(r, size.x, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
+            full = min(full, cover(r, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
         } else full *= clamp((S[3].x > 0.5 ? size.x : 0.0) / ahead - past / ahead + 0.5, 0.0, 1.0);
     } else if (past > 0.0) {
         float slope = abs(mine.x);
@@ -223,7 +227,7 @@ void main() {
         else if (S[3].y > 1.5 && !shallow) {
             float r = max(length(vec2(past, s)), 1e-6);
             vec2 g = vec2(past, abs(s)) / r;
-            full = min(full, cover(size.y > 0.0 ? abs(r - size.y) : r, size.x, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
+            full = min(full, cover(size.y > 0.0 ? abs(r - size.y) : r, length(vec2(dx.x * g.x + dx.y * g.y, dy.x * g.x + dy.y * g.y))));
         } else if (!shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0)) {
             // Cut off straight.
             float half_sin = slope * half_cos;
@@ -245,13 +249,12 @@ void main() {
         }
         if (S[3].x > 1.5 && best < 0.0) {
             float r = length(vec2(best / page, off));
-            full = min(full, cover(r, size.x, max(across, ahead)));
+            full = min(full, cover(r, max(across, ahead)));
         } else full *= clamp(best / (ahead * page) + 0.5, 0.0, 1.0);
         // Too fine to tell apart they are as faint as they are sparse.
         float fine = smoothstep(0.35, 0.6, ahead * page / S[4].y);
         if (fine > 0.0) full = mix(full, whole * S[4].z, fine);
     }
-    if (blur > across * 0.4) full *= clamp((size.x - off) / blur, 0.0, 1.0);
     // Not any earlier: some cards lose count of the pixels next to those that are left out.
     if (full <= 0.0 || outside()) discard;
     ink = tint * (full * clear());
@@ -266,7 +269,9 @@ void main() {
 "#
 
 // What buildings look like: `S[1]` is the colour if they share it, `S[3]` the way to the light and how strong it is,
-// `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what it all adds up to.
+// `S[4]` its colour, `S[5]` that of what comes from everywhere, and `S[6]` what it all adds up to. The table says how high
+// they are at the top and at the base, the ground under them, and how far walls go on into that. `S[0].y` is the height
+// that the matrix is for, and `S[0].z` that of ground nobody knows.
 priv const SOLID: str = r#"
 flat out vec4 tint;
 out vec3 lit;
@@ -278,7 +283,7 @@ vec3 light(vec3 c, vec3 normal, float shade) {
     vec3 high = S[4].rgb * ((apart ? S[3].w : max(1.0 - bright + S[3].w, 1.0)) * facing * shade);
     return min(max((c + 0.03) * (low + high), 0.3 * (1.0 - S[4].rgb)), 1.0);
 }
-vec4 rise(vec2 p, float up) { return seen(ground(p) + S[2].xyz * up); }
+vec4 rise(vec2 p, vec4 tall, float up) { return seen(ground(p) + S[2].xyz * (up + (tall.z < -1.0e5 ? S[0].z : tall.z) - S[0].y)); }
 "#
 
 priv const WALL_VERTEX: str = r#"
@@ -301,7 +306,7 @@ void main() {
     lit = light(own.rgb, normal, shade);
     tint = vec4(own.a * S[6].z);
     on_tile = p;
-    gl_Position = tall.x > tall.y ? rise(p, top ? tall.x : tall.y) : vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = tall.x > tall.y ? rise(p, tall, top ? tall.x : tall.y - tall.w) : vec4(2.0, 2.0, 2.0, 1.0);
 }
 "#
 
@@ -316,7 +321,7 @@ void main() {
     lit = light(own.rgb, vec3(0.0, 0.0, 1.0), 1.0);
     tint = vec4(own.a * S[6].z);
     on_tile = at;
-    gl_Position = tall.x >= tall.y ? rise(at, tall.x) : vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = tall.x >= tall.y ? rise(at, tall, tall.x) : vec4(2.0, 2.0, 2.0, 1.0);
 }
 "#
 

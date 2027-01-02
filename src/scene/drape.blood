@@ -44,14 +44,15 @@ priv fn Stage.faces(s: Stage, p: bloodmap.tile.Pt, row: u64, north: bool) -> boo
     b.faces(bloodmap.tile.Pt { y: if north { -POLAR[row] } else { 1.0 + POLAR[row] }, ..p })
 }
 
-priv fn knot(s: Stage, p: bloodmap.tile.Pt, height: f64) -> bloodmap.gfx.Knot {
-    let (x, y, w) = s.put(p, height)
+/// A corner of the mesh at a device position, times its distance, and that.
+priv fn knot(at: (f64, f64, f64)) -> bloodmap.gfx.Knot {
+    let (x, y, w) = at
     if w < 0.03 { return bloodmap.gfx.Knot { x: 0.0, y: 0.0, z: 0.0, u: 0.0, v: 0.0, q: 0.0 } }
     bloodmap.gfx.Knot { x: (x / w).to_f32(), y: (y / w).to_f32(), z: (1.0 / w).to_f32(), u: 0.0, v: 0.0, q: 0.0 }
 }
 
-/// Looks at tile `t` of the mesh. A `rough` one is only good for finding out what of it is on screen.
-priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32, rough: bool) -> Tract {
+/// How near tile `t` is at its nearest.
+priv fn Stage.nearest(s: Stage, t: TileId) -> f64 {
     let k = 1.0 / std.f64.exp2(t.z.to_f64())
     let near = 1.0e9
     for i in 0..9u64 {
@@ -60,21 +61,86 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32, rough: boo
     }
     let foot = s.cam.foot()
     let (_, _, below) = s.put(bloodmap.tile.Pt { x: std.f64.clamp(foot.x, t.x.to_f64() * k, (t.x + 1).to_f64() * k), y: std.f64.clamp(foot.y, t.y.to_f64() * k, (t.y + 1).to_f64() * k) }, s.base)
-    near = std.f64.min(near, below)
-    let n = if rough && near >= 0.4 { std.num.min(cells(s, t.z, near), 16) } else { cells(s, t.z, near) }
-    let out = Tract { north: s.ball.is_some() && t.y == 0, south: s.ball.is_some() && (t.y + 1).to_f64() * k >= 1.0, side: n, at: [], knots: [], seen: [] }
-    // Right at the end of the world the picture has half an edge.
-    let edge = if s.ball.is_some() { std.f64.min(2.0 / s.cam.world(), 0.002) } else { 0.0 }
-    let tall: Vec<f64> = []
-    for j in 0..n + 1 {
+    std.f64.min(near, below)
+}
+
+/// The corners of `n` by `n` cells on a tile: where in the world its columns and rows are, and then, a row after the
+/// other, how high each corner is, and where on the screen.
+priv struct Grid { x: Vec<f64>, y: Vec<f64>, tall: Vec<f64>, knots: Vec<bloodmap.gfx.Knot> }
+
+/// With `exact` the edges are as high as those of its neighbours.
+priv fn Grid.new(w: World, s: Stage, t: TileId, n: u64, exact: bool) -> Grid {
+    let k = 1.0 / std.f64.exp2(t.z.to_f64())
+    let x = [(t.x.to_f64() + i.to_f64() / n.to_f64()) * k for i in 0..n + 1]
+    let y = [(t.y.to_f64() + i.to_f64() / n.to_f64()) * k for i in 0..n + 1]
+    let height: fn(Stage, World, f64, f64) -> f64 = { s, w, x, y => s.height(w, bloodmap.tile.Pt { x, y: std.f64.min(y, 0.999_999_999) }) }
+    let over: Option<(u64, f64)> = if s.land is .Some(l) { l.over(t) } else { .None }
+    let tall: Vec<f64> = if s.land.is_none() { Vec.filled((n + 1) * (n + 1), 0.0) } else if over is .Some((at, many)) {
+        let (u, v) = ((x[0] - std.f64.floor(x[0])) * many, y[0] * many)
+        w.dems[at].comb(u - std.f64.floor(u), v - std.f64.floor(v), many * k, n)
+    } else { [] }
+    if s.land is .Some(l) { for i in 0..tall.len() { tall[i] *= l.lift } }
+    if tall.is_empty() { for v in y { for u in x { tall.push(height(s, w, u, v)) } } } else if exact && over.is_some() {
         for i in 0..n + 1 {
-            let p = bloodmap.tile.Pt { x: (t.x.to_f64() + i.to_f64() / n.to_f64()) * k, y: (t.y.to_f64() + j.to_f64() / n.to_f64()) * k }
-            let h = s.height(w, bloodmap.tile.Pt { y: std.f64.min(p.y, 0.999_999_999), ..p })
-            out.at.push(bloodmap.tile.Pt { y: std.f64.clamp(p.y, edge, 1.0 - edge), ..p })
-            tall.push(h)
-            out.knots.push(knot(s, p, h))
+            tall[n * (n + 1) + i] = height(s, w, x[i], y[n])
+            tall[i * (n + 1) + n] = height(s, w, x[n], y[i])
         }
     }
+    let knots = [knot(p) for p in s.comb(x, y, tall)]
+    Grid { x, y, tall, knots }
+}
+
+/// Which cells of each row can be seen on a `width` by `height` screen: the first, and the one after the last.
+priv fn Grid.spans(g: Grid, width: f32, height: f32) -> Vec<(u64, u64)> {
+    let n = g.x.len() - 1
+    let shown: fn([bloodmap.gfx.Knot], u64, u64, f32, f32) -> bool = { all, i, row, width, height =>
+        let (a, b, c, d) = (all[i], all[i + 1], all[i + row + 1], all[i + row])
+        if a.z <= 0.0 || b.z <= 0.0 || c.z <= 0.0 || d.z <= 0.0 { return false }
+        if (c.x - a.x) * (d.y - b.y) - (d.x - b.x) * (c.y - a.y) <= 0.0 { return false }
+        if std.f32.max(std.f32.max(a.x, b.x), std.f32.max(c.x, d.x)) < 0.0 || std.f32.min(std.f32.min(a.x, b.x), std.f32.min(c.x, d.x)) > width { return false }
+        std.f32.max(std.f32.max(a.y, b.y), std.f32.max(c.y, d.y)) >= 0.0 && std.f32.min(std.f32.min(a.y, b.y), std.f32.min(c.y, d.y)) <= height
+    }
+    let out: Vec<(u64, u64)> = Vec.with_capacity(n)
+    let all = g.knots.view_of()
+    for j in 0..n {
+        let (from, to) = (0u64, n)
+        while from < to && !shown(all, j * (n + 1) + from, n + 1, width, height) { from += 1 }
+        while to > from && !shown(all, j * (n + 1) + to - 1, n + 1, width, height) { to -= 1 }
+        out.push((from, to))
+    }
+    out
+}
+
+/// The corners of what of it can be seen, down and across. Of every row only the ends matter, as the picture is at least
+/// as wide as what is between them.
+priv fn Grid.brim(g: Grid, width: f32, height: f32) -> Vec<bloodmap.tile.Pt> {
+    let spans = g.spans(width, height)
+    let n = spans.len()
+    let out: Vec<bloodmap.tile.Pt> = []
+    for j in 0..n + 1 {
+        let (from, to) = (n, 0u64)
+        for row in [j, j + 1] {
+            if row == 0 || row > n || spans[row - 1].0 == spans[row - 1].1 { continue }
+            from = std.num.min(from, spans[row - 1].0)
+            to = std.num.max(to, spans[row - 1].1)
+        }
+        if from >= to { continue }
+        for i in [from, to] { out.push(bloodmap.tile.Pt { x: g.x[i], y: g.y[j] }) }
+    }
+    out
+}
+
+/// Looks at tile `t` of the mesh, `n` cells to a side.
+priv fn patch(w: World, s: Stage, t: TileId, n: u64, width: f32, height: f32) -> Tract {
+    let k = 1.0 / std.f64.exp2(t.z.to_f64())
+    let grid = Grid.new(w, s, t, n, true)
+    let out = Tract { north: s.ball.is_some() && t.y == 0, south: s.ball.is_some() && (t.y + 1).to_f64() * k >= 1.0, side: n, at: [], knots: [], seen: grid.brim(width, height) }
+    // Right at the end of the world the picture has half an edge.
+    let edge = if s.ball.is_some() { std.f64.min(2.0 / s.cam.world(), 0.002) } else { 0.0 }
+    for p in mut out.seen { p.y = std.f64.clamp(p.y, edge, 1.0 - edge) }
+    for y in grid.y { for x in grid.x { out.at.push(bloodmap.tile.Pt { x, y: std.f64.clamp(y, edge, 1.0 - edge) }) } }
+    let tall = grid.tall
+    out.knots = grid.knots
     // The hems: along the top, the bottom, the left and the right.
     let drop = k * s.cam.world() / s.metre * 0.05
     for side in 0..4u64 {
@@ -87,7 +153,7 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32, rough: boo
             }
             let p = out.at[from]
             out.at.push(p)
-            out.knots.push(knot(s, p, tall[from] - drop))
+            out.knots.push(knot(s.put(p, tall[from] - drop)))
         }
     }
     // The world ends short of the poles, so there the ground goes on to them.
@@ -98,22 +164,8 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32, rough: boo
                 let from = pole * n * (n + 1) + i
                 let p = out.at[from]
                 out.at.push(p)
-                out.knots.push(knot(s, bloodmap.tile.Pt { y: if pole == 0 { -beyond } else { 1.0 + beyond }, ..p }, tall[from]))
+                out.knots.push(knot(s.put(bloodmap.tile.Pt { y: if pole == 0 { -beyond } else { 1.0 + beyond }, ..p }, tall[from])))
             }
-        }
-    }
-    let shown: Vec<bool> = Vec.filled(n * n, false)
-    for j in 0..n {
-        for i in 0..n {
-            let a = out.knots[j * (n + 1) + i]
-            let b = out.knots[j * (n + 1) + i + 1]
-            let c = out.knots[(j + 1) * (n + 1) + i + 1]
-            let d = out.knots[(j + 1) * (n + 1) + i]
-            if a.z <= 0.0 || b.z <= 0.0 || c.z <= 0.0 || d.z <= 0.0 { continue }
-            if (c.x - a.x) * (d.y - b.y) - (d.x - b.x) * (c.y - a.y) <= 0.0 { continue }
-            if std.f32.max(std.f32.max(a.x, b.x), std.f32.max(c.x, d.x)) < 0.0 || std.f32.min(std.f32.min(a.x, b.x), std.f32.min(c.x, d.x)) > width { continue }
-            if std.f32.max(std.f32.max(a.y, b.y), std.f32.max(c.y, d.y)) < 0.0 || std.f32.min(std.f32.min(a.y, b.y), std.f32.min(c.y, d.y)) > height { continue }
-            shown[j * n + i] = true
         }
     }
     // What shows of the way to a pole takes its colours from the edge of the map.
@@ -128,23 +180,46 @@ priv fn patch(w: World, s: Stage, t: TileId, width: f32, height: f32, rough: boo
             }
         }
     }
-    // Only the outline of what is on screen matters.
-    for j in 0..n {
-        for i in 0..n {
-            let at = j * n + i
-            if !shown[at] { continue }
-            if i > 0 && j > 0 && i + 1 < n && j + 1 < n && shown[at - 1] && shown[at + 1] && shown[at - n] && shown[at + n] { continue }
-            out.seen.push(out.at[j * (n + 1) + i])
-            out.seen.push(out.at[(j + 1) * (n + 1) + i + 1])
-            out.seen.push(out.at[j * (n + 1) + i + 1])
-            out.seen.push(out.at[(j + 1) * (n + 1) + i])
-        }
-    }
     out
 }
 
+/// The corners of the smallest shape without dents that has all of `points` in it. Wherever a camera has these on its
+/// picture, it has all of them.
+priv fn hull(move points: Vec<bloodmap.tile.Pt>) -> Vec<bloodmap.tile.Pt> {
+    points.sort_by { a, b => if a.y < b.y || (a.y == b.y && a.x < b.x) { .Less } else if a.x == b.x && a.y == b.y { .Equal } else { .Greater } }
+    hull_of(points.view_of())
+}
+
+/// The same for points that are in order already, down and then across.
+priv fn hull_of(points: [bloodmap.tile.Pt]) -> Vec<bloodmap.tile.Pt> {
+    let out: Vec<bloodmap.tile.Pt> = []
+    // There along one side and back along the other.
+    for back in [false, true] {
+        let from = out.len()
+        for i in 0..points.len() {
+            let p = points[if back { points.len() - 1 - i } else { i }]
+            while out.len() >= from + 2 {
+                let (a, b) = (out[out.len() - 2], out[out.len() - 1])
+                if (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0.0 { break }
+                let _ = out.try_pop()
+            }
+            out.push(p)
+        }
+        let _ = out.try_pop()
+    }
+    if out.is_empty() { [p for p in points] } else { out }
+}
+
+test "a hull is as large as what is in it" {
+    let all: Vec<bloodmap.tile.Pt> = []
+    for i in 0..25u64 { all.push(bloodmap.tile.Pt { x: (i % 5).to_f64(), y: (i / 5).to_f64() }) }
+    let four = hull(all.clone())
+    assert four.len() == 4 && [p.x + p.y * 10.0 for p in four] == [0.0, 40.0, 44.0, 4.0]
+    assert hull([all[3], all[3]]).len() > 0
+}
+
 /// The part of the picture that `mat` makes of `seen`, or `.None` when some of it is behind the camera.
-priv fn frame_of(mat: bloodmap.gfx.Mat3, seen: Vec<bloodmap.tile.Pt>) -> Option<bloodmap.gfx.Bounds> {
+fn frame_of(mat: bloodmap.gfx.Mat3, seen: Vec<bloodmap.tile.Pt>) -> Option<bloodmap.gfx.Bounds> {
     let b = bloodmap.gfx.Bounds { x0: 1.0e9, y0: 1.0e9, x1: -1.0e9, y1: -1.0e9 }
     for p in seen {
         if mat.w(p.x, p.y) < 0.12 { return .None }
@@ -156,10 +231,10 @@ priv fn frame_of(mat: bloodmap.gfx.Mat3, seen: Vec<bloodmap.tile.Pt>) -> Option<
 
 /// How the picture laid over the ground is taken: what of the world is on it, its camera, where world positions are on
 /// it, and how many pixels of it are needed.
-priv struct Framing { seen: bloodmap.tile.Box2, cam: Camera, ground: bloodmap.gfx.Mat3, wide: f64, tall: f64 }
+struct Framing { seen: bloodmap.tile.Box2, cam: Camera, ground: bloodmap.gfx.Mat3, wide: f64, tall: f64 }
 
-/// The best way to take it for a screen of `screen` pixels that shows `points`.
-priv fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64) -> Framing {
+/// The best way to take it for a screen of `screen` pixels that shows `points`, or at least their hull.
+fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64) -> Framing {
     let seen = bloodmap.tile.Box2.empty()
     for p in points { seen = seen.with(p) }
     // The less the picture leans, the better hillsides look, but the more there is to draw.
@@ -182,24 +257,59 @@ priv fn Stage.framing(s: Stage, points: Vec<bloodmap.tile.Pt>, screen: f64) -> F
     Framing { seen, cam: Camera { scale: best.scale * k, ..best }, ground, wide: wide * k + 2.0, tall: tall * k + 2.0 }
 }
 
-/// The ground for a graphics card, which makes the mesh of it by itself.
-struct Footing { seen: bloodmap.tile.Box2, cam: Camera, mat: bloodmap.gfx.Mat3, ground: bloodmap.card.Ground }
+/// Whether what stands on `ends`, from one height to the other, is on a `width` by `height` screen: all of it, none of it,
+/// or `.None` for only some, or perhaps some.
+priv fn Stage.holds(s: Stage, ends: Vec<bloodmap.tile.Pt>, tall: (f64, f64), width: f64, height: f64) -> Option<bool> {
+    // How many of its corners are off each side, and behind the camera.
+    let off = [0u64, 0, 0, 0, 0]
+    for p in ends {
+        for h in [tall.0, tall.1] {
+            let (x, y, w) = s.put(p, h)
+            if x < 0.0 { off[0] += 1 }
+            if x > width * w { off[1] += 1 }
+            if y < 0.0 { off[2] += 1 }
+            if y > height * w { off[3] += 1 }
+            if w < 0.03 { off[4] += 1 }
+        }
+    }
+    if off.all({ n => n == 0 }) { .Some(true) } else if off.any({ n => n == ends.len() * 2 }) { .Some(false) } else { .None }
+}
 
-/// The same as `World.drape` for a card that keeps `stock`. The picture has some more room than it needs, so that it does
-/// not have another size every time.
-fn World.footing(w: World, s: Stage, width: f64, height: f64, mut stock: Stock, mut out: bloodmap.card.Orders) -> Option<Footing> needs { std.tasks.Tasks } {
-    let tiles = s.mesh()
-    let points: Vec<bloodmap.tile.Pt> = []
-    for p in std.tasks.par_map_dynamic(tiles.view_of(), 1, { t => patch(w, s, t, width.to_f32(), height.to_f32(), true).seen }) { points.append_copy(p) }
-    if points.is_empty() { return .None }
-    let taken = s.framing(points, width * height)
+/// The corners of what `s` shows of the ground made of `tiles` on a `width` by `height` screen, and those of these tiles
+/// that it may show something of.
+fn World.outline(w: World, s: Stage, tiles: Vec<TileId>, width: f64, height: f64) -> (Vec<bloodmap.tile.Pt>, Vec<TileId>) needs { std.tasks.Tasks } {
+    let parts: Vec<Option<Vec<bloodmap.tile.Pt>>> = std.tasks.par_map_dynamic(tiles.view_of(), 4, { t =>
+        if s.ball.is_none() && s.land is .Some(l) && l.over(t) is .Some((at, _)) {
+            // Most tiles are on the screen with all they have, or not at all.
+            let k = 1.0 / std.f64.exp2(t.z.to_f64())
+            let (x, y) = (t.x.to_f64() * k, t.y.to_f64() * k)
+            let ends: Vec<bloodmap.tile.Pt> = [bloodmap.tile.Pt { x, y }, bloodmap.tile.Pt { x: x + k, y }, bloodmap.tile.Pt { x, y: y + k }, bloodmap.tile.Pt { x: x + k, y: y + k }]
+            if s.holds(ends, (w.dems[at].low * l.lift, w.dems[at].high * l.lift), width, height) is .Some(all) { return if all { .Some(ends) } else { .None } }
+        }
+        let near = s.nearest(t)
+        let n = if near >= 0.4 { std.num.min(cells(s, t.z, near), 16) } else { cells(s, t.z, near) }
+        // The way to a pole is not on any tile.
+        if s.ball.is_some() && (t.y == 0 || (t.y + 1).to_u64() == 1u64 << t.z) { return .Some(patch(w, s, t, n, width.to_f32(), height.to_f32()).seen) }
+        .Some(hull_of(Grid.new(w, s, t, n, false).brim(width.to_f32(), height.to_f32()).view_of()))
+    })
+    let out: Vec<bloodmap.tile.Pt> = []
+    let some: Vec<TileId> = []
+    for i in 0..tiles.len() {
+        let .Some(p) = parts[i] else { continue }
+        out.append_copy(p)
+        some.push(tiles[i])
+    }
+    (hull(out), some)
+}
+
+/// The same as `World.drape` for a card that keeps `stock` and makes the mesh of `tiles` by itself, which shows cloth `c`.
+fn World.footing(w: World, s: Stage, tiles: Vec<TileId>, c: Cloth, mut stock: Stock, mut out: bloodmap.card.Orders) -> bloodmap.card.Ground {
     let ball = s.ball ?? Ball.new(s.cam, 0.0)
     let g = ball.ground()
     let (at, ws) = (bloodmap.tile.place(s.cam.chart, s.cam.lng, s.cam.lat), s.cam.world())
-    g.cloth = taken.ground.after(bloodmap.gfx.Mat3 { a: 1.0 / ws, e: 1.0 / ws, c: at.x, f: at.y, ..bloodmap.gfx.IDENTITY })
-    let (wide, tall) = stock.room(taken.wide, taken.tall)
-    g.width = wide
-    g.height = tall
+    g.cloth = c.mat.after(bloodmap.gfx.Mat3 { a: 1.0 / ws, e: 1.0 / ws, c: at.x, f: at.y, ..bloodmap.gfx.IDENTITY })
+    g.width = c.room.0
+    g.height = c.room.1
     g.base = s.base * s.metre
     if s.land is .Some(l) { g.metre = s.metre * l.lift }
     for t in tiles {
@@ -230,17 +340,17 @@ fn World.footing(w: World, s: Stage, width: f64, height: f64, mut stock: Stock, 
             g.plots.push(one)
         }
     }
-    .Some(Footing { seen: taken.seen, cam: taken.cam, mat: taken.ground, ground: g })
+    g
 }
 
 /// The mesh of the ground `s` shows on a `width` by `height` screen. `.None` when there is none in view.
 pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape> needs { std.tasks.Tasks } {
     let tiles = s.mesh()
-    let patches = std.tasks.par_map_dynamic(tiles.view_of(), 1, { t => patch(w, s, t, width.to_f32(), height.to_f32(), false) })
+    let patches = std.tasks.par_map_dynamic(tiles.view_of(), 1, { t => patch(w, s, t, cells(s, t.z, s.nearest(t)), width.to_f32(), height.to_f32()) })
     let points: Vec<bloodmap.tile.Pt> = []
     for p in patches { points.append_copy(p.seen) }
     if points.is_empty() { return .None }
-    let taken = s.framing(points, width * height)
+    let taken = s.framing(hull(points), width * height)
     let (seen, ground, scale) = (taken.seen, taken.ground, taken.cam.scale)
     let cam = Camera { width: std.f64.max(std.f64.ceil(taken.wide / scale), 1.0).to_u64(), height: std.f64.max(std.f64.ceil(taken.tall / scale), 1.0).to_u64(), ..taken.cam }
     let out = Drape { knots: [], folds: [], seen, cam, ground }

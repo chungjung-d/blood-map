@@ -12,6 +12,8 @@ pub struct Land {
     priv levels: Vec<u64>
     /// How much higher everything is drawn than it is.
     pub lift: f64
+    /// The highest of it, as drawn.
+    priv peak: f64 = -1.0e9
 }
 
 priv fn packed_id(z: u64, x: u64, y: u64) -> u64 { (z << 58) | (x << 29) | y }
@@ -34,11 +36,46 @@ priv fn Land.tile(l: Land, p: bloodmap.tile.Pt) -> Option<(u64, f64, f64)> {
     if p.y < 0.0 || p.y >= 1.0 { return .None }
     let x = p.x - std.f64.floor(p.x)
     for z in l.levels {
-        let n = std.f64.exp2(z.to_f64())
+        let n = (1u64 << z).to_f64()
         let u = x * n
         let v = p.y * n
         if l.found.get_cloned(packed_id(z, u.to_u64(), v.to_u64())) is .Some(at) { return .Some((at, u - std.f64.floor(u), v - std.f64.floor(v))) }
     }
+    .None
+}
+
+/// A number that stays the same as long as the ground of the tile that `fit` is for, `side` units wide, does.
+fn Land.edition(l: Land, w: World, fit: Fit, side: f64) -> u64 {
+    let (x0, y0) = fit.to_world.apply(0.0, 0.0)
+    let (x1, y1) = fit.to_world.apply(side, side)
+    let round = std.f64.floor(x0 + 1.0e-12)
+    let all: u64 = 0
+    for key in l.found.keys() {
+        let k = 1.0 / std.f64.exp2((key >> 58).to_f64())
+        let (x, y) = (((key >> 29) & 0x1fff_ffff).to_f64() * k + round, (key & 0x1fff_ffff).to_f64() * k)
+        if x + k <= x0 || x >= x1 || y + k <= y0 || y >= y1 { continue }
+        let .Some(at) = l.found.get_cloned(key) else { continue }
+        // The order they come in says nothing.
+        all ^= scattered(w.assets.reliefs[at].edition)
+    }
+    all ^ scattered(std.f64.round(l.lift * 1000.0).to_u64() + 1)
+}
+
+/// Numbers next to each other become ones that have little to do with each other.
+priv fn scattered(v: u64) -> u64 {
+    let h = (v & 0x7fff_ffff) * 0x9e37_79b1
+    h ^ (h << 29) ^ (h >> 17)
+}
+
+/// The one tile of heights that counts all over `t`, and how many like it go around the world: most of the ground is
+/// asked for tile by tile, and this saves looking for it at each of its places. `.None` if there are several, or none.
+fn Land.over(l: Land, t: TileId) -> Option<(u64, f64)> {
+    let (x, y) = (t.column(), t.y.to_u64())
+    for key in l.found.keys() {
+        let z = key >> 58
+        if z > t.z && ((key >> 29) & 0x1fff_ffff) >> (z - t.z) == x && (key & 0x1fff_ffff) >> (z - t.z) == y { return .None }
+    }
+    for z in l.levels { if z <= t.z { if l.found.get_cloned(packed_id(z, x >> (t.z - z), y >> (t.z - z))) is .Some(at) { return .Some((at, (1u64 << z).to_f64())) } } }
     .None
 }
 
@@ -143,6 +180,35 @@ pub fn Ball.put(b: Ball, p: bloodmap.tile.Pt, up: f64) -> (f64, f64, f64) {
     let at = plus(b.middle, b.cast(r * dot(n, b.e) * k + (p.x - b.at.x) * b.world * flat, r * dot(n, b.s) * k + (p.y - b.at.y) * b.world * flat, (r * dot(n, b.u) - b.radius) * k + up * flat))
     (at.x, at.y, at.z)
 }
+
+/// The same for a grid of places that are `at.x` across and as many as there are of `at.y` down, a row after the other,
+/// `tall` being how high each is. What is the same all along a row or a column is worked out once.
+priv fn Ball.comb(b: Ball, x: Vec<f64>, y: Vec<f64>, tall: Vec<f64>, mut out: Vec<(f64, f64, f64)>) {
+    let k = b.round
+    let flat = 1.0 - k
+    let (east, pole, prime) = (b.along(V3 { x: 1.0, y: 0.0, z: 0.0 }), b.along(V3 { x: 0.0, y: 1.0, z: 0.0 }), b.along(V3 { x: 0.0, y: 0.0, z: 1.0 }))
+    let ways: Vec<(V3, V3)> = []
+    for v in x {
+        let (s, c) = std.f64.sin_cos((v - 0.5) * std.f64.TAU)
+        ways.push((plus(times(east, s * k), times(prime, c * k)), times(b.by_e, (v - b.at.x) * b.world * flat)))
+    }
+    let middle = plus(b.middle, times(b.by_u, -b.radius * k))
+    let at = 0u64
+    for v in y {
+        let (n, _, _) = on_sphere(bloodmap.tile.Pt { x: 0.5, y: v })
+        let (thin, north) = (n.z, times(pole, n.y * k))
+        let row = plus(middle, times(b.by_s, (v - b.at.y) * b.world * flat))
+        for (way, far) in ways {
+            let up = tall[at]
+            at += 1
+            let p = plus(plus(row, far), plus(times(plus(times(way, thin), north), b.radius + up), times(b.by_u, up * flat)))
+            out.push((p.x, p.y, p.z))
+        }
+    }
+}
+
+/// What a step along `n` is on the screen.
+priv fn Ball.along(b: Ball, n: V3) -> V3 { b.cast(dot(n, b.e), dot(n, b.s), dot(n, b.u)) }
 
 /// What `up` adds to that.
 pub fn Ball.lift(b: Ball, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
@@ -393,6 +459,7 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
     for p in w.found(s, covered_land(s, out)) {
         let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
         land.found.insert(packed_id(p.id.z, p.id.column(), p.id.y.to_u64()), at)
+        land.peak = std.f64.max(land.peak, w.dems[at].high * lift)
         if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
     }
     land.levels.sort_by { a, b => b.cmp(a) }
@@ -473,7 +540,16 @@ pub fn Stage.is_flat(s: Stage) -> bool { s.land.is_none() && s.ball.is_none() }
 pub fn Stage.height(s: Stage, w: World, p: bloodmap.tile.Pt) -> f64 { if s.land is .Some(l) { l.height(w, p) ?? s.unknown() } else { 0.0 } }
 
 /// The same where nothing is known of it.
-priv fn Stage.unknown(s: Stage) -> f64 { if s.aloft { 0.0 } else { s.base } }
+fn Stage.unknown(s: Stage) -> f64 { if s.aloft { 0.0 } else { s.base } }
+
+/// How high the ground is under a building with the outline `ring` on a tile that lies as `fit` says: that in the middle.
+/// Where it is not known it is far below anything.
+fn World.under(w: World, ring: [bloodmap.tile.Pt], fit: Fit, s: Stage) -> f64 {
+    let .Some(l) = s.land else { return 0.0 }
+    let b = bloodmap.tile.Box2.empty()
+    for q in ring { b = b.with(q) }
+    l.height(w, middle_of(fit, b)) ?? -1.0e6
+}
 
 /// World positions around `p` to device pixels at the height of the ground there, and what every
 /// metre above it adds to the last column.
@@ -492,6 +568,26 @@ pub fn Stage.put(s: Stage, p: bloodmap.tile.Pt, height: f64) -> (f64, f64, f64) 
     if s.ball is .Some(b) { return b.put(p, up * s.metre) }
     let g = s.ground
     (g.a * p.x + g.b * p.y + g.c + s.rise.x * up, g.d * p.x + g.e * p.y + g.f + s.rise.y * up, g.w(p.x, p.y) + s.rise.z * up)
+}
+
+/// The same for a grid of places, `x` across and `y` down, a row after the other, with the height of each.
+fn Stage.comb(s: Stage, x: Vec<f64>, y: Vec<f64>, heights: Vec<f64>) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = Vec.with_capacity(x.len() * y.len())
+    if s.ball is .Some(b) {
+        b.comb(x, y, [(h - s.base) * s.metre for h in heights], mut out)
+        return out
+    }
+    let g = s.ground
+    let at = 0u64
+    for v in y {
+        let (a, b, c) = (g.b * v + g.c, g.e * v + g.f, g.h * v + g.i)
+        for u in x {
+            let up = heights[at] - s.base
+            at += 1
+            out.push((a + g.a * u + s.rise.x * up, b + g.d * u + s.rise.y * up, c + g.g * u + s.rise.z * up))
+        }
+    }
+    out
 }
 
 /// World positions around `p` to device pixels, at `height` metres above sea level. Exact at `p`; on
@@ -526,9 +622,12 @@ pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
     let i = 1.0
     // Being just under the ground next to the point itself means nothing.
     let slack = 6.0 / s.metre
+    let peak = std.f64.max(land.peak, s.unknown())
     while i < steps {
         let t = i / steps * (i / steps)
         let line = from + (top - from) * t
+        // From here on up there is nothing in the way.
+        if line + slack >= peak && top >= from { break }
         if s.height(w, bloodmap.tile.Pt { x: p.x + dx * t, y: p.y + dy * t }) > line + slack { return true }
         i += 1.0
     }
@@ -789,6 +888,20 @@ test "a ball touches the map at the centre, and falls away from it" {
     assert close(u, r, 1.0e-4) && close(v, s, 1.0e-4)
     // The other side of the world is out of sight.
     assert b.faces(p) && !b.faces(bloodmap.tile.place(cam.chart, cam.lng + 180.0, -cam.lat))
+}
+
+test "places on a grid are where each of them is" {
+    for round in [0.0f64, 0.4, 1.0] {
+        let cam = Camera { lng: 126.978, lat: 37.5665, zoom: 3.0, bearing: 20.0, pitch: 40.0, width: 800, height: 600, scale: 2.0 }
+        let b = Ball.new(cam, round)
+        let (x, y, tall): (Vec<f64>, Vec<f64>, Vec<f64>) = ([0.7, 0.8, 0.9], [0.2, 0.4], [0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+        let all: Vec<(f64, f64, f64)> = []
+        b.comb(x, y, tall, mut all)
+        for i in 0..6u64 {
+            let p = b.put(bloodmap.tile.Pt { x: x[i % 3], y: y[i / 3] }, tall[i])
+            assert close(p.0, all[i].0, 1.0e-6) && close(p.1, all[i].1, 1.0e-6) && close(p.2, all[i].2, 1.0e-9)
+        }
+    }
 }
 
 test "a graphics card bends the map into the same ball" {

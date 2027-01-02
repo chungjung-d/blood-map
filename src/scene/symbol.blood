@@ -240,8 +240,10 @@ fn World.words_of(w: World, text: str, mut words: Set<str>) {
 }
 
 /// What the labels of the frame need that is not here yet: glyph ranges that are not in `loaded`, groups and words.
-pub fn World.letters(w: World, on: Stage, loaded: Set<GlyphRange>) -> Letters needs { std.tasks.Tasks } {
-    let shown = w.telling(w.shown(on.cam), on.cam)
+pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters needs { std.tasks.Tasks } {
+    let shown = w.telling(w.shown(from.cam), from.cam)
+    let on = from.clone()
+    w.lay_out(mut on, shown)
     let air = w.air(on)
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()

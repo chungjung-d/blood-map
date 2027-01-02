@@ -395,6 +395,9 @@ final class Painter {
         else if (news) work.postDelayed(turn, rest);
         // When the network fails, the map knows when to ask again.
         else if (lacking > 0 && flying == 0) work.postDelayed(turn, 1000);
+        // Once the map rests there should be a better picture than those of the way there.
+        double better = state.optDouble("due", 0);
+        if (better > 0) work.postDelayed(turn, (long) better + 1);
     }
 
     /** Notes what a picture took. */

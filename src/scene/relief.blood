@@ -13,7 +13,8 @@ priv struct Hill { how: str, azimuths: Vec<f64>, altitudes: Vec<f64>, shadows: V
 pub struct Tints { slopes: Map<u64, Slopes>, heights: Map<u64, (Worn, Vec<u32>)> }
 
 /// The colour for each slope under the light of `hill`, and what of it does not depend on where that comes from.
-struct Slopes { hill: Hill, steep: Vec<Steep>, inks: Vec<u32> }
+/// `next` is the light of the picture after that, where it turns with the camera.
+struct Slopes { hill: Hill, steep: Vec<Steep>, inks: Vec<u32>, next: Hill }
 
 /// Which way a slope faces, in half turns, and how much of the colours on its sides and of the one for steep ground it has.
 @derive(Copy)
@@ -153,15 +154,26 @@ priv fn Slopes.new(move hill: Hill, old: Option<Slopes>) -> Slopes needs { std.t
     let inks: Vec<u32> = Vec.with_capacity(n * n)
     if hill.how != "standard" {
         for row in std.tasks.par_map_dynamic(rows.view_of(), 8, { row => [bloodmap.gfx.packed(hill.shade(slope_at(i), slope_at(row))) for i in 0..n] }) { inks.append_copy(row) }
-        return Slopes { hill, steep: [], inks }
+        return Slopes { next: hill.clone(), hill, steep: [], inks }
     }
     let steep: Vec<Steep> = []
-    if old is .Some(o) && o.hill.how == hill.how && o.hill.strength == hill.strength { steep.append_copy(o.steep) } else {
+    if old is .Some(o) && o.fits(hill) { steep.append_copy(o.steep) } else {
         for row in std.tasks.par_map_dynamic(rows.view_of(), 8, { row => [hill.steep(slope_at(i), slope_at(row)) for i in 0..n] }) { steep.append_copy(row) }
     }
-    for s in steep { inks.push(bloodmap.gfx.packed(hill.light(s))) }
-    Slopes { hill, steep, inks }
+    Slopes { next: hill.clone(), inks: lit(hill, steep), hill, steep }
 }
+
+/// The colours that the light of `hill` gives to slopes.
+priv fn lit(hill: Hill, steep: Vec<Steep>) -> Vec<u32> needs { std.tasks.Tasks } {
+    let out: Vec<u32> = Vec.with_capacity(steep.len())
+    let n = bloodmap.gfx.SLOPES
+    let rows: Vec<u64> = [i for i in 0..steep.len() / n]
+    for row in std.tasks.par_map_dynamic(rows.view_of(), 32, { row => [bloodmap.gfx.packed(hill.light(steep[row * n + i])) for i in 0..n] }) { out.append_copy(row) }
+    out
+}
+
+/// Whether the light of `hill` changes nothing but the colours that the same slopes have.
+priv fn Slopes.fits(s: Slopes, hill: Hill) -> bool { hill.how == "standard" && s.hill.how == hill.how && s.hill.strength == hill.strength }
 
 /// Works out the colours of the layers `shown` that need tables of them, as far as they are new.
 fn World.tint(mut w: World, cam: Camera, shown: Vec<u64>) needs { std.tasks.Tasks } {
@@ -173,8 +185,11 @@ fn World.tint(mut w: World, cam: Camera, shown: Vec<u64>) needs { std.tasks.Task
                 let hill = Hill.of(Props.new(w.style.layers[i], w.moment(cam), w.nowhere), cam, w.nowhere)
                 if hill.strength <= 0.0 { continue }
                 let have = old.slopes.remove(serial)
-                let same = if have is .Some(h) { h.hill == hill } else { false }
-                w.tints.slopes.insert(serial, if same { have ?? Slopes.new(move hill, .None) } else { Slopes.new(move hill, have) })
+                // While the light turns, whoever needs its colours works them out; perhaps nobody does.
+                let good = if have is .Some(h) { h.hill == hill || (h.fits(hill) && h.next != hill) } else { false }
+                let it = if good { have ?? Slopes.new(hill.clone(), .None) } else { Slopes.new(hill.clone(), have) }
+                it.next = hill
+                w.tints.slopes.insert(serial, it)
             }
             .ColorRelief => {
                 let worn = w.worn(w.style.layers[i], ["color-relief-color"], cam)
@@ -194,7 +209,8 @@ pub fn hillshade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     let hill = Hill.of(props, shot.cam, w.nowhere)
     if hill.strength <= 0.0 { return }
     let lut = list.inks.len()
-    if w.tints.slopes.get_view(l.serial) is .Some(s) && s.hill == hill { list.inks.append_copy(s.inks) } else { list.inks.append_copy(Slopes.new(move hill, .None).inks) }
+    let have: Option<Vec<u32>> = if w.tints.slopes.get_view(l.serial) is .Some(s) { if s.hill == hill { .Some(s.inks.clone()) } else if s.fits(hill) { .Some(lit(hill, s.steep)) } else { .None } } else { .None }
+    list.inks.append_copy(have ?? Slopes.new(move hill, .None).inks)
     lay_tiles(w, l, props, shot, .Slope, lut, 1.0, mut list)
 }
 

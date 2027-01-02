@@ -196,7 +196,7 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
                 i += 4
             }
             bloodmap.card.ORDER_ASIDE => {
-                let s = c.surface(ASIDE | a.to_u64(), b.to_i32(), d.to_i32())?
+                let s = c.aside(a, b.to_i32(), d.to_i32())?
                 n.aside = .Some((n.on, n.mark))
                 n.turn_to(s)
                 i += 4
@@ -229,12 +229,17 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
     waste(WASTE)
     let idle: Vec<u64> = [k for (k, s) in c.surfaces.entries() if c.turns - s.last > IDLE]
     for k in idle { c.forget(k) }
+    let old: Vec<u32> = [id for (id, a) in c.asides.entries() if c.turns - a.last > IDLE]
+    for id in old { c.tear(id) }
     Gl.flush()
 }
 
 /// The texture of picture or table `id`, one that is drawn aside first.
-fn Card.texture(c: Card, id: u32) -> u32 fails { Trouble } {
-    if c.surfaces.get_cloned(ASIDE | id.to_u64()) is .Some(s) { return s.drawn.texture }
+fn Card.texture(mut c: Card, id: u32) -> u32 fails { Trouble } {
+    if c.asides.get_cloned(id) is .Some(a) {
+        c.asides.insert(id, Aside { last: c.turns, ..a })
+        return a.on.texture
+    }
     if c.things.get_cloned(id) is .Some(t) { return t.texture }
     fail Trouble { what: "nobody has picture $id" }
 }

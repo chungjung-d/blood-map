@@ -58,6 +58,10 @@ struct Sheet { texture: u32, frame: u32 }
 @derive(Copy)
 struct Surface { width: i32, height: i32, frame: u32, color: u32, depth: u32, drawn: Sheet, under: Option<Sheet>, samples: i32, last: u64 }
 
+/// A picture that was drawn aside.
+@derive(Copy)
+struct Aside { width: i32, height: i32, on: Sheet, last: u64 }
+
 /// The last picture upside down, for memory that has the first row first.
 @derive(Copy)
 struct Turned { width: i32, height: i32, on: Sheet }
@@ -74,7 +78,7 @@ const IDLE: u64 = 60
 const FINE: i64 = 4_000_000
 
 /// Which picture a surface is for: the one that is shown, the open groups on it from 1 on and those on a picture that is
-/// drawn aside from `WITHIN` on, and with `ASIDE` added those pictures.
+/// drawn aside from `WITHIN` on, and `ASIDE` that picture, whichever it is.
 const WITHIN: u64 = 16
 const ASIDE: u64 = 1 << 32
 
@@ -84,6 +88,8 @@ pub struct Card {
     programs: Vec<Option<Made>>
     things: Map<u32, Thing>
     surfaces: Map<u64, Surface>
+    /// The pictures that were drawn aside, by their numbers.
+    asides: Map<u32, Aside>
     turned: Option<Turned>
     /// A shape with no points, for programs that know theirs, and a picture of one pixel, for slots that nothing is in.
     empty: u32
@@ -129,7 +135,7 @@ pub fn Card.new(es: bool, samples: i32) -> Card needs { Gl } {
     // Some tell how far they would go, and then do not.
     if sharp[0] > 0 { Gl.texture_set(TEXTURE_2D, ANISOTROPY, 1) }
     if Gl.get_error() != 0 { sharp[0] = 0 }
-    Card { sources, programs, things: Map.new(), surfaces: Map.new(), turned: .None, empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
+    Card { sources, programs, things: Map.new(), surfaces: Map.new(), asides: Map.new(), turned: .None, empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), sharp: sharp[0], turns: 0 }
 }
 
 fn log_of(text: [u8], size: i32) -> str { std.text.from_utf8_lossy(text[0..std.num.clamp(size, 0, text.len().to_i32()).to_u64()]) }
@@ -281,7 +287,7 @@ fn Card.drop(mut c: Card, id: u32) needs { Gl } {
 /// Something to draw picture `key` on, which is made if it is not there. Only the pictures that are not drawn aside have
 /// a depth.
 fn Card.surface(mut c: Card, key: u64, width: i32, height: i32) -> Surface needs { Gl } fails { Trouble } {
-    let aside = key >= ASIDE
+    let aside = key == ASIDE
     let samples = if aside && width.to_i64() * height.to_i64() > FINE { std.num.min(c.samples, ENOUGH) } else { c.samples }
     if c.surfaces.get_cloned(key) is .Some(s) {
         if s.width == width && s.height == height && s.samples == samples {
@@ -303,10 +309,30 @@ fn Card.surface(mut c: Card, key: u64, width: i32, height: i32) -> Surface needs
     Gl.frame_store(FRAME, if aside { STENCIL_POINT } else { DEPTH_STENCIL_POINT }, STORE, s.depth)
     let status = Gl.frame_status(FRAME)
     if status != FRAME_COMPLETE { fail Trouble { what: "no room to draw $width by $height pixels (${status})" } }
-    s.drawn = c.sheet(width, height, if aside { COPIES } else { 1 })
+    if !aside { s.drawn = c.sheet(width, height, 1) }
     if key > 0 && !aside { s.under = .Some(c.sheet(width, height, 1)) }
     c.surfaces.insert(key, s)
     s
+}
+
+/// Something to draw picture `id` on that is laid over something else later. All of these are drawn on the same surface,
+/// and stay as pictures until they are drawn again.
+fn Card.aside(mut c: Card, id: u32, width: i32, height: i32) -> Surface needs { Gl } fails { Trouble } {
+    let s = c.surface(ASIDE, width, height)?
+    if c.asides.get_cloned(id) is .Some(a) {
+        if a.width == width && a.height == height { return Surface { drawn: a.on, ..s } }
+        c.tear(id)
+    }
+    let on = c.sheet(width, height, COPIES)
+    c.asides.insert(id, Aside { width, height, on, last: c.turns })
+    Surface { drawn: on, ..s }
+}
+
+fn Card.tear(mut c: Card, id: u32) needs { Gl } {
+    let gone: Option<Aside> = c.asides.remove(id)
+    let .Some(a) = gone else { return }
+    Gl.delete_frames(1, [a.on.frame])
+    Gl.delete_textures(1, [a.on.texture])
 }
 
 fn Card.sheet(c: Card, width: i32, height: i32, levels: i32) -> Sheet needs { Gl } {
@@ -346,6 +372,7 @@ pub fn Card.free(mut c: Card) needs { Gl } {
     c.clear()
     c.drop_turned()
     for key in c.surfaces.keys() { c.forget(key) }
+    for id in c.asides.keys() { c.tear(id) }
     for p in c.programs { if p is .Some(m) { Gl.delete_program(m.program) } }
     Gl.delete_arrays(1, [c.empty])
     Gl.delete_textures(1, [c.blank])

@@ -228,9 +228,11 @@ pub fn draw_loop(
         let .Some(c) = cam else { continue }
         let moving = now - moved < STILL
         let exact = if last is .Some(l) { l == c } else { false }
-        if exact && !stale && !restless && film > now {
-            // Nothing to do until somebody calls, or the next picture of a video or another try is due.
-            let t = std.f64.min(film, again ?? 1.0e18)
+        // What was drawn in a hurry is drawn well once the map rests.
+        let owing = if cards.is_empty() { 1.0e18 } else { cards[0].owing() ?? 1.0e18 }
+        if exact && !stale && !restless && film > now && owing > now {
+            // Nothing to do until somebody calls, or the next picture of a video, a better one or another try is due.
+            let t = std.f64.min(std.f64.min(film, owing), again ?? 1.0e18)
             if t < 1.0e18 { due = .Some(t) }
             continue
         }

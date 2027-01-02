@@ -446,7 +446,7 @@ pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
             let by = reach * s.fit.per_metre(feature.bounds)
             pen.scale = s.fit.device() / far
             if by * pen.scale < 0.7 || how.base.at(shot.cam.zoom, id.to_u64(), src) > reach { continue }
-            let finish = Finish { strip: .Ink(shot.fade(ink, far)), blur: by, opacity: 1.0, plain: false }
+            let finish = Finish { strip: .Ink(shot.fade(ink, far)), blur: bloodmap.gfx.Fade { past: 0.0, over: by }, opacity: 1.0, plain: false }
             for k in feature.parts.0..feature.parts.1 { lay_line(mut pen, mut part, src.part(k), bloodmap.gfx.Stroke { half: by, cap: .Butt, join: .Round }, [], finish) }
         }
         part

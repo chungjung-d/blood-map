@@ -6,8 +6,9 @@ namespace bloodmap.tile
 pub struct Dem {
     pub side: u64
     priv m: Vec<f32>
-    /// The lowest height.
+    /// The lowest and the highest of its own.
     pub low: f64 = 0.0
+    pub high: f64 = 0.0
     pub chart: bloodmap.style.Chart = .Mercator
 }
 
@@ -24,6 +25,7 @@ pub fn Dem.from_rgba(w: u64, h: u64, px: [u8], how: bloodmap.style.Heights) -> O
             let v = px[at].to_f64() * how.red + px[at + 1].to_f64() * how.green + px[at + 2].to_f64() * how.blue - how.base
             d.m[(y + 1) * (w + 2) + x + 1] = v.to_f32()
             d.low = if x + y == 0 { v } else { std.f64.min(d.low, v) }
+            d.high = if x + y == 0 { v } else { std.f64.max(d.high, v) }
         }
     }
     // Until a neighbour arrives its edge is a copy of ours.
@@ -60,6 +62,32 @@ pub fn Dem.sample(d: Dem, u: f64, v: f64) -> f64 {
     let top = d.at(i, k) * (1.0 - fx) + d.at(i + 1, k) * fx
     let low = d.at(i, k + 1) * (1.0 - fx) + d.at(i + 1, k + 1) * fx
     top * (1.0 - fy) + low * fy
+}
+
+/// The heights on a grid of `n` cells to a side, whose corner is at `u`, `v` and whose side is `span`, as `sample` has
+/// them: a row after the other, each with the place where it ends.
+pub fn Dem.comb(d: Dem, u: f64, v: f64, span: f64, n: u64) -> Vec<f64> {
+    let side = d.side.to_f64()
+    let wide = d.side + 2
+    // Between which samples it is, counting those of the border, and how far from the first to the second.
+    let spot: fn(f64, f64) -> (u64, f64) = { at, side =>
+        let x = std.f64.clamp(at * side - 0.5, -1.0, side - 0.001) + 1.0
+        let whole = std.f64.floor(x)
+        (whole.to_u64(), x - whole)
+    }
+    let across = [spot(u + span * i.to_f64() / n.to_f64(), side) for i in 0..n + 1]
+    let out: Vec<f64> = Vec.with_capacity((n + 1) * (n + 1))
+    for j in 0..n + 1 {
+        let (y, fy) = spot(v + span * j.to_f64() / n.to_f64(), side)
+        let top = d.m.view_of()[y * wide..(y + 1) * wide]
+        let low = d.m.view_of()[(y + 1) * wide..(y + 2) * wide]
+        for (x, fx) in across {
+            let (a, b) = (top[x].to_f64(), low[x].to_f64())
+            let c = a + (top[x + 1].to_f64() - a) * fx
+            out.push(c + (b + (low[x + 1].to_f64() - b) * fx - c) * fy)
+        }
+    }
+    out
 }
 
 /// How much steeper the ground is drawn at `zoom`, where it would hardly show otherwise, as a
@@ -114,7 +142,9 @@ test "heights come out of colours and meet at the border" {
     let .Some(a) = Dem.from_rgba(2, 2, [0, 100, 0, 255, 0, 110, 0, 255, 0, 120, 0, 255, 1, 0, 0, 255], how) else { fail std.Malformed { at: 0 } }
     let .Some(b) = Dem.from_rgba(2, 2, [0, 200, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255], how) else { fail std.Malformed { at: 0 } }
     assert a.at(0, 0) == 0.0 && a.at(1, 0) == 10.0 && a.at(1, 1) == 156.0 && a.at(2, 1) == 156.0
-    assert a.sample(0.5, 0.25) == 5.0
+    assert a.sample(0.5, 0.25) == 5.0 && a.low == 0.0 && a.high == 156.0
     a.border(b, 1, 0)
     assert a.at(2, 1) == 100.0 && a.at(-1, 0) == 0.0
+    let all = a.comb(0.25, 0.5, 0.5, 2)
+    for i in 0..9u64 { assert std.f64.abs(all[i] - a.sample(0.25 + (i % 3).to_f64() * 0.25, 0.5 + (i / 3).to_f64() * 0.25)) < 1.0e-6 }
 }
