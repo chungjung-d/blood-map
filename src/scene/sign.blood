@@ -6,6 +6,8 @@ namespace bloodmap.scene
 pub struct Sign {
     icon: Icon
     size: f64
+    /// The size that the room it takes is for: see `held_at`.
+    held: f64
     /// Which part of it is at the anchor, as `anchor_of` gives it.
     h: f64
     v: f64
@@ -23,11 +25,12 @@ pub struct Sign {
 }
 
 /// The same icon to go around `text`. Its size is that of what does not stretch then.
-pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, icon: Icon { ratio: s.icon.ratio / std.f64.max(s.size, 0.01), ..s.icon }, down: text.down, ..s } }
+pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, held: 1.0, icon: Icon { ratio: s.icon.ratio / std.f64.max(s.size, 0.01), ..s.icon }, down: text.down, ..s } }
 
 /// How the icons of a layer look, apart from which ones they are. What is the same for every feature is looked up once.
 pub struct Badge {
     size: Dial = Dial {}
+    held: Dial = Dial {}
     turn: Dial = Dial {}
     opacity: Dial = Dial {}
     halo: Dial = Dial {}
@@ -77,6 +80,7 @@ pub fn World.sign_of(w: World, d: Desk, names: Vec<str>, f: u64, src: bloodmap.t
     .Some(Sign {
         icon,
         size: k.size.at(zoom, f, src),
+        held: k.held.at(held_at(zoom), f, src),
         h,
         v,
         by: k.by ?? d.props.pair("icon-offset", f, src),
