@@ -1,7 +1,7 @@
 # Benchmarks
 
-blood-map draws on the CPU. This compares it, on a machine without a GPU, with the two renderers whose style
-language it reads: [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) 6.23.1 in headless Chrome, and
+blood-map draws on the GPU or on the CPU. This compares it, first on a machine without a GPU, with the two renderers
+whose style language it reads: [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) 6.23.1 in headless Chrome, and
 [MapLibre Native](https://github.com/maplibre/maplibre-native) 6.4.1, the engine behind map servers that make
 pictures. Both are written for GPUs. Without one they still work, because a driver carries out the GPU's commands
 on the CPU: SwiftShader, which Chrome brings along, and Mesa's llvmpipe.
@@ -49,20 +49,44 @@ All 180 runs were even. The machine was a runner of GitHub Actions with four vir
 
 ### With a GPU
 
-The same maps on an Apple M5 Pro, with blood-map on its 15 CPUs and GL JS both ways:
+Both on the GPU of an Apple M5 Pro, in Chrome 159. A GPU is at one picture while it is told the next, so these are the
+times of pictures that follow each other:
 
-| Map | blood-map, CPU | GL JS, no GPU | GL JS, GPU |
-| --- | --: | --: | --: |
-| Seoul, the whole centre | 3.3 (3.2–3.5) | 33.9 (32.8–37.0) · 10.3x | 3.6 (3.6–3.8) · 1.1x |
-| Seoul, streets | 5.8 (5.8–5.9) | 43.9 (43.2–44.8) · 7.5x | 4.5 (4.2–4.6) · 0.8x |
-| Seoul, tilted, with its buildings | 11.1 (10.8–12.4) | 87.9 (85.8–90.3) · 7.9x | 6.6 (6.1–8.6) · 0.6x |
-| 10,000 circles | 1.6 (1.5–1.6) | 14.3 (13.4–14.7) · 9.2x | 2.0 (1.5–2.4) · 1.3x |
-| 10,000 buildings | 5.1 (5.1–5.9) | 27.3 (26.9–27.9) · 5.3x | 1.7 (1.4–2.4) · 0.3x |
-| 100,000 buildings | 11.0 (10.4–12.2) | 62.6 (62.1–65.0) · 5.7x | 2.4 (1.3–3.1) · 0.2x |
+| Map | blood-map | GL JS |
+| --- | --: | --: |
+| Seoul, the whole centre | 1.37 (1.36–1.37) | 1.17 (1.16–1.18) · 0.9x |
+| Seoul, streets | 1.96 (1.95–2.06) | 1.64 (1.63–1.70) · 0.8x |
+| Seoul, tilted, with its buildings | 4.52 (4.51–4.62) | 3.74 (3.68–3.85) · 0.8x |
+| 10,000 circles | 0.43 (0.42–0.43) | 0.30 (0.28–0.32) · 0.7x |
+| 10,000 buildings | 0.56 (0.56–0.57) | 0.34 (0.33–0.36) · 0.6x |
+| 100,000 buildings | 1.52 (1.51–1.53) | 0.48 (0.46–0.48) · 0.3x |
 
-With a GPU, GL JS was quicker on four of the six maps, by up to 4.6 times with 100,000 buildings. blood-map was a
-little ahead on the other two. Other work was going on on this computer, and three of the 90 runs were uneven, all of
-them of GL JS.
+**GL JS was quicker on all six**: 1.2 times on the maps of Seoul, 3.2 times with 100,000 buildings. A screen that shows
+60 pictures a second leaves 16.7 ms for each.
+
+Until the first picture was finished, from when the style began to be read, with all data on the same computer:
+
+| Map | blood-map | GL JS |
+| --- | --: | --: |
+| Seoul, the whole centre | 124 | 216 |
+| Seoul, streets | 151 | 323 |
+| Seoul, tilted, with its buildings | 193 | 450 |
+| 10,000 circles | 41 | 102 |
+| 10,000 buildings | 71 | 171 |
+| 100,000 buildings | 1,130 | 824 |
+
+And the same computer without its GPU, with blood-map on its 15 CPUs and GL JS through SwiftShader:
+
+| Map | blood-map | GL JS |
+| --- | --: | --: |
+| Seoul, the whole centre | 2.91 (2.81–3.20) | 32.5 (32.2–33.3) · 11.2x |
+| Seoul, streets | 4.49 (4.42–4.82) | 43.9 (43.2–44.1) · 9.8x |
+| Seoul, tilted, with its buildings | 8.72 (8.51–9.13) | 85.4 (84.7–87.1) · 9.8x |
+| 10,000 circles | 1.29 (1.26–1.30) | 14.1 (14.1–14.8) · 10.9x |
+| 10,000 buildings | 4.48 (4.35–5.19) | 27.3 (27.0–28.0) · 6.1x |
+| 100,000 buildings | 9.71 (9.57–9.90) | 62.4 (60.1–63.1) · 6.4x |
+
+All 120 runs were even. Somebody was working on this computer meanwhile. blood-map was at `3130622`, on 2 January 2027.
 
 ### The same picture?
 
@@ -94,6 +118,9 @@ That is what a server pays for each picture of a place it has open, and what a w
 - **Warm.** Every renderer goes around once to load, compile and fill its caches. Only the second time counts.
 - **Back to back.** Frames follow each other without a pause. In one, a browser comes in with work of its own, and a
   GPU slows down to save power. Trying it out, either changed the times of GL JS by up to twice.
+- **On a GPU, in a row.** With a GPU most of what goes by until a single picture is done is waiting, not work. So there a
+  whole turn of thirty is drawn, then waited for, and divided by thirty. Ten such turns make a run, after three that do
+  not count, in which the browser makes the scripts of GL JS quick. Both draw in a page, on its own thread.
 - **Finished means finished.** GL commands only queue up. For GL JS the clock stops after a pixel has been read
   back, which waits for all of them. MapLibre Native and blood-map hand over the whole picture as bytes.
 - **Complete.** A run stops with an error if a tile, glyph or sprite was missing, since a frame that lacks something
@@ -113,7 +140,8 @@ That is what a server pays for each picture of a place it has open, and what a w
 - **Labels differ.** Where two collide, the renderers do not always keep the same one. That is most of the difference
   in the Seoul pictures.
 - **Edges differ.** blood-map smooths all edges. MapLibre does not smooth those of buildings, unless told to.
-- **A GPU changes everything.** These numbers say nothing about a computer that has one; see above for that.
+- **A GPU changes everything.** The numbers of the machine without one say nothing about a computer that has one, and
+  those of one GPU little about another.
 - **The machine is a shared one**, a standard runner of GitHub Actions. Ratios carry over to other machines better than
   milliseconds do.
 - **Six maps are not all maps.** Those tilted beyond 60 degrees are left out because MapLibre Native stops there, and
@@ -134,8 +162,9 @@ node programs/bench/compare/compare.mjs --bench bench/bench --maps bench/made-up
     --only circles-10000,buildings-10000,seoul-3d --out bench/results
 ```
 
-It needs Chrome and Node.js 24. `--gpu` adds GL JS on the GPU, and `--cpus 1,4` holds everything to that many CPUs,
-on Linux. MapLibre Native takes part on Linux, with `xvfb`.
+It needs Chrome and Node.js 24. `--gpu programs/embed/web` has both draw on the GPU as well, once `blood-map.wasm` is
+[built](../README.md#in-web-pages-and-in-apps) there. `--cpus 1,4` holds everything to that many CPUs, on Linux. MapLibre Native
+takes part on Linux, with `xvfb`.
 
 `bloodmap.bench.main` without arguments measures blood-map alone, with up to a million features. `BLOOD_THREADS=4`
 holds it to four threads.

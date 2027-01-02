@@ -155,8 +155,8 @@ mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#ge
 - **준비할 것이 없습니다.** 그래픽 드라이버도 가상 화면도 필요 없습니다.
 
 창이나 웹 페이지에서 움직이는 지도에 쓸 수 있고, 서버에서 지도 그림을 미리 만드는 용도로도 쓸 수 있습니다. GPU가 있으면
-이 지도 대부분에서 GL JS가 더 빠릅니다. 그 수치와 측정 방법, 한계는 [docs/benchmarks.md](docs/benchmarks.md)(영어)에
-있습니다.
+GL JS가 더 빠릅니다. 이 지도들에서는 1.2배, 건물 10만 개에서는 3.2배입니다. 그 수치와 측정 방법, 한계는
+[docs/benchmarks.md](docs/benchmarks.md)(영어)에 있습니다.
 
 <details>
 <summary><b>다른 지도와 더 많은 데이터</b></summary>
