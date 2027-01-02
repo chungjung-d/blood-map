@@ -1,0 +1,201 @@
+/// Where words end in scripts that do not put spaces between them, for hosts that do not know: servers, and Linux. Browsers,
+/// phones, Macs and Windows have dictionaries of their own, most of them the same one, ICU's.
+///
+/// A stretch of letters may be taken apart in many ways. Like ICU does, this goes from its beginning to its end, each time with
+/// the longest word that at least two others follow. Names have parts that are in no dictionary: they go on to the next place
+/// where a word may begin and one does.
+namespace bloodmap.script
+
+/// The words of one script, in order: `letters` has those of one word after the other, and word `i` begins at `starts[i]`.
+priv struct Words { first: u32, letters: Vec<u8>, starts: Vec<u32> }
+
+/// The words of every script that somebody has asked about.
+pub struct Lexicon { priv known: Vec<Words> }
+
+pub fn Lexicon.new() -> Lexicon { Lexicon { known: [] } }
+
+/// No list takes more than this once it is unpacked.
+const UNPACKED: u64 = 1 << 20
+
+/// After how many of `cps` a word ends, other than the last. Each of them has to be one that `runs_on`.
+pub fn Lexicon.ends(mut l: Lexicon, cps: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let from: u64 = 0
+    while from < cps.len() {
+        let of = block_of(cps[from])
+        let to = from
+        while to < cps.len() && block_of(cps[to]) == of { to += 1 }
+        if from > 0 { out.push(from.to_u32()) }
+        if of > 0 {
+            let at = l.known.find_index({ w => w.first == of })
+            if at.is_none() {
+                l.known.push(Words.of(of))
+                at = .Some(l.known.len() - 1)
+            }
+            if at is .Some(i) { l.known[i].take_apart(cps[from..to], from, mut out) }
+        }
+        from = to
+    }
+    out
+}
+
+/// The first character of the block that `c` is in, or 0 if there are no words of it.
+priv fn block_of(c: u32) -> u32 {
+    if c >= 0xe00 && c < 0xe80 { return 0xe00 }
+    if c >= 0xe80 && c < 0xf00 { return 0xe80 }
+    if c >= 0x1000 && c < 0x10a0 { return 0x1000 }
+    if c >= 0x1780 && c < 0x1800 { return 0x1780 }
+    0
+}
+
+priv fn Words.of(first: u32) -> Words {
+    let out = Words { first, letters: [], starts: [0] }
+    let list = if first == 0xe00 { THAI } else if first == 0xe80 { LAO } else if first == 0x1000 { BURMESE } else { KHMER }
+    let bytes: Option<Vec<u8>> = try unpacked_list(list)
+    let .Some(bytes) = move bytes else { return out }
+    let i: u64 = 0
+    while i < bytes.len() {
+        // So much of it is like the word before.
+        let same = bytes[i].to_u64() & 127
+        let before = if out.starts.len() > 1 { out.starts[out.starts.len() - 2].to_u64() } else { 0 }
+        for k in before..std.num.min(before + same, out.letters.len()) { out.letters.push(out.letters[k]) }
+        i += 1
+        while i < bytes.len() && bytes[i] < 128 {
+            out.letters.push(bytes[i])
+            i += 1
+        }
+        out.starts.push(out.letters.len().to_u32())
+    }
+    out
+}
+
+priv fn unpacked_list(list: str) -> Vec<u8> fails { std.Malformed, brotli.Error } { brotli.decompress(std.enc.base64_decode_vec(std.bytes.of_str(list.replace("\n", "")), .Standard)?, UNPACKED)? }
+
+priv fn Words.count(w: Words) -> u64 { w.starts.len() - 1 }
+
+/// The letter of word `i` that `k` others come before, plus 1, or 0 if it is not that long.
+priv fn Words.letter(w: Words, i: u64, k: u64) -> u32 {
+    let at = w.starts[i].to_u64() + k
+    if at < w.starts[i + 1].to_u64() { w.letters[at].to_u32() + 1 } else { 0 }
+}
+
+/// How long the words are that `t` begins with, the longest last, and how many letters of it some word begins with.
+priv fn Words.at(w: Words, t: [u32], mut out: Vec<u32>) -> u64 {
+    out.clear()
+    let (from, to) = (0u64, w.count())
+    for k in 0..t.len() {
+        let c = t[k] - w.first + 1
+        from = w.edge(from, to, k, c)
+        to = w.edge(from, to, k, c + 1)
+        if from == to { return k }
+        // The shortest of those that begin alike comes first.
+        if w.letter(from, k + 1) == 0 { out.push(k.to_u32() + 1) }
+    }
+    t.len()
+}
+
+/// The first of the words from `from` to before `to`, which are alike up to there, whose letter `k` is not before `c`.
+priv fn Words.edge(w: Words, from: u64, to: u64, k: u64, c: u32) -> u64 {
+    let (a, b) = (from, to)
+    while a < b {
+        let mid = (a + b) / 2
+        if w.letter(mid, k) < c { a = mid + 1 } else { b = mid }
+    }
+    a
+}
+
+/// What is shorter than this does not stand for itself if nothing known follows it.
+const SHORT: u64 = 3
+
+/// Adds where the words of `t` end, `before` letters of the text coming before it.
+priv fn Words.take_apart(w: Words, t: [u32], before: u64, mut out: Vec<u32>) {
+    let n = t.len()
+    // The words at every place, and how far something known goes on from there.
+    let at: Vec<Vec<u32>> = Vec.with_capacity(n + 1)
+    let reach: Vec<u64> = Vec.with_capacity(n + 1)
+    for i in 0..n {
+        let found: Vec<u32> = []
+        reach.push(w.at(t[i..], mut found))
+        at.push(move found)
+    }
+    let i: u64 = 0
+    while i < n {
+        let long = best(at, i, n)
+        let to = i + long
+        if to < n && long < SHORT && at[to].is_empty() && (long == 0 || reach[to] < SHORT) {
+            to += 1
+            while to < n && !(may_close(t[to - 1]) && may_open(t[to]) && !at[to].is_empty()) { to += 1 }
+        }
+        // In Thai and Lao the vowels that come first also hang on to their consonant, but to the next one.
+        while to < n && (stacks(t[to]) || (w.first >= 0x1000 && hangs_on(t[to]))) { to += 1 }
+        // Signs that say that a word is cut short, or said again, belong to it.
+        if to < n && at[to].is_empty() && t[to] == 0xe2f { to += 1 }
+        if to < n && at[to].is_empty() && t[to] == 0xe46 { to += 1 }
+        i = std.num.max(to, i + 1)
+        if i < n { out.push((before + i).to_u32()) }
+    }
+}
+
+/// How long the word is that best begins at `i`, `at` having all there are at any place before `n`.
+priv fn best(at: Vec<Vec<u32>>, i: u64, n: u64) -> u64 {
+    let here = at[i].view_of()
+    if here.is_empty() { return 0 }
+    let second: u64 = 0
+    for k in 0..here.len() {
+        let long = here[here.len() - 1 - k].to_u64()
+        let to = i + long
+        if to >= n { return long }
+        if at[to].is_empty() { continue }
+        for next in at[to] { if to + next.to_u64() >= n || !at[to + next.to_u64()].is_empty() { return long } }
+        if second == 0 { second = long }
+    }
+    if second > 0 { second } else { here[here.len() - 1].to_u64() }
+}
+
+/// Whether a word may begin with `c`.
+priv fn may_open(c: u32) -> bool {
+    (c >= 0xe01 && c <= 0xe2e) || (c >= 0xe40 && c <= 0xe44) || (c >= 0xe81 && c <= 0xeae) || (c >= 0xec0 && c <= 0xec4) || c == 0xedc || c == 0xedd || (c >= 0x1000 && c <= 0x102a) || (c >= 0x1780 && c <= 0x17b3)
+}
+
+/// Whether a word may end with `c`: not with a vowel that is written before its consonant, or with what calls for another one.
+priv fn may_close(c: u32) -> bool { !(c == 0xe31 || (c >= 0xe40 && c <= 0xe44) || (c >= 0xec0 && c <= 0xec4) || c == 0x17d2) }
+
+/// `text` with a stroke where a word ends.
+priv fn apart(mut l: Lexicon, text: str) -> str {
+    let cps: Vec<u32> = []
+    for c in text.chars() {
+        let cp: u32 = c
+        cps.push(cp)
+    }
+    let ends = l.ends(cps)
+    let out = ""
+    for i in 0..cps.len() {
+        if ends.contains(i.to_u32()) { out.push("|") }
+        push(mut out, cps[i])
+    }
+    out
+}
+
+test "words are found in scripts without spaces" {
+    let l = Lexicon.new()
+    // What browsers make of these: names in Thai, Lao, Burmese and Khmer, some of them with parts that are no words.
+    let all: Vec<str> = [
+        "โรง|พยาบาล|จุฬาลงกรณ์", "เรา|รัก|ตลาด|น้อย", "รถ|เช่า|เชียงใหม่", "ผัด|ไทยๆ|อร่อย", "กรุงเทพฯ|มหานคร", "ຮ້ານ|ອາຫານ|ເກົາຫລີ", "ບ້ານ|ສວນ",
+        "ရွှေတိဂုံ|ဘုရား", "ရန်|ကုန်|ဘူ|တာ|ကြီး", "កាត់សក់", "សាច់|កាប់",
+    ]
+    for text in all { assert apart(mut l, text.replace("|", "")) == text }
+    // Two scripts in a row, and one that there are no words of.
+    assert apart(mut l, "ตลาดບ້ານ") == "ตลาด|ບ້ານ" && l.ends([0xaa60, 0xaa61, 0xaa62]).is_empty() && l.known.len() == 4
+}
+
+test "the lists are in order" {
+    for first in [0xe00u32, 0xe80, 0x1000, 0x1780] {
+        let w = Words.of(first)
+        assert w.count() > 26_000
+        for i in 1..w.count() {
+            let k: u64 = 0
+            while w.letter(i - 1, k) == w.letter(i, k) { k += 1 }
+            assert w.letter(i - 1, k) < w.letter(i, k)
+        }
+    }
+}

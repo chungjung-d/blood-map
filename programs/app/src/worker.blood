@@ -365,13 +365,12 @@ pub fn hand_out(errands: std.sync.Channel<Errand>, jobs: std.sync.Channel<Job>, 
 priv fn is_writing(n: bloodmap.host.Need) -> bool { n.what is .Group(_) || n.what is .Words(_) || !n.fonts.is_empty() }
 
 /// Does `jobs` until there are no more.
-pub fn load_loop(jobs: std.sync.Channel<Job>, errands: std.sync.Channel<Errand>) needs { bloodmap.host.Files, std.tasks.Tasks, Mac, Windows } {
+pub fn load_loop(jobs: std.sync.Channel<Job>, errands: std.sync.Channel<Errand>) needs { bloodmap.host.Files, std.tasks.Tasks } {
     let fonts = bloodmap.host.Fonts.new()
     loop {
         let next: Option<Job> = try jobs.recv()
         let .Some(job) = move next else { return }
         let got = bloodmap.host.fetch(job.needs.view_of(), job.how, mut fonts)
-        for i in 0..got.len() { if job.needs[i].what is .Words(t) { got[i] = .Words(word_ends(t)) } }
         let _ = errands.send(.Done { needs: job.needs, got })
     }
 }
@@ -388,7 +387,6 @@ priv fn Start.engine(s: Start, bytes: [u8]) -> Result<bloodmap.host.Engine, str>
             e.hasty = true
             e.roams = true
             e.world.dressed = true
-            e.world.splits = knows_words()
             if s.globe { e.set_globe(true) }
             if s.markers > 0 { scatter(mut e, s.markers) }
             .Ok(move e)

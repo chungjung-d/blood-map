@@ -186,7 +186,7 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                     e.world.local = !p.pens
                     e.world.eastern = p.pens && p.eastern
                     e.world.indian = p.pens
-                    e.world.splits = p.pens
+                    e.world.splits = p.pens || bloodmap.host.KNOWS_WORDS
                     p.engine = .Some(move e)
                     p.trouble = ""
                 }
