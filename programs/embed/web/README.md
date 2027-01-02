@@ -59,6 +59,16 @@ await map.addImage('stop', 'stop.png', { pixelRatio: 2 })
 
 `map.setStyle` shows another style at the same place, by its address or as an object, which `style` takes as well.
 
+A style with mistakes is shown as well as can be. While you work on one, `strict: true` has the map refuse it instead, and say
+what is wrong by the style specification, and where:
+
+```js
+const map = new BloodMap(element, { style: 'style.json', strict: true })
+map.ready.catch(e => console.table(e.mistakes)) // [{ at: 'layers[3].paint.line-width', what: 'number expected, string found' }]
+```
+
+That loads 210 KB more. `mistakes(style)` from `blood-map/rules.mjs` gives the same list without a map, also in Node.
+
 `open` comes when the style is there, and again after `setStyle`. It also comes again if the map should ever break down:
 it then starts over by itself, where it was, and changes made in `open` are made again.
 
@@ -152,7 +162,8 @@ processor draws. Threads have to be able to load modules, which Firefox can sinc
 since 80.
 
 The browser itself reads the pictures of a map. `blood-map-files.wasm` does where a browser adds noise to what pages read, as
-some do against tracking, and it reads the font files of a style that has any. Other maps never load it.
+some do against tracking, and it reads the font files of a style that has any. `blood-map-rules.wasm` is for `strict`. Other maps
+load neither.
 
 ## With a bundler
 

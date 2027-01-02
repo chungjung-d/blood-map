@@ -1,0 +1,32 @@
+/// `bloodmap.rules`: what the style specification says is wrong with a style, as WebAssembly of its own that only who asks
+/// for it loads. A map shows what it can of a style without that.
+namespace bloodmap.rules
+
+/// What is wrong with the style `bytes`, as a list in JSON of `at`, where that is, and `what`. It is kept until
+/// `rules_bytes`, and 0 stands for there being no room for it.
+@export("rules_mistakes")
+pub fn rules_mistakes(bytes: [u8]) -> u64 {
+    let all: Vec<bloodmap.Value> = [bloodmap.Value.Object { keys: ["at", "what"], values: [.Str(m.at.clone()), .Str(m.what.clone())] } for m in bloodmap.style.mistakes(bytes)]
+    match std.hot.try_box_new_shared(std.bytes.of_str(bloodmap.Value.List(all).json())) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// How many bytes are kept as `h`.
+@export("rules_length")
+pub fn rules_length(h: u64) -> u32 {
+    let taken: Option<Vec<u8>> = std.hot.try_box_take<Vec<u8>>(h)
+    let .Some(bytes) = move taken else { return 0 }
+    let n = bytes.len().to_u32()
+    let _ = std.hot.try_box_put(h, move bytes)
+    n
+}
+
+/// Copies them out, and forgets them.
+@export("rules_bytes")
+pub fn rules_bytes(h: u64, mut out: [u8]) {
+    let taken: Option<Vec<u8>> = std.hot.try_box_take<Vec<u8>>(h)
+    if move taken is .Some(b) { let _ = out.copy_bytes(b) }
+    let _ = std.hot.try_box_drop<Vec<u8>>(h)
+}

@@ -72,6 +72,9 @@ class Map:
     A picture, or an answer, for which something could not be fetched in `timeout` seconds raises `IncompleteError`, unless
     `partial` is `True`. That a server says there is nothing, 404, is no reason: many do for tiles that are empty.
 
+    With `strict` a style that has any mistake, by the style specification, raises a `StyleError` that lists them. Without it
+    the map shows what it can of it, and `notes` tells of what it cannot.
+
     Any thread may use a map, and waits while another one does. `close` it, or use it in `with`, to have its memory back at
     once.
     """
@@ -93,9 +96,10 @@ class Map:
         partial: bool = False,
         timeout: float = 60.0,
         at_once: int = 12,
+        strict: bool = False,
     ) -> None:
         _library.pixels(width, height, scale)
-        options: dict[str, Any] = {"still": True, "clear": True, "scale": scale}
+        options: dict[str, Any] = {"still": True, "clear": True, "scale": scale, "strict": bool(strict)}
         for name, value in (("zoom", zoom), ("bearing", bearing), ("pitch", pitch), ("roll", roll)):
             if value is not None:
                 (options[name],) = _library.finite(value)

@@ -434,7 +434,7 @@ pub fn read_terrain(j: Option<view std.json.Value>) -> Option<(str, f64)> {
 }
 
 /// A range such as `U+26`, `U+0-7F` or `U+4??`.
-priv fn unicode_range(text: str) -> Option<(u32, u32)> {
+fn unicode_range(text: str) -> Option<(u32, u32)> {
     let bare = text.trim().replace("u+", "U+")
     if !bare.starts_with("U+") { return .None }
     let digits = bare.replace("U+", "")

@@ -33,6 +33,8 @@ pub fn map_abi() -> u32 { 1 }
 /// true for those that computers usually have. An entry can also be `{"url": "a.ttc", "index": 1, "bold": true,
 /// "script": "arab"}`. `map_asks` names them as `font:` and the file. Nothing in a style can bring about such an address.
 /// Not in WebAssembly, which reads no fonts.
+/// `strict`: true refuses a style with any mistake, and the `trouble` of `map_state` lists them. Without it they are in its
+/// `notes` as far as they change what there is to see. WebAssembly does not know `strict`: there `bloodmap.rules` tells of them.
 @export("map_new")
 pub fn map_new(url: [u8], options: [u8]) -> u64 {
     match std.hot.try_box_new_shared(Page.new(text_of(url), json_of(options))) {

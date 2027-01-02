@@ -144,4 +144,5 @@ be ended.
 
 **Errors.** `ErrStyle` is for styles and changes that cannot be used, `ErrClosed` for a map after `Close`, and `ErrLibrary` if the
 library is not there or something goes wrong in it: that map is gone then, and the others stay. `Notes` lists what in a style
-cannot be used and was left out.
+cannot be used and was left out. With `Options{Strict: true}` a style with any mistake is an `ErrStyle` that lists them all, which
+is for checking styles of your own before they go out.

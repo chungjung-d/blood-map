@@ -71,7 +71,9 @@ export class BloodMap extends EventTarget {
    * every address before it is fetched, and gives back what to fetch: another address, or `{ url, headers, credentials }`.
    * If `crossSourceCollisions` is `false`, labels and icons only make room for those of the same source.
    * `minZoom`, `maxZoom`, `maxPitch` and `maxBounds`, `[[west, south], [east, north]]`, say how far one can go. Nobody can
-   * move the map by hand if `interactive` is `false`, only the page can.
+   * move the map by hand if `interactive` is `false`, only the page can. If it is `strict`, a style with any mistake is not
+   * shown: `ready` is rejected, and the `mistakes` of that error are `[{ at, what }]`. That loads 210 KB more, and is for
+   * while one works on a style.
    * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `lngLat`), `trouble`, and `used`, what the map has
    * taken so far: `busy` milliseconds of its threads together, `memory` bytes, `files` with `bytes` of data, unpacked, how many
    * `threads` are at it, whether a graphics card draws it, `gpu`, and the bytes that it has of it, `gpuMemory`.
@@ -102,8 +104,7 @@ export class BloodMap extends EventTarget {
     this.reels = new Map()
     this.options = options
     this.breaks = 0
-    this.ready = this.#open()
-    this.ready.catch(e => this.#heard({ kind: 'trouble', what: e.message }))
+    this.#await(this.#open())
   }
 
   async #open() {
@@ -126,7 +127,7 @@ export class BloodMap extends EventTarget {
     }
     this.core = await load(this.module)
     if (this.gone) return this
-    const open = new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+    const open = this.#opening()
     this.#begin()
     this.watch = new ResizeObserver(() => this.#fit())
     this.watch.observe(this.box)
@@ -136,10 +137,47 @@ export class BloodMap extends EventTarget {
     return open
   }
 
+  /** Has `ready` be this, and the page told if that fails. */
+  #await(ready) {
+    this.ready = ready
+    ready.catch(e => this.#heard({ kind: 'trouble', what: e.message }))
+  }
+
+  /** Until the style is there, or is refused. */
+  #opening() {
+    return new Promise((done, fail) => {
+      this.addEventListener('open', () => done(this), { once: true })
+      this.refuse = fail
+    })
+  }
+
+  /** What is `coming` of the style, once that is known to have no mistake. With one the map ends, and nothing comes. */
+  async #judged(coming) {
+    const { worker } = this
+    let why
+    try {
+      const [{ mistakes }, style] = await Promise.all([import('./rules.mjs'), coming])
+      if (!style) throw new Error('The style could not be fetched')
+      // That there is none the thread says itself.
+      const found = style.status < 400 ? await mistakes(new Uint8Array(style.bytes)) : []
+      if (!found.length) return style
+      why = new Error([`The style has ${found.length} mistake${found.length > 1 ? 's' : ''}:`, ...found.slice(0, 20).map(m => (m.at ? `${m.at}: ${m.what}` : m.what)), ...(found.length > 20 ? ['…'] : [])].join('\n'))
+      why.mistakes = found
+    } catch (e) {
+      why = e
+    }
+    // By now there may be another style.
+    if (worker === this.worker && !this.gone) {
+      this.#end((this.dead = why.message))
+      this.refuse(why)
+    }
+    return new Promise(() => {})
+  }
+
   /** What there is at the address of the style. Nothing if the network fails, and then the thread asks for it. */
   async #fetchStyle() {
-    const { style, request } = this.options
-    if (typeof style !== 'string') return
+    const { style, request, strict } = this.options
+    if (typeof style !== 'string') return strict ? { bytes: new TextEncoder().encode(JSON.stringify(style)).buffer, status: 200 } : undefined
     try {
       // What a page names is next to the page for `fetch`, too.
       const to = (await request?.(beside(style))) ?? style
@@ -150,24 +188,27 @@ export class BloodMap extends EventTarget {
 
   /** Has the thread draw, where the map is by now. */
   #begin() {
-    const { style, center, zoom, bearing, pitch, gpu = true, request, localIdeographFontFamily: ideographs = 'sans-serif', crossSourceCollisions } = this.options
+    const { style, center, zoom, bearing, pitch, gpu = true, request, strict, localIdeographFontFamily: ideographs = 'sans-serif', crossSourceCollisions } = this.options
     this.began = performance.now()
     const worker = (this.worker = this.spare ?? thread('./worker.mjs', hire))
-    const coming = this.coming ?? this.#fetchStyle()
+    let coming = this.coming ?? this.#fetchStyle()
     this.spare = this.coming = undefined
     this.worker.onmessage = ({ data }) => this.#heard(data)
     // Later on the thread says itself when something is wrong.
     this.alive = this.there = false
     this.worker.onerror = e => this.alive || this.#broke(e.message ?? 'its thread could not be started')
     const canvas = DIRECT && gpu && this.breaks < 2 ? this.#surface() : undefined
+    const comes = typeof style === 'string' || !!strict
     this.worker.postMessage({
       kind: 'open', canvas, module: this.module, requests: !!request,
       // What a style of the page's own names is next to the page.
-      ...(typeof style === 'string' ? { url: beside(style), comes: true } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
+      url: typeof style === 'string' ? beside(style) : location.href.split('#')[0],
+      ...(comes ? { comes } : { style: JSON.stringify(style) }),
       options: { center, zoom, bearing, pitch, crossSourceCollisions, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
     }, canvas ? [canvas] : [])
-    if (typeof style === 'string') coming.then(it => worker.postMessage({ kind: 'style', ...it }, it ? [it.bytes] : []))
+    if (strict) coming = this.#judged(coming)
+    if (comes) coming.then(it => worker.postMessage({ kind: 'style', ...it }, it ? [it.bytes] : []))
     if (worker.wrong) worker.onerror(worker.wrong)
   }
 
@@ -247,7 +288,7 @@ export class BloodMap extends EventTarget {
     this.#end('there is another style now')
     this.breaks = 0
     this.dead = undefined
-    this.ready = new Promise(done => this.addEventListener('open', () => done(this), { once: true }))
+    this.#await(this.#opening())
     this.#begin()
     return this.ready
   }

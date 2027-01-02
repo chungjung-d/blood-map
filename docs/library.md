@@ -89,7 +89,8 @@ gives you nothing to free.
 **Mistakes.** After every call ask `blood_last_trap_code`, on the same thread. If it is not 0, something went wrong inside,
 `blood_last_trap_msg` says what, and the map may be gone: free it and open another one. A map that is not there, was freed
 or is in use elsewhere is no mistake but answers 0. Broken styles, tiles, fonts and pictures are neither: the map goes on
-without them, and `trouble` and `notes` of `map_state` tell.
+without them, and `trouble` and `notes` of `map_state` tell. With the option `"strict": true` a style with any mistake is refused,
+and `trouble` lists them all.
 
 **Threads.** Any thread may call, and maps do not get into each other's way. For the same map it is one call at a time; if a
 second one comes, it finds no map. Drawing is shared among as many threads as there are processors, for all maps together;

@@ -36,9 +36,18 @@ export interface BloodMapOptions extends Partial<View>, Limits {
   localIdeographFontFamily?: string | false
   /** With `false`, labels and icons only make room for those of the same source. `true` by default. */
   crossSourceCollisions?: boolean
+  /** With `true` a style with any mistake is not shown: `ready` is rejected with an error whose `mistakes` are `Mistake[]`.
+   * That loads 210 KB more, and is for while one works on a style. `false` by default. */
+  strict?: boolean
   /** Called with the address of everything that the map fetches, which is the style, sources, tiles, icons and letters.
    * Gives back what to fetch instead. */
   request?: (url: string) => Address | Promise<Address>
+}
+
+/** Something that is wrong with a style, and where, such as `layers[3].paint.line-width`. */
+export interface Mistake {
+  at: string
+  what: string
 }
 
 /** An address, or one with headers of its own, such as a key. Without `url` it stays what it was. */

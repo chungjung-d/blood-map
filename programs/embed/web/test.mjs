@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { files as reader } from './files.mjs'
 import { load, whole } from './map.mjs'
+import { rules } from './rules.mjs'
 
 const core = await load(await readFile(new URL('blood-map.wasm', import.meta.url)))
 const style = {
@@ -71,6 +72,12 @@ map.forget()
 assert.ok(count().length > 0)
 map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
 assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
+
+// What the style specification says about a style.
+const strict = await rules(await readFile(new URL('blood-map-rules.wasm', import.meta.url)))
+assert.deepEqual(strict.mistakes({ version: 8, sources: {}, layers: [] }), [])
+assert.deepEqual(strict.mistakes('{"version": 8, "sources": {}, "layers": [{ "id": "a", "type": "background", "paint": { "background-opacity": "half" } }]}').map(m => m.at), ['layers[0].paint.background-opacity'])
+for (const none of ['', '{', '[]', new Uint8Array([255, 254])]) assert.equal(strict.mistakes(none).length, 1)
 
 // Pictures come decoded: by what comes along for that here, and in browsers mostly by these themselves.
 const others = await reader(await readFile(new URL('blood-map-files.wasm', import.meta.url)))

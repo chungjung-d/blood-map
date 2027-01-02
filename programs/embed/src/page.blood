@@ -24,6 +24,8 @@ pub struct Page {
     named: Vec<bloodmap.font.Local>
     /// Whether nobody moves the map about, so that only what the view itself needs is worth loading.
     still: bool
+    /// Whether a style with any mistake is refused.
+    strict: bool
     /// Whether what no layer covers stays clear.
     clear: bool
     /// What the host has fetched and nobody has used yet: the bytes, or why there are none.
@@ -139,6 +141,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         apart: options.get_view("crossSourceCollisions") is .Some(.Bool(false))
         files: !BARE && (said(options, "fonts") || !named.is_empty())
         named
+        strict: said(options, "strict")
         still: said(options, "still")
         clear: said(options, "clear")
         here: Map.new()
@@ -167,6 +170,10 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
 
 /// Opens the style in `bytes`.
 priv fn Page.open(mut p: Page, bytes: [u8]) {
+    if !BARE && p.strict { if bloodmap.style.refusal(bytes) is .Some(why) {
+        p.trouble = "${p.url}: $why"
+        return
+    } }
     let read: Result<bloodmap.style.Style, bloodmap.style.Error> = try bloodmap.style.read(bytes)
     match move read {
         .Err(e) => { p.trouble = "${p.url}: ${e.message()}" }

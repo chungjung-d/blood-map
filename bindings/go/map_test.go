@@ -348,6 +348,19 @@ func TestBrokenStyles(t *testing.T) {
 	if _, err := Open(t.Context(), filepath.Dir(style), small); err == nil {
 		t.Error("a directory is no style")
 	}
+	// One with a mistake is shown without what that is about, unless the map is strict.
+	strict := small
+	strict.Strict = true
+	open(t, style, strict)
+	bad := []byte(`{"version": 8, "sources": {}, "layers": [{"id": "land", "type": "background", "paint": {"background-opacity": "half"}}]}`)
+	if m, err := New(bad, small); err != nil {
+		t.Error(err)
+	} else {
+		m.Close()
+	}
+	if _, err := New(bad, strict); !errors.Is(err, ErrStyle) || !strings.Contains(err.Error(), "layers[0].paint.background-opacity") {
+		t.Error(err)
+	}
 	// A bit here and there: what comes of it is a picture or an error, and no end of the program.
 	for at := 0; at < len(text); at += 23 {
 		hurt := bytes.Clone(text)

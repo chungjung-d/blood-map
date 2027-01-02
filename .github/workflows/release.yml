@@ -5,7 +5,7 @@ on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [programs/render/**, programs/app/**, programs/embed/src/**, programs/embed/web/**, programs/files/**, bindings/**, .github/scripts/**, .github/actions/**, .github/workflows/release.yml]
+    paths: [programs/render/**, programs/app/**, programs/embed/src/**, programs/embed/web/**, programs/files/**, programs/rules/**, bindings/**, .github/scripts/**, .github/actions/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:

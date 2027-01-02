@@ -95,7 +95,7 @@ const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) =
   // Names fade in.
   for (let end = performance.now() + 1000; performance.now() < end; await pause()) draw()
   draw()
-  const picture = canvas.toDataURL('image/png')
+  const shot = canvas.toDataURL('image/png')
   for (let i = 0; i < frames; i++) {
     turn(i)
     await whole()
@@ -115,7 +115,7 @@ const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) =
     if (k >= 0) all.push((performance.now() - t) / frames)
   }
   const info = ctx.getExtension('WEBGL_debug_renderer_info')
-  return { first, frames: all, missing, notes: map.state().notes.length, errors, picture, size: [ctx.drawingBufferWidth, ctx.drawingBufferHeight], gl: ctx.getParameter(info.UNMASKED_RENDERER_WEBGL) }
+  return { first, frames: all, missing, notes: map.state().notes.length, errors, picture: shot, size: [ctx.drawingBufferWidth, ctx.drawingBufferHeight], gl: ctx.getParameter(info.UNMASKED_RENDERER_WEBGL) }
 }, { WIDTH, HEIGHT, SCALE, TURN, frames: +frames })
 
 const { picture, ...rest } = got

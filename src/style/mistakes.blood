@@ -1,0 +1,592 @@
+/// Everything that is wrong with a style, by the style specification. Whoever shows a map makes the best of what there is; this
+/// is for telling whoever wrote it, and for those who would rather have no map than half of one.
+namespace bloodmap.style
+
+/// Something that is wrong: where that is, such as `layers[3].paint.line-width`, and what.
+pub struct Mistake { pub at: str, pub what: str }
+
+pub fn Mistake.text(m: Mistake) -> str { if m.at.is_empty() { m.what.clone() } else { "${m.at}: ${m.what}" } }
+
+/// What is wrong with the style in `text` in one message, and nothing if that is nothing. Of many mistakes it has the first
+/// twenty.
+pub fn refusal(text: [u8]) -> Option<str> {
+    let all = mistakes(text)
+    if all.is_empty() { return .None }
+    let some = [m.text() for m in all[..std.num.min(all.len(), 20)]]
+    .Some("${if all.len() == 1 { "1 mistake" } else { "${all.len()} mistakes" }}\n${std.text.join(some, "\n")}${if all.len() > 20 { "\n…" } else { "" }}")
+}
+
+/// What is wrong with the style in `text`, which is JSON.
+pub fn mistakes(text: [u8]) -> Vec<Mistake> {
+    let j: Option<std.json.Value> = try std.json.Value.parse_bytes(text)
+    let .Some(style) = move j else { return [Mistake { at: "", what: "not valid JSON" }] }
+    let read: Option<std.json.Value> = try std.json.Value.parse(RULES)
+    let .Some(rules) = move read else { return [] }
+    let out: Vec<Mistake> = []
+    let c = Check { rules, style }
+    if !c.style.is_object() { return [Mistake { at: "", what: wrong_kind("object", c.style) }] }
+    c.group("", c.style, "root", mut out)
+    if c.style.get_view("layers") is .Some(all) { if all.is_array() { c.layers(all, mut out) } }
+    if c.style.get_view("sources") is .Some(all) { if all is .Object { keys, values } { for i in 0..keys.len() { c.source("sources.${keys.get(i)}", values.get(i), mut out) } } }
+    out
+}
+
+/// The rules, and all of the style, parts of which refer to each other.
+priv struct Check { rules: std.json.Value, style: std.json.Value }
+
+priv fn say(mut out: Vec<Mistake>, at: str, move what: str) { out.push(Mistake { at: at.clone(), what }) }
+
+priv fn sort_of(j: std.json.Value) -> str {
+    if j.is_null() { "null" } else if j.is_bool() { "boolean" } else if j.as_str().is_some() { "string" } else if j.is_object() { "object" } else if j.is_array() { "array" } else { "number" }
+}
+
+priv fn wrong_kind(want: str, j: std.json.Value) -> str { "$want expected, ${sort_of(j)} found" }
+
+priv fn below(at: str, key: str) -> str { if at.is_empty() { key.clone() } else { "$at.$key" } }
+
+priv fn among(all: [str], name: str) -> bool { all.any({ a => a == name }) }
+
+priv fn flag(rule: std.json.Value, key: str) -> bool { rule.get_view(key).is_some() }
+
+/// The words in the list `key` of `rule`.
+priv fn listed(rule: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if rule.get_view(key) is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(v) { out.push(v.to_owned()) } } }
+    out
+}
+
+priv fn one_of(all: Vec<std.json.Value>) -> str { "expected one of [${std.text.join([v.as_str() ?? "$v" for v in all], ", ")}]" }
+
+/// Checks the object `j`, whose keys are those of group `name`.
+priv fn Check.group(c: Check, at: str, j: std.json.Value, name: str, mut out: Vec<Mistake>) {
+    let .Object { keys, values } = j else { return say(mut out, at, wrong_kind("object", j)) }
+    let .Some(g) = c.rules.get_view(name) else { return }
+    let property = name.starts_with("paint_") || name.starts_with("layout_") || name == "light" || name == "sky" || name == "projection"
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let v = values.get(i)
+        let here = below(at, key)
+        if key == "constants" && at.is_empty() {
+            say(mut out, here, "constants have been deprecated as of version 8")
+            continue
+        }
+        if g.get_view(key) is .Some(rule) {
+            if property { c.property(here, v, rule, name, mut out) } else { c.value(here, v, rule, mut out) }
+            continue
+        }
+        if key.ends_with("-transition") {
+            let of = key[0..key.len() - "-transition".len()]
+            if g.get_view(of) is .Some(rule) { if flag(rule, "glide") {
+                c.group(here, v, "transition", mut out)
+                continue
+            } }
+        }
+        // Editors keep things of their own beside the rest.
+        if !flag(g, "*") && name != "root" { say(mut out, here, "unknown property \"$key\"") }
+    }
+    if g is .Object { keys: wanted, values: rules } { for i in 0..wanted.len() {
+        if flag(rules.get(i), "r") && j.get_view(wanted.get(i)).is_none() { say(mut out, at, "missing required property \"${wanted.get(i)}\"") }
+    } }
+}
+
+/// Checks a value that stands for itself.
+priv fn Check.value(c: Check, at: str, j: std.json.Value, rule: std.json.Value, mut out: Vec<Mistake>) {
+    match text_of(rule, "t") {
+        "*" | "state" => ()
+        "string" | "resolvedImage" | "formatted" => { if j.as_str().is_none() { say(mut out, at, wrong_kind("string", j)) } else if at == "glyphs" { for part in ["{fontstack}", "{range}"] { if !(j.as_str() ?? "").contains(part) { say(mut out, at, "the address must have \"$part\" in it") } } } }
+        "boolean" => { if !j.is_bool() { say(mut out, at, wrong_kind("boolean", j)) } }
+        "number" => number(at, j, rule, mut out)
+        "enum" => {
+            let all = listed(rule, "v")
+            if !all.any({ v => "$v" == "$j" }) { say(mut out, at, "${one_of(all)}, $j found") }
+        }
+        "color" => color(at, j, mut out)
+        "array" => c.list(at, j, rule, mut out)
+        "numberArray" | "colorArray" => {
+            let numbers = text_of(rule, "t") == "numberArray"
+            if j.is_array() {
+                if j.len() == 0 { say(mut out, at, "array length at least 1 expected, length 0 found") }
+                for i in 0..j.len() { if j.at_view(i) is .Some(v) { if numbers { number("$at[$i]", v, rule, mut out) } else { color("$at[$i]", v, mut out) } } }
+            } else if numbers { number(at, j, rule, mut out) } else { color(at, j, mut out) }
+        }
+        "padding" => {
+            if !j.is_array() { return number(at, j, rule, mut out) }
+            if j.len() < 1 || j.len() > 4 { say(mut out, at, "padding takes 1 to 4 numbers, ${j.len()} found") }
+            for i in 0..j.len() { if j.at_view(i) is .Some(v) { number("$at[$i]", v, rule, mut out) } }
+        }
+        "variableAnchorOffsetCollection" => {
+            if !j.is_array() || j.len() == 0 || j.len() % 2 != 0 { return say(mut out, at, "a list with an anchor and an offset after the other expected") }
+            for i in 0..j.len() / 2 {
+                if j.at_view(i * 2) is .Some(v) { if c.rules.get_view("layout_symbol") is .Some(g) { if g.get_view("text-anchor") is .Some(r) { c.value("$at[${i * 2}]", v, r, mut out) } } }
+                if j.at_view(i * 2 + 1) is .Some(v) { numbers("$at[${i * 2 + 1}]", v, .Some(2), mut out) }
+            }
+        }
+        "projectionDefinition" => { if j.as_str().is_none() && !j.is_array() { say(mut out, at, wrong_kind("string", j)) } }
+        "light" | "sky" | "terrain" | "projection" | "transition" => c.group(at, j, text_of(rule, "t"), mut out)
+        "sources" => { if !j.is_object() { say(mut out, at, wrong_kind("object", j)) } }
+        "sprite" => sprite(at, j, mut out)
+        "fontFaces" => fonts(at, j, mut out)
+        "filter" => filter_at(at, j, false, mut out)
+        "promoteId" => {
+            let .Object { keys, values } = j else {
+                if j.as_str().is_none() { say(mut out, at, wrong_kind("string or object", j)) }
+                return
+            }
+            for i in 0..keys.len() { if values.get(i).as_str().is_none() { say(mut out, below(at, keys.get(i)), wrong_kind("string", values.get(i))) } }
+        }
+        _ => ()
+    }
+}
+
+priv fn number(at: str, j: std.json.Value, rule: std.json.Value, mut out: Vec<Mistake>) {
+    let .Some(x) = j.as_f64() else { return say(mut out, at, wrong_kind("number", j)) }
+    if rule.get_view("lo") is .Some(l) { if x < (l.as_f64() ?? x) { say(mut out, at, "$j is less than the minimum value $l") } }
+    if rule.get_view("hi") is .Some(h) { if x > (h.as_f64() ?? x) { say(mut out, at, "$j is greater than the maximum value $h") } }
+}
+
+priv fn color(at: str, j: std.json.Value, mut out: Vec<Mistake>) {
+    let .Some(s) = j.as_str() else { return say(mut out, at, wrong_kind("color", j)) }
+    if bloodmap.color.parse(s).is_none() { say(mut out, at, "color expected, $j found") }
+}
+
+priv fn numbers(at: str, j: std.json.Value, n: Option<u64>, mut out: Vec<Mistake>) {
+    if !j.is_array() { return say(mut out, at, wrong_kind("array", j)) }
+    if n is .Some(want) { if j.len() != want { return say(mut out, at, "array length $want expected, length ${j.len()} found") } }
+    for i in 0..j.len() { if j.at_view(i) is .Some(v) { if v.as_f64().is_none() { say(mut out, "$at[$i]", wrong_kind("number", v)) } } }
+}
+
+/// Checks an array: how long it is, and what is in it.
+priv fn Check.list(c: Check, at: str, j: std.json.Value, rule: std.json.Value, mut out: Vec<Mistake>) {
+    if !j.is_array() { return say(mut out, at, wrong_kind("array", j)) }
+    if rule.get_view("n") is .Some(n) { if j.len() != (n.as_f64() ?? 0.0).to_u64() { return say(mut out, at, "array length $n expected, length ${j.len()} found") } }
+    let each = text_of(rule, "e")
+    if each == "layer" { return }
+    for i in 0..j.len() {
+        let .Some(v) = j.at_view(i) else { continue }
+        let here = "$at[$i]"
+        match each {
+            "string" => { if v.as_str().is_none() { say(mut out, here, wrong_kind("string", v)) } }
+            "number" => number(here, v, rule, mut out)
+            "enum" => {
+                let all = listed(rule, "v")
+                if !all.any({ x => "$x" == "$v" }) { say(mut out, here, "${one_of(all)}, $v found") }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn sprite(at: str, j: std.json.Value, mut out: Vec<Mistake>) {
+    if j.as_str().is_some() { return }
+    if !j.is_array() { return say(mut out, at, wrong_kind("string or array", j)) }
+    let seen: Set<str> = Set.new()
+    for i in 0..j.len() {
+        let .Some(one) = j.at_view(i) else { continue }
+        let here = "$at[$i]"
+        if !one.is_object() {
+            say(mut out, here, wrong_kind("object", one))
+            continue
+        }
+        for key in ["id", "url"] { if one.get_view(key) is .Some(v) { if v.as_str().is_none() { say(mut out, "$here.$key", wrong_kind("string", v)) } } else { say(mut out, here, "missing required property \"$key\"") } }
+        if !seen.insert(text_of(one, "id")) { say(mut out, "$here.id", "another sprite has this id") }
+    }
+}
+
+priv fn fonts(at: str, j: std.json.Value, mut out: Vec<Mistake>) {
+    let .Object { keys, values } = j else { return say(mut out, at, wrong_kind("object", j)) }
+    for i in 0..keys.len() {
+        let v = values.get(i)
+        let here = below(at, keys.get(i))
+        if v.as_str().is_some() { continue }
+        if !v.is_array() {
+            say(mut out, here, wrong_kind("string or array", v))
+            continue
+        }
+        for k in 0..v.len() {
+            let .Some(f) = v.at_view(k) else { continue }
+            let .Object { keys: parts, values: _ } = f else {
+                say(mut out, "$here[$k]", wrong_kind("object", f))
+                continue
+            }
+            if f.get_view("url").is_none() { say(mut out, "$here[$k]", "missing required property \"url\"") }
+            for n in 0..parts.len() { if parts.get(n) != "url" && parts.get(n) != "unicode-range" { say(mut out, "$here[$k]", "unknown property \"${parts.get(n)}\"") } }
+            if f.get_view("unicode-range") is .Some(all) { for n in 0..all.len() { if all.at_view(n) is .Some(r) { if unicode_range(r.as_str() ?? "").is_none() { say(mut out, "$here[$k].unicode-range[$n]", "not a range of characters like \"U+26\", \"U+0-10FFFF\" or \"U+4??\"") } } } }
+        }
+    }
+}
+
+/// The kind of value that `rule` asks an expression for.
+priv fn kind_wanted(rule: std.json.Value) -> Kind {
+    match text_of(rule, "t") {
+        "number" => Kind { base: .Number }
+        "string" | "enum" => Kind { base: .String }
+        "boolean" => Kind { base: .Boolean }
+        "color" => Kind { base: .Color }
+        "formatted" => Kind { base: .Formatted }
+        "resolvedImage" => Kind { base: .Image }
+        "array" => Kind { base: .Array, each: if text_of(rule, "e") == "number" { .Number } else { .String }, n: if rule.get_view("n") is .Some(n) { .Some((n.as_f64() ?? 0.0).to_u64()) } else { .None } }
+        _ => Kind { base: .Any }
+    }
+}
+
+priv const DATA: [str; 7] = ["get", "has", "id", "properties", "geometry-type", "within", "distance"]
+priv const CAMERA: [str; 3] = ["pitch", "bearing", "distance-from-camera"]
+
+/// Checks a property of a layer, of the light or of the sky: a value, an expression or what came before expressions.
+priv fn Check.property(c: Check, at: str, j: std.json.Value, rule: std.json.Value, group: str, mut out: Vec<Mistake>) {
+    let (sees, data) = (text_of(rule, "sees"), flag(rule, "data"))
+    if j.is_object() && text_of(rule, "t") != "state" {
+        c.by_stops(at, j, rule, mut out)
+        return
+    }
+    if !is_call(j) { return c.value(at, j, rule, mut out) }
+    // A list of fonts or anchors looks like a call when the first of them is called like one.
+    if text_of(rule, "t") == "enum" && sees.is_empty() { return c.value(at, j, rule, mut out) }
+    if CAMERA.any({ k => uses(j, k) }) { return say(mut out, at, "\"pitch\", \"bearing\" and \"distance-from-camera\" are only for the filters of symbol layers") }
+    if mixed(at, j, mut out) { return }
+    if flaw_of(j, .Some(kind_wanted(rule)), .Property) is .Some(what) { return say(mut out, at, what) }
+    if !flag(rule, "ramp") && ["heatmap-density", "line-progress", "elevation"].any({ k => uses(j, k) }) && !flag(rule, "data") { return say(mut out, at, "only a ramp of colors can depend on this") }
+    if group.starts_with("layout_") && uses(j, "feature-state") { return say(mut out, at, "\"feature-state\" cannot be used in layout properties") }
+    if (DATA.any({ k => uses(j, k) }) || uses(j, "feature-state")) && !data { return say(mut out, at, "expressions that depend on data are not supported here") }
+    if uses(j, "zoom") && !sees.contains("zoom") { return say(mut out, at, "expressions that depend on the zoom level are not supported here") }
+    if at.ends_with("text-font") && !fonts_are_known(j) { say(mut out, at, "the fonts that can come of the expression have to be written out in it") }
+}
+
+/// Whether every font that `j` can give is a list that is written out.
+priv fn fonts_are_known(j: std.json.Value) -> bool {
+    if !j.is_array() { return false }
+    let n = j.len()
+    let at: Vec<u64> = match head_of(j) {
+        "literal" => return true
+        "step" => [i for i in 2..n if i % 2 == 0]
+        "match" => [i for i in 3..n if i % 2 == 1 || i + 1 == n]
+        "case" => [i for i in 2..n if i % 2 == 0 || i + 1 == n]
+        "coalesce" => [i for i in 1..n]
+        "let" => [n - 1]
+        "array" => [n - 1]
+        _ => return false
+    }
+    at.all({ i => if j.at_view(i) is .Some(v) { fonts_are_known(v) } else { true } })
+}
+
+/// Checks a function by stops, which came before expressions.
+priv fn Check.by_stops(c: Check, at: str, j: std.json.Value, rule: std.json.Value, mut out: Vec<Mistake>) {
+    let .Object { keys, values } = j else { return }
+    let (kind, sees, data) = (text_of(j, "type"), text_of(rule, "sees"), flag(rule, "data"))
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let v = values.get(i)
+        let here = below(at, key)
+        match key {
+            "type" => { if !among(["identity", "exponential", "interval", "categorical"][..], v.as_str() ?? "") { say(mut out, here, "expected one of [identity, exponential, interval, categorical], $v found") } }
+            "property" | "colorSpace" => { if v.as_str().is_none() { say(mut out, here, wrong_kind("string", v)) } }
+            "base" => { if v.as_f64().is_none() { say(mut out, here, wrong_kind("number", v)) } }
+            "default" => c.value(here, v, rule, mut out)
+            "stops" => ()
+            _ => say(mut out, at, "unknown property \"$key\"")
+        }
+    }
+    let of_data = j.get_view("property").is_some()
+    if kind == "identity" {
+        if j.get_view("stops").is_some() { say(mut out, "$at.stops", "an identity function has no \"stops\"") }
+        if !of_data { say(mut out, at, "missing required property \"property\"") }
+        if at.ends_with("text-font") { say(mut out, at, "fonts cannot come from an identity function") }
+        return
+    }
+    let .Some(stops) = j.get_view("stops") else { return say(mut out, at, "missing required property \"stops\"") }
+    if !stops.is_array() { return say(mut out, "$at.stops", wrong_kind("array", stops)) }
+    if stops.len() == 0 { return say(mut out, "$at.stops", "there must be at least one stop") }
+    if kind == "exponential" && !flag(rule, "mix") { say(mut out, at, "exponential functions are not supported here") }
+    // Those of the zoom and of the data have both in every stop.
+    let both = if stops.at_view(0) is .Some(s) { if s.at_view(0) is .Some(x) { x.is_object() } else { false } } else { false }
+    if (both || (kind == "categorical" || kind == "interval" && both)) && !of_data { say(mut out, at, "missing required property \"property\"") }
+    if (!of_data || both) && !sees.is_empty() && !sees.contains("zoom") { say(mut out, at, "functions of the zoom level are not supported here") }
+    if of_data && !data { say(mut out, at, "functions of data are not supported here") }
+    let (last_zoom, last): (f64, Option<std.json.Value>) = (-1.0e300, .None)
+    let seen: Set<str> = Set.new()
+    for i in 0..stops.len() {
+        let .Some(s) = stops.at_view(i) else { continue }
+        let here = "$at.stops[$i]"
+        if !s.is_array() {
+            say(mut out, here, wrong_kind("array", s))
+            continue
+        }
+        if s.len() != 2 {
+            say(mut out, here, "array length 2 expected, length ${s.len()} found")
+            continue
+        }
+        let .Some(x) = s.at_view(0) else { continue }
+        let .Some(y) = s.at_view(1) else { continue }
+        let place = "$here[0]"
+        if both {
+            let .Object { keys: inner, values: _ } = x else {
+                say(mut out, here, wrong_kind("object", x))
+                continue
+            }
+            for k in 0..inner.len() { if inner.get(k) != "zoom" && inner.get(k) != "value" { say(mut out, place, "unknown property \"${inner.get(k)}\"") } }
+            let .Some(z) = x.get_view("zoom") else {
+                say(mut out, here, "the zoom level of the stop is missing")
+                continue
+            }
+            let .Some(v) = x.get_view("value") else {
+                say(mut out, here, "the value of the stop is missing")
+                continue
+            }
+            if z.as_f64() is .Some(at_zoom) {
+                if at_zoom < last_zoom { say(mut out, here, "the zoom levels of stops must go up") }
+                if at_zoom > last_zoom {
+                    last = .None
+                    seen = Set.new()
+                }
+                last_zoom = at_zoom
+            } else { say(mut out, "$place.zoom", wrong_kind("number", z)) }
+            domain("$place.value", v, kind, !of_data, mut last, mut seen, mut out)
+        } else { domain(place, x, kind, !of_data, mut last, mut seen, mut out) }
+        if is_call(y) { say(mut out, "$here[1]", "expressions are not allowed in the stops of a function") } else { c.value("$here[1]", y, rule, mut out) }
+    }
+}
+
+/// Checks what a stop is at, `last` being what the one before was at.
+priv fn domain(at: str, j: std.json.Value, kind: str, of_zoom: bool, mut last: Option<std.json.Value>, mut seen: Set<str>, mut out: Vec<Mistake>) {
+    let is_number = j.as_f64().is_some()
+    if !is_number && j.as_str().is_none() && !j.is_bool() { return say(mut out, at, if of_zoom { wrong_kind("number", j) } else { "a stop must be at a number, a string or a boolean" }) }
+    if last is .Some(l) { if sort_of(l) != sort_of(j) { return say(mut out, at, "the one before is at a ${sort_of(l)}, this one at a ${sort_of(j)}") } }
+    if kind == "categorical" {
+        if is_number { if std.f64.floor(j.as_f64() ?? 0.0) != (j.as_f64() ?? 0.0) { return say(mut out, at, "integer expected, found $j") } }
+        if !seen.insert("$j") { say(mut out, at, "the values of stops must be different from each other") }
+    } else if !is_number {
+        say(mut out, at, "${wrong_kind("number", j)}; a function with names at its stops has `\"type\": \"categorical\"`")
+    } else if last is .Some(l) { if (j.as_f64() ?? 0.0) < (l.as_f64() ?? 0.0) { say(mut out, at, "the values of stops must go up") } }
+    last = .Some(j.clone())
+}
+
+/// Checks a filter; `symbols` may go by how the map is turned.
+priv fn filter_at(at: str, j: std.json.Value, symbols: bool, mut out: Vec<Mistake>) {
+    if !j.is_array() {
+        if !j.is_bool() { say(mut out, at, wrong_kind("array", j)) }
+        return
+    }
+    if !is_expression(j) { return old_filter(at, j, mut out) }
+    if mixed(at, j, mut out) { return }
+    if flaw_of(j, .Some(Kind { base: .Boolean }), .Filter) is .Some(what) { return say(mut out, at, what) }
+    if !is_call(j) { return say(mut out, "$at[0]", "unknown expression \"${head_of(j)}\"; a list is written as `[\"literal\", […]]`") }
+    if uses(j, "feature-state") { say(mut out, at, "\"feature-state\" cannot be used in filters") }
+    if !symbols && CAMERA.any({ k => uses(j, k) }) { say(mut out, at, "\"pitch\", \"bearing\" and \"distance-from-camera\" are only for the filters of symbol layers") }
+}
+
+/// Tells of parts of `j` that are written the old way inside of an expression, or that nobody knows.
+priv fn mixed(at: str, j: std.json.Value, mut out: Vec<Mistake>) -> bool {
+    if !j.is_array() || head_of(j) == "literal" { return false }
+    let found = false
+    for i in 1..j.len() {
+        let .Some(v) = j.at_view(i) else { continue }
+        if v.is_object() && head_of(j) == "format" {
+            for key in ["text-font", "font-scale", "text-color"] {
+                let .Some(how) = v.get_view(key) else { continue }
+                let (here, head) = ("$at[$i].$key", head_of(how))
+                if !head.is_empty() && !is_call(how) {
+                    say(mut out, "$here[0]", "unknown expression \"$head\"; a list is written as `[\"literal\", […]]`")
+                    found = true
+                } else if mixed(here, how, mut out) { found = true }
+            }
+            continue
+        }
+        // The labels of a match are lists, and how to get from one stop to the next only looks like a call.
+        if !v.is_array() || (head_of(j) == "match" && i % 2 == 0 && i + 1 < j.len()) || (i == 1 && head_of(j).starts_with("interpolate")) { continue }
+        let (here, head) = ("$at[$i]", head_of(v))
+        let logic = head_of(j) == "all" || head_of(j) == "any" || head_of(j) == "!" || head_of(j) == "case"
+        if logic && among(["!in", "!has", "none"][..], head) || (logic && among(["==", "!=", "<", "<=", ">", ">=", "in"][..], head) && !is_expression(v)) {
+            say(mut out, here, "$MIXED: $v")
+            found = true
+        } else if !head.is_empty() && !is_call(v) {
+            say(mut out, "$here[0]", "unknown expression \"$head\"; a list is written as `[\"literal\", […]]`")
+            found = true
+        } else if mixed(here, v, mut out) { found = true }
+    }
+    found
+}
+
+priv const MIXED: str = "this is written the way filters were before expressions, which cannot be mixed"
+
+/// Whether `j` is an expression and could not be a filter as they were before.
+priv fn is_only_new(j: std.json.Value) -> bool {
+    if !is_expression(j) || !j.is_array() { return false }
+    let name = head_of(j)
+    if name == "all" || name == "any" {
+        for i in 1..j.len() { if j.at_view(i) is .Some(v) { if is_only_new(v) { return true } } }
+        return false
+    }
+    if !among(OLD[..], name) { return true }
+    for i in 1..j.len() { if j.at_view(i) is .Some(v) { if v.is_array() { return true } } }
+    false
+}
+
+priv const OLD: [str; 13] = ["==", "!=", ">", ">=", "<", "<=", "in", "!in", "all", "any", "none", "has", "!has"]
+
+/// Checks a filter as they were before expressions.
+priv fn old_filter(at: str, j: std.json.Value, mut out: Vec<Mistake>) {
+    if !j.is_array() { return say(mut out, at, wrong_kind("array", j)) }
+    let n = j.len()
+    if n == 0 { return say(mut out, at, "a filter must have at least 1 element") }
+    let name = head_of(j)
+    if !among(OLD[..], name) { return say(mut out, "$at[0]", "expected one of [${std.text.join([o.clone() for o in OLD], ", ")}], ${if j.at_view(0) is .Some(h) { "$h" } else { "" }} found") }
+    if name == "all" || name == "any" || name == "none" {
+        // One part that can only be an expression makes all of it one.
+        let new = false
+        for i in 1..n { if j.at_view(i) is .Some(v) { new = new || is_only_new(v) } }
+        for i in 1..n {
+            let .Some(v) = j.at_view(i) else { continue }
+            if is_expression(v) { filter_at("$at[$i]", v, true, mut out) } else if new { say(mut out, "$at[$i]", "$MIXED: $v") } else { old_filter("$at[$i]", v, mut out) }
+        }
+        return
+    }
+    let key = if j.at_view(1) is .Some(k) { k.as_str() ?? "" } else { "" }
+    let compares = among(["==", "!=", ">", ">=", "<", "<="][..], name)
+    if compares && n != 3 { return say(mut out, at, "\"$name\" takes a key and a value, ${n - 1} found") }
+    if (name == "has" || name == "!has") && n != 2 { return say(mut out, at, "\"$name\" takes a key, ${n - 1} found") }
+    if n > 1 { if j.at_view(1) is .Some(k) { if k.as_str().is_none() { say(mut out, "$at[1]", wrong_kind("string", k)) } } }
+    if key == "$$type" {
+        if among([">", ">=", "<", "<="][..], name) { say(mut out, at, "\"$$type\" cannot be used with \"$name\"") }
+        for i in 2..n { if j.at_view(i) is .Some(v) { if !among(["Point", "LineString", "Polygon"][..], v.as_str() ?? "") { say(mut out, "$at[$i]", "expected one of [Point, LineString, Polygon], $v found") } } }
+    } else if name != "has" && name != "!has" { for i in 2..n { if j.at_view(i) is .Some(v) { if v.is_array() || v.is_object() { say(mut out, "$at[$i]", wrong_kind("string, number or boolean", v)) } } } }
+}
+
+/// Checks the layers, and what they have to do with each other and the sources.
+priv fn Check.layers(c: Check, all: std.json.Value, mut out: Vec<Mistake>) {
+    let seen: Map<str, u64> = Map.new()
+    let .Some(rules) = c.rules.get_view("layer") else { return }
+    for i in 0..all.len() {
+        let at = "layers[$i]"
+        let .Some(l) = all.at_view(i) else { continue }
+        let .Object { keys, values } = l else {
+            say(mut out, at, wrong_kind("object", l))
+            continue
+        }
+        let kind = l.get_view("type")
+        let ref = l.get_view("ref")
+        if kind.is_none() && ref.is_none() { say(mut out, at, "either \"type\" or \"ref\" is required") }
+        if l.get_view("id") is .Some(id) {
+            if seen.get_cloned("$id") is .Some(before) { say(mut out, at, "the id $id is also that of layers[$before]") }
+            seen.insert("$id", i)
+        } else { say(mut out, at, "missing required property \"id\"") }
+        let type_name = text_of(l, "type")
+        let known = c.rules.get_view("paint_$type_name").is_some()
+        if ref is .Some(r) {
+            for key in ["type", "source", "source-layer", "filter", "layout"] { if l.get_view(key).is_some() { say(mut out, at, "\"$key\" cannot be given for a layer with a \"ref\"") } }
+            let found = false
+            for k in 0..all.len() { if all.at_view(k) is .Some(other) { if other.get_view("id") is .Some(id) { if "$id" == "$r" {
+                found = true
+                if other.get_view("ref").is_some() { say(mut out, at, "a \"ref\" cannot name a layer that has one itself") }
+            } } } }
+            if !found { say(mut out, at, "the layer $r that \"ref\" names is not there") }
+        } else if type_name != "background" && kind.is_some() { c.belongs(at, l, type_name, mut out) }
+        for k in 0..keys.len() {
+            let key = keys.get(k).clone()
+            let v = values.get(k)
+            let here = below(at, key)
+            match key {
+                "paint" | "layout" => { if known { c.group(here, v, "${key}_$type_name", mut out) } else if !v.is_object() { say(mut out, here, wrong_kind("object", v)) } }
+                "filter" => filter_at(here, v, type_name == "symbol", mut out)
+                "ref" => ()
+                _ => if rules.get_view(key) is .Some(rule) { c.value(here, v, rule, mut out) }
+            }
+        }
+        if l.get_view("paint") is .Some(p) {
+            if p.get_view("resampling").is_some() && p.get_view("raster-resampling").is_some() { say(mut out, at, "\"resampling\" and \"raster-resampling\" say the same; \"resampling\" is enough") }
+        }
+    }
+}
+
+/// Checks whether layer `l` and its source go together.
+priv fn Check.belongs(c: Check, at: str, l: std.json.Value, type_name: str, mut out: Vec<Mistake>) {
+    let .Some(name) = l.get_view("source") else { return say(mut out, at, "missing required property \"source\"") }
+    let source: Option<view std.json.Value> = if c.style.get_view("sources") is .Some(all) { if name.as_str() is .Some(s) { all.get_view(s) } else { .None } } else { .None }
+    let .Some(s) = source else { return say(mut out, at, "there is no source $name") }
+    let kind = text_of(s, "type")
+    if kind.is_empty() { return }
+    let wants = match type_name {
+        "raster" => "raster"
+        "hillshade" | "color-relief" => "raster-dem"
+        "fill" | "line" | "symbol" | "circle" | "heatmap" | "fill-extrusion" => "vector"
+        _ => return
+    }
+    let fits = match wants {
+        "raster" => kind != "vector" && kind != "geojson" && kind != "raster-dem"
+        "raster-dem" => kind == "raster-dem"
+        _ => kind == "vector" || kind == "geojson"
+    }
+    if !fits { return say(mut out, at, "a layer of type \"$type_name\" needs a $wants source, and ${name} is a $kind source") }
+    if kind == "vector" && l.get_view("source-layer").is_none() { say(mut out, at, "missing \"source-layer\", which a vector source needs") }
+    if l.get_view("paint") is .Some(p) { if p.get_view("line-gradient").is_some() && !(kind == "geojson" && flag_of(s, "lineMetrics")) { say(mut out, at, "\"line-gradient\" needs a GeoJSON source with \"lineMetrics\"") } }
+}
+
+priv const KINDS: [str; 6] = ["vector", "raster", "raster-dem", "geojson", "video", "image"]
+
+priv fn Check.source(c: Check, at: str, j: std.json.Value, mut out: Vec<Mistake>) {
+    if !j.is_object() { return say(mut out, at, wrong_kind("object", j)) }
+    let .Some(kind) = j.get_view("type") else { return say(mut out, at, "\"type\" is required") }
+    let name = kind.as_str() ?? ""
+    if name == "canvas" { return }
+    if !among(KINDS[..], name) { return say(mut out, "$at.type", "expected one of [${std.text.join([k.clone() for k in KINDS], ", ")}], $kind found") }
+    if name == "video" || name == "image" {
+        let wanted: Vec<str> = if name == "video" { ["type", "urls", "coordinates"] } else { ["type", "url", "coordinates"] }
+        if j is .Object { keys, .. } { for i in 0..keys.len() { if !wanted.contains(keys.get(i)) { say(mut out, below(at, keys.get(i)), "unknown property \"${keys.get(i)}\"") } } }
+        for key in ["type", "coordinates"] { if j.get_view(key).is_none() { say(mut out, at, "missing required property \"$key\"") } }
+        if j.get_view("coordinates") is .Some(all) {
+            if !all.is_array() || all.len() != 4 { return say(mut out, "$at.coordinates", if all.is_array() { "array length 4 expected, length ${all.len()} found" } else { wrong_kind("array", all) }) }
+            for i in 0..4u64 { if all.at_view(i) is .Some(p) { numbers("$at.coordinates[$i]", p, .Some(2), mut out) } }
+        }
+        return
+    }
+    c.group(at, j, "source_${name.replace("-", "_")}", mut out)
+    if name == "raster-dem" { for key in ["redFactor", "greenFactor", "blueFactor", "baseShift"] {
+        if j.get_view(key).is_some() && text_of(j, "encoding") != "custom" { say(mut out, below(at, key), "only used when \"encoding\" is \"custom\"") }
+    } }
+    if j.get_view("clusterProperties") is .Some(all) {
+        let .Object { keys, values } = all else { return say(mut out, "$at.clusterProperties", wrong_kind("object", all)) }
+        for i in 0..keys.len() {
+            let v = values.get(i)
+        let here = below(at, keys.get(i))
+            if !v.is_array() {
+                say(mut out, here, wrong_kind("array", v))
+                continue
+            }
+            if v.at_view(1) is .Some(m) {
+                if ["zoom", "feature-state", "pitch", "bearing", "distance-from-camera"].any({ k => uses(m, k) }) { say(mut out, "$here.map", "what is gathered of a point can only depend on that point") } else if is_call(m) { if flaw_of(m, .None, .Filter) is .Some(what) { say(mut out, "$here.map", what) } }
+            }
+            if v.at_view(0) is .Some(r) { if CAMERA.any({ k => uses(r, k) }) { say(mut out, "$here.reduce", "what is gathered of a point can only depend on that point") } }
+        }
+    }
+}
+
+/// What is wrong with a style that has the layers and sources in `text`.
+priv fn wrong_in(text: str) -> str { std.text.join([m.text() for m in mistakes(std.bytes.of_str("{\"version\":8,$text}"))], "; ") }
+
+test "a style without mistakes has none" {
+    let good = r##""name":"a","owner":"editors have their own","center":[1,2],"sprite":[{"id":"a","url":"b"}],"glyphs":"{fontstack}/{range}","light":{"color":"#fff","intensity-transition":{"duration":5}},
+        "sources":{"v":{"type":"vector","tiles":["a"],"promoteId":{"x":"id"}},"g":{"type":"geojson","data":{},"lineMetrics":true,"cluster":true,"clusterProperties":{"n":["+",["get","n"]]}},"c":{"type":"canvas","canvas":"a"}},
+        "layers":[{"id":"bg","type":"background"},
+            {"id":"a","type":"line","source":"v","source-layer":"x","filter":["all",["==","$$type","LineString"],["in","class","a","b"]],"layout":{"line-cap":"round"},"paint":{"line-width":{"base":1.2,"stops":[[5,1],[10,3]]},"line-dasharray":["step",["zoom"],["literal",[1,2]],8,["literal",[3,4]]]}},
+            {"id":"b","type":"symbol","source":"g","minzoom":3,"filter":["<",["pitch"],30],"layout":{"text-field":"{name}","text-font":["A"],"text-variable-anchor-offset":["top",[0,1]],"icon-padding":[1,2]},"paint":{"text-color":["match",["get","x"],["a","b"],"red","blue"]}},
+            {"id":"c","ref":"a","paint":{"line-color":"rgb(1,2,3)","line-color-transition":{"delay":1}}},
+            {"id":"d","type":"line","source":"g","paint":{"line-gradient":["interpolate",["linear"],["line-progress"],0,"red",1,"blue"]}}]"##
+    assert wrong_in(good) == ""
+}
+
+test "what is wrong with a style is named, and where" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"id":"a","type":"line","source":"v","source-layer":"x","paint":{"line-width":-1,"line-colour":"red"}}"#, "layers[0].paint.line-width: -1 is less than the minimum value 0; layers[0].paint.line-colour: unknown property \"line-colour\""),
+        (r#"{"id":"a","type":"fill","source":"w"}"#, "layers[0]: there is no source \"w\""),
+        (r#"{"id":"a","type":"fill","source":"r"}"#, "layers[0]: a layer of type \"fill\" needs a vector source, and \"r\" is a raster source"),
+        (r#"{"id":"a","type":"fill","source":"v"}"#, "layers[0]: missing \"source-layer\", which a vector source needs"),
+        (r#"{"id":"a","type":"fill","source":"v","source-layer":"x","paint":{"fill-antialias":["get","x"]}}"#, "layers[0].paint.fill-antialias: expressions that depend on data are not supported here"),
+        (r#"{"id":"a","type":"fill","source":"v","source-layer":"x","paint":{"fill-opacity":{"stops":[[5,1],[3,0]]}}}"#, "layers[0].paint.fill-opacity.stops[1][0]: the values of stops must go up"),
+        (r#"{"id":"a","type":"fill","source":"v","source-layer":"x","filter":["all",["has","x"],["!has","y"],["==",["get","x"],1]]}"#, "layers[0].filter[2]: this is written the way filters were before expressions, which cannot be mixed: [\"!has\",\"y\"]"),
+        (r#"{"id":"a","type":"symbol","source":"r","layout":{"text-field":["format","a",{"text-font":["Helvetica"]}]}}"#, "layers[0]: a layer of type \"symbol\" needs a vector source, and \"r\" is a raster source; layers[0].layout.text-field[2].text-font[0]: unknown expression \"Helvetica\"; a list is written as `[\"literal\", […]]`"),
+        (r#"{"id":"a","type":"symbol","source":"v","source-layer":"x","layout":{"text-field":["format",{}]}}"#, "layers[0].layout.text-field: how `format` shows something has to come after what that is"),
+        (r#"{"id":"a","type":"background"},{"id":"a","type":"background"}"#, "layers[1]: the id \"a\" is also that of layers[0]"),
+    ]
+    for (layer, wanted) in cases { assert wrong_in("\"sources\":{\"v\":{\"type\":\"vector\"},\"r\":{\"type\":\"raster\"}},\"layers\":[$layer]") == wanted }
+    assert refusal(std.bytes.of_str("{")) == .Some("1 mistake\nnot valid JSON")
+    assert refusal(std.bytes.of_str(r#"{"version":8,"sources":{},"layers":[]}"#)) == .None
+}
