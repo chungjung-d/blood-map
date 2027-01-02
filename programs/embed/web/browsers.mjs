@@ -386,6 +386,31 @@ async function grows(page) {
   assert.deepEqual(await page.evaluate(() => off()), [0, 0, 0])
 }
 
+/** A map that gets another size while it loads, at every moment of that. */
+async function hurries(page) {
+  await page.goto(home)
+  const wrong = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const box = document.querySelector('#map')
+    const wait = ms => new Promise(done => setTimeout(done, ms))
+    const wrong = []
+    for (let late = 0; late < 90; late += 3) {
+      box.style.height = '300px'
+      const map = new BloodMap(box, { style: 'style.json', gpu: false })
+      const whole = new Promise(done => map.addEventListener('picture', e => e.detail.waiting || done()))
+      await wait(late)
+      box.style.height = '200px'
+      await whole
+      // At rest the picture is as large as the view.
+      for (let k = 0; k < 20 && map.canvas.style.height !== '200px'; k++) await wait(50)
+      if (map.canvas.style.height !== '200px') wrong.push([late, map.canvas.style.height])
+      map.remove()
+    }
+    return wrong
+  })
+  assert.deepEqual(wrong, [])
+}
+
 /** A page that somebody opened as a file, with a map from a server. */
 async function files(page) {
   const folder = await mkdtemp(join(tmpdir(), 'blood-map-'))
@@ -683,6 +708,7 @@ for (const name of process.argv.slice(2)) {
   await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await follows(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await grows(await browser.newPage({ viewport: { width: 400, height: 500 } }))
+  await hurries(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await files(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
