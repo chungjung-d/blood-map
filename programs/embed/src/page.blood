@@ -43,6 +43,7 @@ pub struct Page {
     pause: f64
     /// The last picture and what it was drawn from, for their memory.
     last: bloodmap.gfx.Frame
+    studio: bloodmap.soft.Studio
     list: bloodmap.gfx.List
     /// What a graphics card was told to keep and to draw, if there is one.
     stock: bloodmap.scene.Stock
@@ -148,6 +149,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         again: .None
         pause: FIRST_PAUSE
         last: bloodmap.gfx.Frame.none()
+        studio: bloodmap.soft.Studio.new()
         list: bloodmap.gfx.List.new(0, 0)
         stock: bloodmap.scene.Stock.new()
         orders: bloodmap.card.Orders.new()
@@ -373,9 +375,10 @@ pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) -> bool need
     e.world.hurry()
     e.trim(cam, p.wanted)
     e.tick(now + 1.0)
-    e.world.rehearse(cam)
-    e.world.recompose(cam, mut p.list)
-    let f = bloodmap.soft.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
+    if p.studio.is_bare() { p.stock.unlay() }
+    e.world.rehearse_on(cam, p.stock)
+    e.world.recompose_on(cam, mut p.stock, mut p.list)
+    let f = p.studio.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
     let fits = f.px.len() * 4 == out.len()
     if fits && p.clear { lay_clear(f, mut out) } else if fits { f.lay(beyond(e.world.roundness(cam)), mut out) }
     p.last = f
@@ -408,12 +411,18 @@ pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tas
     e.world.hurry()
     e.trim(cam, p.wanted)
     e.tick(now + 1.0)
-    e.world.rehearse(cam)
-    e.world.recompose(cam, mut p.list)
     if anew {
         p.sent = bloodmap.gfx.Sent.new()
         p.last = bloodmap.gfx.Frame.none()
+        p.stock = bloodmap.scene.Stock.new()
     }
+    // They do not have what was laid over the ground here, for pictures that were drawn in between.
+    if !p.studio.is_bare() {
+        p.studio = bloodmap.soft.Studio.new()
+        p.stock.unlay()
+    }
+    e.world.rehearse_on(cam, p.stock)
+    e.world.recompose_on(cam, mut p.stock, mut p.list)
     let (r, g, b) = beyond(e.world.roundness(cam))
     p.mail.push(r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16))
     bloodmap.gfx.send(p.list, e.world.assets, mut p.sent, mut p.mail)
@@ -421,16 +430,16 @@ pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tas
 }
 
 /// One of several that draw a map together, none of which can see the memory of another.
-pub struct Drawer { assets: bloodmap.gfx.Assets, last: bloodmap.gfx.Frame }
+pub struct Drawer { assets: bloodmap.gfx.Assets, last: bloodmap.gfx.Frame, studio: bloodmap.soft.Studio }
 
-pub fn Drawer.new() -> Drawer { Drawer { assets: bloodmap.gfx.Assets.new(), last: bloodmap.gfx.Frame.none() } }
+pub fn Drawer.new() -> Drawer { Drawer { assets: bloodmap.gfx.Assets.new(), last: bloodmap.gfx.Frame.none(), studio: bloodmap.soft.Studio.new() } }
 
 /// Draws what `mail`, from `Page.post`, says: the bands of `share`, one below the other.
 pub fn Drawer.draw(mut d: Drawer, mail: [u32], share: bloodmap.soft.Share, mut out: [u8]) needs { std.tasks.Tasks } {
     if mail.is_empty() { return }
     let from = bloodmap.gfx.Parcel { words: mail.to_vec(), at: 1 }
     let list = bloodmap.gfx.receive(mut from, mut d.assets)
-    let f = bloodmap.soft.picture(list, d.assets, std.mem.replace(mut d.last, bloodmap.gfx.Frame.none()), share)
+    let f = d.studio.picture(list, d.assets, std.mem.replace(mut d.last, bloodmap.gfx.Frame.none()), share)
     if f.px.len() * 4 == out.len() { f.lay(((mail[0] & 255).to_u8(), ((mail[0] >> 8) & 255).to_u8(), ((mail[0] >> 16) & 255).to_u8()), mut out) }
     d.last = f
 }

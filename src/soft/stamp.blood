@@ -159,10 +159,27 @@ pub fn sample(t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot, u0: f32, v0: f32, s
     let fy = ((v - y) * 256.0).to_u32()
     let xi = x.to_i64()
     let yi = y.to_i64()
-    let above = over(texel(t, s, xi, yi), texel(t, s, xi + 1, yi), fx)
-    if fy == 0 { return above }
-    over(above, over(texel(t, s, xi, yi + 1), texel(t, s, xi + 1, yi + 1), fx), fy)
+    amid(texel(t, s, xi, yi), texel(t, s, xi + 1, yi), texel(t, s, xi, yi + 1), texel(t, s, xi + 1, yi + 1), fx, fy)
 }
+
+/// The colour between `a`, `b` to its right, and `c` and `d` below these, `fx` and `fy` 256ths of the way.
+@inline
+pub fn amid(a: u32, b: u32, c: u32, d: u32, fx: u32, fy: u32) -> u32 { packed(between_all(a, b, c, d, fx, fy)) }
+
+/// The same with room for 16 bits for each of its four bytes, which are worked on at once.
+@inline
+@overflow(wrap)
+pub fn between_all(a: u32, b: u32, c: u32, d: u32, fx: u32, fy: u32) -> u64 {
+    let both = (fx * fy + 128) >> 8
+    let sum = spread(a) * (256 - fx - fy + both).to_u64() + spread(b) * (fx - both).to_u64() + spread(c) * (fy - both).to_u64() + spread(d) * both.to_u64() + 0x0080_0080_0080_0080
+    (sum >> 8) & 0x00ff_00ff_00ff_00ff
+}
+
+@inline
+priv fn spread(c: u32) -> u64 { (c & 0xff00ff).to_u64() | (((c >> 8) & 0xff00ff).to_u64() << 32) }
+
+@inline
+pub fn packed(c: u64) -> u32 { (c & 0xff00ff).to_u32() | ((c >> 24) & 0xff00ff00).to_u32() }
 
 /// Premultiplied `src` over `dst`, with weight `a` of 256.
 pub fn lay(dst: u32, src: u32, a: u32) -> u32 {

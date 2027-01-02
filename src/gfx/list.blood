@@ -153,8 +153,10 @@ pub struct List {
     pub knots: Vec<Knot>
     pub folds: Vec<Fold>
     pub glows: Vec<Glow>
-    /// Pictures that this one uses.
+    /// Pictures that this one uses, unless they are those of the list before `again`. Then there are none here, and whoever draws
+    /// has to have kept them.
     pub scenes: Vec<List>
+    pub again: bool
     /// Show how often every pixel is painted instead of with what.
     pub tally: bool
     priv open: u64
@@ -163,7 +165,7 @@ pub struct List {
 }
 
 pub fn List.new(width: u64, height: u64) -> List {
-    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], tally: false, open: 0, spares: [] }
+    List { width, height, pts: [], contours: [], cmds: [], tints: [], dots: [], stamps: [], faces: [], path: [], tones: [], inks: [], fields: [], skins: [], fences: [], knots: [], folds: [], glows: [], scenes: [], again: false, tally: false, open: 0, spares: [] }
 }
 
 /// Empties `v`. What is far more than it held last is given back, so that one large picture does not take its
@@ -195,6 +197,7 @@ pub fn List.restart(mut l: List, width: u64, height: u64) {
     first.reverse()
     first.append_move(std.mem.take(mut l.spares))
     l.spares = move first
+    l.again = false
     l.tally = false
     l.open = 0
 }

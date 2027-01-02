@@ -197,6 +197,7 @@ impl Plain for List {
         x.folds.put(mut out)
         x.glows.put(mut out)
         x.scenes.put(mut out)
+        x.again.put(mut out)
         x.tally.put(mut out)
     }
     fn get(mut from: Parcel) -> List {
@@ -220,6 +221,7 @@ impl Plain for List {
             folds: Plain.get(mut from)
             glows: Plain.get(mut from)
             scenes: Plain.get(mut from)
+            again: Plain.get(mut from)
             tally: Plain.get(mut from)
             open: 0
             spares: []

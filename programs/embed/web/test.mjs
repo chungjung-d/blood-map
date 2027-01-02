@@ -39,6 +39,20 @@ for (const anew of [true, false]) {
   const words = map.post(0, 0, anew, crew.length)
   assert.deepEqual(whole(crew.map((d, i) => d.draw(words[i], width, height)), width, height), data)
 }
+// On a globe what is laid over it is not sent again while the camera moves, and both can take turns.
+map.change({ do: 'set_projection', value: { type: 'globe' } })
+const told = []
+for (const [now, lng, anew] of [[1000, 0, true], [1016, 2, false], [1032, 3, false], [1048, 4, false], [1200, 4, false]]) {
+  map.look([lng, 0, 1, 0, 0, 0])
+  const words = map.post(now, 0, anew, crew.length)
+  const together = whole(crew.map((d, i) => d.draw(words[i], width, height)), width, height)
+  told.push(words[0].length)
+  if (now === 1032) map.draw(1040, 0, 200, 100)
+  // At rest it is the same that one alone draws from the beginning.
+  if (now === 1200) assert.deepEqual(together, map.draw(now, 0, 200, 100).data)
+}
+assert.ok(told[2] < told[1] && told[2] < told[3])
+map.change({ do: 'set_projection', value: null })
 crew.forEach(d => d.free())
 
 // The same for a graphics card: what it has to keep comes once.

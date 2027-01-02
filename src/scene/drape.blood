@@ -5,23 +5,14 @@
 /// real ground.
 namespace bloodmap.scene
 
-/// The mesh of the ground, and how the picture laid over it is taken.
-pub struct Drape {
-    pub knots: Vec<bloodmap.gfx.Knot>
-    pub folds: Vec<bloodmap.gfx.Fold>
-    /// World positions that can be on screen.
-    pub seen: bloodmap.tile.Box2
-    /// The camera the picture is taken with, its width and height being those of the picture.
-    pub cam: Camera
-    /// World positions to pixels of the picture.
-    pub ground: bloodmap.gfx.Mat3
-}
+/// The mesh of the ground, as rows of cells between knots.
+struct Drape { knots: Vec<bloodmap.gfx.Knot>, folds: Vec<bloodmap.gfx.Fold> }
 
 /// One tile of the mesh: corners by rows, `side + 1` to a row, then those of the hems, a row for
 /// each side of the tile that hangs down from it to close gaps to neighbours of another size. After
 /// them come rows that go on from the top and the bottom to the poles of a globe, if they are the
 /// last before them.
-priv struct Tract { north: bool, south: bool, side: u64, at: Vec<bloodmap.tile.Pt>, knots: Vec<bloodmap.gfx.Knot>, seen: Vec<bloodmap.tile.Pt> }
+struct Tract { north: bool, south: bool, side: u64, at: Vec<bloodmap.tile.Pt>, knots: Vec<bloodmap.gfx.Knot>, seen: Vec<bloodmap.tile.Pt> }
 
 /// How far beyond the map the rows on the way to a pole are, in heights of the world. The last is
 /// as good as there.
@@ -442,18 +433,23 @@ fn World.footing(w: World, s: Stage, tiles: Vec<TileId>, c: Cloth, mut stock: St
     g
 }
 
-/// The mesh of the ground `s` shows on a `width` by `height` screen. `.None` when there is none in view.
-pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape> needs { std.tasks.Tasks } {
+/// The tiles of the mesh of the ground that `s` shows on a `width` by `height` screen, and the corners of what can be seen of it.
+fn World.tracts(w: World, s: Stage, width: f64, height: f64) -> (Vec<Tract>, Vec<bloodmap.tile.Pt>) needs { std.tasks.Tasks } {
     let tiles = s.mesh()
-    let patches = std.tasks.par_map_dynamic(tiles.view_of(), 1, { t => patch(w, s, t, cells(s, t.z, s.nearest(t)), width.to_f32(), height.to_f32()) })
+    let all = std.tasks.par_map_dynamic(tiles.view_of(), 1, { t =>
+        let near = s.nearest(t)
+        let n = cells(s, t.z, near)
+        patch(w, s, t, n, width.to_f32(), height.to_f32())
+    })
     let points: Vec<bloodmap.tile.Pt> = []
-    for p in patches { points.append_copy(p.seen) }
-    if points.is_empty() { return .None }
-    let taken = s.framing(hull(points), width * height, .None)
-    let (seen, ground, scale) = (taken.seen, taken.ground, taken.cam.scale)
-    let cam = Camera { width: std.f64.max(std.f64.ceil(taken.wide / scale), 1.0).to_u64(), height: std.f64.max(std.f64.ceil(taken.tall / scale), 1.0).to_u64(), ..taken.cam }
-    let out = Drape { knots: [], folds: [], seen, cam, ground }
-    let edge = height.to_f32()
+    for p in all { points.append_copy(p.seen) }
+    (all, hull(points))
+}
+
+/// The mesh of `patches` on a `width` by `height` screen, with a picture on it that `ground` takes world positions to.
+fn drape(patches: Vec<Tract>, ground: bloodmap.gfx.Mat3, width: f64, height: f64) -> Drape {
+    let out = Drape { knots: [], folds: [] }
+    let edge = (width.to_f32(), height.to_f32())
     for p in patches {
         if p.seen.is_empty() { continue }
         let base = out.knots.len()
@@ -488,20 +484,33 @@ pub fn World.drape(w: World, s: Stage, width: f64, height: f64) -> Option<Drape>
             out.fold(row, hem + (2 + side) * (n + 1), n, edge, true)
         }
     }
-    .Some(out)
+    out
 }
 
-/// Adds a row of the mesh if it reaches the screen.
-priv fn Drape.fold(mut d: Drape, upper: u64, lower: u64, cells: u64, height: f32, loose: bool) {
-    let y0: f32 = 1.0e9
-    let y1: f32 = -1.0e9
-    for i in 0..cells + 1 {
-        for at in [upper + i, lower + i] {
-            if d.knots[at].z <= 0.0 { continue }
-            y0 = std.f32.min(y0, d.knots[at].y)
-            y1 = std.f32.max(y1, d.knots[at].y)
+/// Cells of a row that are looked at together.
+const PIECE: u64 = 16
+
+/// Adds a row of the mesh, as far as it reaches the screen. It comes in pieces, each of which only matters to the few rows of pixels
+/// that it is on.
+priv fn Drape.fold(mut d: Drape, upper: u64, lower: u64, cells: u64, screen: (f32, f32), loose: bool) {
+    let from: u64 = 0
+    while from < cells {
+        let n = std.num.min(PIECE, cells - from)
+        let (x0, y0): (f32, f32) = (1.0e9, 1.0e9)
+        let (x1, y1): (f32, f32) = (-1.0e9, -1.0e9)
+        for i in from..from + n + 1 {
+            for at in [upper + i, lower + i] {
+                let k = d.knots[at]
+                if k.z <= 0.0 { continue }
+                x0 = std.f32.min(x0, k.x)
+                x1 = std.f32.max(x1, k.x)
+                y0 = std.f32.min(y0, k.y)
+                y1 = std.f32.max(y1, k.y)
+            }
         }
+        if x1 > 0.0 && x0 < screen.0 && y1 > 0.0 && y0 < screen.1 {
+            d.folds.push(bloodmap.gfx.Fold { upper: (upper + from).to_u32(), lower: (lower + from).to_u32(), cells: n.to_u32(), y0, y1, loose })
+        }
+        from += n
     }
-    if y1 <= 0.0 || y0 >= height { return }
-    d.folds.push(bloodmap.gfx.Fold { upper: upper.to_u32(), lower: lower.to_u32(), cells: cells.to_u32(), y0, y1, loose })
 }
