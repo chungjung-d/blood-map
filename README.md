@@ -155,8 +155,8 @@ written to draw on the processor, and most of the work on its speed went there.
 - **Nothing to set up**: no graphics driver, no virtual display.
 
 That keeps a live map moving, in a window or on a page, and it can be used to make pictures of maps on a server just as
-well. With a GPU, GL JS is quicker on most of these maps. [docs/benchmarks.md](docs/benchmarks.md) has those numbers too,
-how all of them were measured, and what they leave out.
+well. With a GPU, GL JS is the quicker one: 1.2 times on these maps, 3.2 times with 100,000 buildings.
+[docs/benchmarks.md](docs/benchmarks.md) has those numbers too, how all of them were measured, and what they leave out.
 
 <details>
 <summary><b>More maps, and more features</b></summary>

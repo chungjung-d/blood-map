@@ -1,7 +1,8 @@
 // Draws the same maps with blood-map, MapLibre GL JS and MapLibre Native, and says how long each takes.
 //
-//   node compare.mjs --bench PATH --maps DIR [--maps DIR] [--only NAME,NAME] [--cpus 1,4] [--runs 5] [--frames 30] [--gpu] [--out DIR]
+//   node compare.mjs --bench PATH --maps DIR [--maps DIR] [--only NAME,NAME] [--cpus 1,4] [--runs 5] [--frames 30] [--gpu WEB] [--out DIR]
 //
+// With `--gpu`, the folder of the built web package, blood-map and GL JS draw on the GPU as well, in Chrome.
 // What is measured and why it is done this way is in docs/benchmarks.md.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -18,7 +19,7 @@ const { values: o } = parseArgs({
     cpus: { type: 'string', default: '' },
     runs: { type: 'string', default: '5' },
     frames: { type: 'string', default: '30' },
-    gpu: { type: 'boolean', default: false },
+    gpu: { type: 'string', default: '' },
     out: { type: 'string', default: 'results' },
   },
 })
@@ -35,7 +36,7 @@ const hasNative = linux && fs.existsSync(path.join(here, 'node_modules/@maplibre
 const engines = {
   'blood-map': (map, png, n) => [o.bench, ['--style', map, '--frames', o.frames, '--out', png], { BLOOD_THREADS: String(n) }],
   'GL JS, no GPU': (map, png) => ['node', [path.join(here, 'gljs.mjs'), map, o.frames, png, 'swiftshader']],
-  ...(o.gpu && { 'GL JS, GPU': (map, png) => ['node', [path.join(here, 'gljs.mjs'), map, o.frames, png, 'gpu']] }),
+  ...(o.gpu && { 'blood-map, GPU': (map, png) => ['node', [path.join(here, 'web.mjs'), map, o.frames, png, o.gpu]], 'GL JS, GPU': (map, png) => ['node', [path.join(here, 'gljs.mjs'), map, o.frames, png, 'gpu']] }),
   ...(hasNative && { 'Native, no GPU': (map, png) => ['xvfb-run', ['-a', 'node', path.join(here, 'native.mjs'), map, o.frames, png], { LIBGL_ALWAYS_SOFTWARE: '1' }] }),
 }
 

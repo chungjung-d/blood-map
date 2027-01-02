@@ -28,7 +28,7 @@ const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT },
 page.on('pageerror', (e) => console.error('page:', e.message))
 await page.goto(`http://localhost:${server.address().port}/`)
 
-const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) => {
+const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames, gpu }) => {
   const gl = await import('/dist/maplibre-gl.mjs')
   const box = document.body.appendChild(document.createElement('div'))
   box.style.cssText = `width:${WIDTH}px;height:${HEIGHT}px`
@@ -72,17 +72,23 @@ const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) =
   await settle()
   // Without a pause in between, the browser cannot come in with work of its own, and a GPU does not slow
   // down to save power. Both were seen to change the times, by up to twice.
-  for (let i = 0; i < frames; i++) {
+  // A GPU is at one picture while it is told the next. Most of what goes by until it is done with a single one is waiting
+  // and not work, so there a turn in a row counts as one, and only the end of that is waited for. The browser takes the
+  // first few to make its scripts quick, so these do not count.
+  const step = gpu ? frames : 1
+  for (let i = gpu ? -3 * frames : 0; i < (gpu ? frames * 10 : frames); i += step) {
     const t = performance.now()
-    turn(i)
-    map.redraw()
+    for (let j = i; j < i + step; j++) {
+      turn((j + 3 * frames) % frames)
+      map.redraw()
+      if (!map.areTilesLoaded()) missing++
+    }
     finish()
-    all.push(performance.now() - t)
-    if (!map.areTilesLoaded()) missing++
+    if (i >= 0) all.push((performance.now() - t) / step)
   }
   const info = ctx.getExtension('WEBGL_debug_renderer_info')
   return { first, frames: all, missing, errors, picture, size: [ctx.drawingBufferWidth, ctx.drawingBufferHeight], gl: ctx.getParameter(info.UNMASKED_RENDERER_WEBGL) }
-}, { WIDTH, HEIGHT, SCALE, TURN, frames: +frames })
+}, { WIDTH, HEIGHT, SCALE, TURN, frames: +frames, gpu: driver === 'gpu' })
 
 const { picture, ...rest } = got
 if (out) fs.writeFileSync(out, Buffer.from(picture.split(',')[1], 'base64'))

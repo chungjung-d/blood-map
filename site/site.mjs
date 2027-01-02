@@ -132,9 +132,9 @@ const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with 
 const TIMES = {
   b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[20.7, 65, 179], [42, 106, 230], [78.7, 203, 321], [10.4, 58.2, 132], [42.8, 90.4, 165], [90.3, 172, 267]] },
   b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[54.7, 144, 448], [106, 226, 575], [201, 486, 836], [24.5, 148, 313], [97.6, 188, 397], [215, 384, 678]] },
-  bg: { names: ['blood-map, CPU', 'GL JS, GPU'], note: 'An Apple M5 Pro. blood-map uses its 15 cores and GL JS its GPU. Here GL JS is quicker on four of the six.', rows: [[3.3, 3.6], [5.8, 4.5], [11.1, 6.6], [1.6, 2], [5.1, 1.7], [11, 2.4]] },
+  bg: { names: ['blood-map', 'GL JS'], note: 'Both on the GPU of an Apple M5 Pro. GL JS is quicker on all six.', rows: [[1.37, 1.17], [1.96, 1.64], [4.52, 3.74], [0.43, 0.3], [0.56, 0.34], [1.52, 0.48]] },
 }
-const ms = x => `${x < 100 && x % 1 ? x.toFixed(1) : x} ms`
+const ms = x => `${x < 10 ? x.toFixed(2) : x < 100 && x % 1 ? x.toFixed(1) : x} ms`
 const chart = id => {
   const { names, note, rows } = TIMES[id]
   const most = Math.max(...rows.flat())
