@@ -5,8 +5,13 @@
 //
 // The map is drawn on a thread of its own. Until a new picture is there, the page moves, turns and tilts the last one, or
 // shows it as it is where that would bend what stands on the ground and the next is not far.
-import { load } from './map.mjs'
-import { thread } from './thread.mjs'
+//
+// Whatever can be asked for at once is, so that no file has to come before the next is known: what this one needs of the
+// others, the map itself, the thread and the style.
+
+let load, thread
+const parts = Promise.all([import('./map.mjs').then(it => (load = it.load)), import('./thread.mjs').then(it => (thread = it.thread))])
+parts.catch(() => {}) // Whoever opens a map hears of it.
 
 let compiled
 
@@ -18,6 +23,12 @@ async function compile() {
   // Browsers only take it as it comes if the server says what it is, which not every one does.
   return answer.headers.get('content-type')?.startsWith('application/wasm') ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer())
 }
+
+/** All of an address that the page names, as `fetch` takes it. */
+const beside = address => new URL(address, document.baseURI).href
+
+/** The thread that draws. */
+const hire = () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
 
 /** A map that breaks down this many milliseconds after it began, or sooner, would only do so again. */
 const SOON = 10000
@@ -95,11 +106,21 @@ export class BloodMap extends EventTarget {
   }
 
   async #open() {
+    const early = worker => {
+      this.spare = worker
+      worker.onerror = e => (worker.wrong = e)
+    }
+    // From another server it takes what `thread` knows.
+    if (new URL(import.meta.url).origin === globalThis.origin) early(hire())
+    else parts.then(() => this.gone || early(thread('./worker.mjs', hire)), () => {})
+    this.coming = this.#fetchStyle()
     compiled ??= compile()
     try {
       this.module = await compiled
+      await parts
     } catch (e) {
       compiled = undefined // The next map may have more luck.
+      parts.then(() => this.spare?.terminate(), () => this.spare?.terminate())
       throw e
     }
     this.core = await load(this.module)
@@ -114,11 +135,25 @@ export class BloodMap extends EventTarget {
     return open
   }
 
-  /** Starts the thread that draws, where the map is by now. */
+  /** What there is at the address of the style. Nothing if the network fails, and then the thread asks for it. */
+  async #fetchStyle() {
+    const { style, request } = this.options
+    if (typeof style !== 'string') return
+    try {
+      // What a page names is next to the page for `fetch`, too.
+      const to = (await request?.(beside(style))) ?? style
+      const answer = await (typeof to === 'string' ? fetch(to) : fetch(to.url ?? style, { headers: to.headers, credentials: to.credentials }))
+      return { bytes: await answer.arrayBuffer(), status: answer.status }
+    } catch {}
+  }
+
+  /** Has the thread draw, where the map is by now. */
   #begin() {
     const { style, center, zoom, bearing, pitch, gpu = true, request, localIdeographFontFamily: ideographs = 'sans-serif', crossSourceCollisions } = this.options
     this.began = performance.now()
-    this.worker = thread('./worker.mjs', () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' }))
+    const worker = (this.worker = this.spare ?? thread('./worker.mjs', hire))
+    const coming = this.coming ?? this.#fetchStyle()
+    this.spare = this.coming = undefined
     this.worker.onmessage = ({ data }) => this.#heard(data)
     // Later on the thread says itself when something is wrong.
     this.alive = this.there = false
@@ -127,10 +162,12 @@ export class BloodMap extends EventTarget {
     this.worker.postMessage({
       kind: 'open', canvas, module: this.module, requests: !!request,
       // What a style of the page's own names is next to the page.
-      ...(typeof style === 'string' ? { url: new URL(style, location.href).href } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
+      ...(typeof style === 'string' ? { url: beside(style), comes: true } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
       options: { center, zoom, bearing, pitch, crossSourceCollisions, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
     }, canvas ? [canvas] : [])
+    if (typeof style === 'string') coming.then(it => worker.postMessage({ kind: 'style', ...it }, it ? [it.bytes] : []))
+    if (worker.wrong) worker.onerror(worker.wrong)
   }
 
   /** A new canvas for the thread to draw on. It waits below the one that is there until something is on it. */
@@ -178,7 +215,10 @@ export class BloodMap extends EventTarget {
   setStyle(style) {
     this.options = { ...this.options, style }
     // It has not begun yet, or not any more.
-    if (!this.worker || this.gone) return this.ready
+    if (!this.worker || this.gone) {
+      this.coming = this.#fetchStyle()
+      return this.ready
+    }
     this.#end('there is another style now')
     this.breaks = 0
     this.dead = undefined
@@ -704,6 +744,7 @@ export class BloodMap extends EventTarget {
     this.watch?.disconnect()
     if (this.density) this.density.onchange = null
     this.worker?.postMessage({ kind: 'close' })
+    this.spare?.terminate()
     this.box.remove()
   }
 }
