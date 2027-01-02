@@ -829,6 +829,12 @@ priv fn World.twins(w: World, layers: Vec<u64>) -> Vec<u64> {
     out
 }
 
+/// Who the symbols of layer `i` have to make room for: those of layers with the same number.
+priv fn World.party(w: World, i: u64) -> u32 {
+    if !w.apart { return 0 }
+    (w.style.sources.find_index({ s => s.name == w.style.layers[i].source }) ?? 0).to_u32()
+}
+
 /// The symbols of layers `layers`, given bottom to top, by layer. Later layers matter more, so
 /// they choose their places first.
 pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Inked> needs { std.tasks.Tasks } {
@@ -840,6 +846,7 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
     let out: Map<u64, Inked> = Map.new()
     for k in 0..layers.len() {
         let i = layers.len() - 1 - k
+        taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
             .Waiting { all: some, aside, desk, order } => {
                 let ink = Inked.new()
@@ -869,6 +876,7 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
     let out: Map<u64, Vec<Note>> = Map.new()
     for k in 0..layers.len() {
         let i = layers.len() - 1 - k
+        taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
             .Waiting { all: some, aside, desk, order } => {
                 let ink = Inked.new()

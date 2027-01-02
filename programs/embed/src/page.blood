@@ -14,6 +14,8 @@ pub struct Page {
     /// Whether the host draws letters that it is asked for, and whether all of China, Japan and Korea.
     pens: bool
     eastern: bool
+    /// Whether symbols only make room for those of the same source.
+    apart: bool
     /// What the host has fetched and nobody has used yet: the bytes, or why there are none.
     here: Map<str, Result<Vec<u8>, str>>
     /// Addresses the host is busy with.
@@ -82,6 +84,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         fonts: bloodmap.host.Fonts.new()
         pens: said(options, "letters")
         eastern: said(options, "eastern")
+        apart: options.get_view("crossSourceCollisions") is .Some(.Bool(false))
         here: Map.new()
         asked: Set.new()
         todo: []
@@ -114,6 +117,7 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                     p.cam = cam
                     let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
                     e.world.dressed = true
+                    e.world.apart = p.apart
                     e.roams = true
                     e.room = ROOM
                     // Nothing here can read a font file of the computer.
@@ -446,6 +450,7 @@ priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.
         "set_sky" => e.set_sky(value)
         "set_terrain" => e.set_terrain(value)?
         "set_projection" => e.set_projection(value)
+        "set_cross_source_collisions" => e.world.apart = value is .Bool(false)
         "play" => e.play(source)
         "pause" => e.pause(source)
         other => fail .Bad("`$other`")
@@ -495,6 +500,7 @@ test "a map asks for what it needs, and draws what it gets" {
         assert p.found(std.json.Value.parse("{}")?).contains("\"type\":\"Polygon\"") && p.found(std.json.Value.parse(r#"{"area":[9,0,0,9]}"#)?) == "[]"
         assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
         assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
+        assert p.change(std.json.Value.parse(r#"{"do":"set_cross_source_collisions","value":false}"#)?) == "" && p.change(std.json.Value.parse(r#"{"do":"set_nothing"}"#)?).contains("set_nothing")
     }
 }
 

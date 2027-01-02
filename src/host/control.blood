@@ -129,7 +129,7 @@ pub fn Engine.set_filter(mut e: Engine, id: str, j: std.json.Value) fails { Cont
 }
 
 /// Sets a paint or layout property; null restores its default. Paint changes glide as the style's
-/// `transition` says, by the clock in `Engine.tick`.
+/// `transition` says, by the clock in `Engine.tick`, from wherever the property is by then.
 pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) fails { ControlError } {
     let i = e.layer_at(id)?
     e.world.said += 1
@@ -138,7 +138,7 @@ pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) 
         return
     }
     if j.is_null() {
-        e.world.style.layers[i].unset(key)
+        e.world.style.layers[i].unset(key, e.world.style.glide, e.world.now)
         return
     }
     let made = bloodmap.style.property(key, j) catch { u => fail .Bad(u.what) }

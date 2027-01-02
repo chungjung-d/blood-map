@@ -58,6 +58,7 @@ export class BloodMap extends EventTarget {
    * Japanese and Korean letters are drawn with the fonts of the browser instead of loading them, those of the style
    * first, then `localIdeographFontFamily`, which is CSS. If that is `false`, they are loaded. `request` is called with
    * every address before it is fetched, and gives back what to fetch: another address, or `{ url, headers, credentials }`.
+   * If `crossSourceCollisions` is `false`, labels and icons only make room for those of the same source.
    * `minZoom`, `maxZoom`, `maxPitch` and `maxBounds`, `[[west, south], [east, north]]`, say how far one can go. Nobody can
    * move the map by hand if `interactive` is `false`, only the page can.
    * Events: `open`, when the style is there, `move`, `picture`, `click` (`detail` has `x`, `y`, `lngLat`), `trouble`, and `used`, what the map has
@@ -115,7 +116,7 @@ export class BloodMap extends EventTarget {
 
   /** Starts the thread that draws, where the map is by now. */
   #begin() {
-    const { style, center, zoom, bearing, pitch, gpu = true, request, localIdeographFontFamily: ideographs = 'sans-serif' } = this.options
+    const { style, center, zoom, bearing, pitch, gpu = true, request, localIdeographFontFamily: ideographs = 'sans-serif', crossSourceCollisions } = this.options
     this.began = performance.now()
     this.worker = thread('./worker.mjs', () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' }))
     this.worker.onmessage = ({ data }) => this.#heard(data)
@@ -127,7 +128,7 @@ export class BloodMap extends EventTarget {
       kind: 'open', canvas, module: this.module, requests: !!request,
       // What a style of the page's own names is next to the page.
       ...(typeof style === 'string' ? { url: new URL(style, location.href).href } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
-      options: { center, zoom, bearing, pitch, ...(this.cam && this.view) },
+      options: { center, zoom, bearing, pitch, crossSourceCollisions, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
     }, canvas ? [canvas] : [])
   }

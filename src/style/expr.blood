@@ -210,6 +210,7 @@ pub fn Expr.eval(e: Expr, at: At, src: bloodmap.tile.Layer) -> bloodmap.Value fa
         }
         .Ramp { curve, space, stops, args } => {
             let x = num(args[0].eval(at, src)?)?
+            if x.is_nan() && stops.len() > 1 { fail TypeError {} }
             let i = stop_index(stops, x)
             let last = i + 1 >= stops.len()
             if curve is .Step || last || x <= stops[i] {
@@ -814,6 +815,7 @@ pub fn Expr.during(e: Expr, m: Moment, nowhere: bloodmap.tile.Layer) -> Expr {
         .Ramp { curve, space, stops, args } => {
             let next = [a.during(m, nowhere) for a in args]
             if next[0] is .Lit(.Num(x)) {
+                if x.is_nan() && stops.len() > 1 { return .Invalid }
                 let i = stop_index(stops, x)
                 let checked = space != .Rgb && !(next[i + 1] is .Lit(_))
                 if !checked && (curve is .Step || i + 1 >= stops.len() || x <= stops[i]) { return next[i + 1].clone() }
@@ -859,3 +861,6 @@ priv fn settle(move e: Expr, fixed: bool, zoom: f64, nowhere: bloodmap.tile.Laye
     let .Some(out) = v else { return .Invalid }
     .Lit(out)
 }
+
+/// An expression of nothing but constants as its value.
+fn Expr.settled(e: Expr) -> Expr { settle(e.clone(), true, 0.0, bloodmap.tile.Layer.new("", 4096.0)) }

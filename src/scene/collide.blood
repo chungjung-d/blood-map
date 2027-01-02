@@ -18,17 +18,17 @@ pub struct Space { pub box: bloodmap.gfx.Bounds, pub round: bool = false }
 
 pub fn Space.circle(x: f64, y: f64, r: f64) -> Space { Space { box: bloodmap.gfx.Bounds { x0: x - r, y0: y - r, x1: x + r, y1: y + r }, round: true } }
 
-/// Room that is taken, and whether what is there minds others over it.
+/// Room that is taken, and whether what is there minds others over it. Only those of its `party` need to care.
 @derive(Copy)
-pub struct Held { pub space: Space, pub strict: bool }
+pub struct Held { pub space: Space, pub strict: bool, pub party: u32 = 0 }
 
 /// Room that something asked for, and whether it is there.
 @derive(Copy)
 pub struct Tried { pub space: Space, pub shown: bool }
 
-/// When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
+/// Those who ask for room are of `party`. When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
 /// looked at.
-pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
+pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub party: u32 = 0, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [] }
 
 /// A screen of this size. What has no part within `beside` pixels of it finds no room at all.
 pub fn Taken.new(width: f64, height: f64, beside: f64) -> Taken {
@@ -67,7 +67,7 @@ pub fn Taken.is_free(t: Taken, b: Space, how: Overlap) -> bool {
         for c in c0..=c1 {
             for i in t.cells[r * t.cols + c] {
                 let there = t.spaces[i.to_u64()]
-                if (there.strict || how is .Never) && meets(there.space, b) { return false }
+                if there.party == t.party && (there.strict || how is .Never) && meets(there.space, b) { return false }
             }
         }
     }
@@ -77,7 +77,7 @@ pub fn Taken.is_free(t: Taken, b: Space, how: Overlap) -> bool {
 pub fn Taken.add(mut t: Taken, b: Space, how: Overlap) {
     let (c0, c1, r0, r1) = reach(t, b.box)
     let id = t.spaces.len().to_u32()
-    t.spaces.push(Held { space: b, strict: how is .Never })
+    t.spaces.push(Held { space: b, strict: how is .Never, party: t.party })
     for r in r0..=r1 {
         for c in c0..=c1 {
             let at = r * t.cols + c
@@ -96,6 +96,16 @@ test "boxes collide only when they overlap" {
     assert t.is_free(Space { box: bloodmap.gfx.Bounds { x0: 200.0, y0: 10.0, x1: 300.0, y1: 40.0 } }, .Never)
     t.add(b, .Never)
     assert !t.is_free(near, .Cooperative) && t.is_free(near, .Always)
+}
+
+test "another party is not in the way" {
+    let t = Taken.new(500.0, 500.0, 100.0)
+    let b = Space.circle(100.0, 100.0, 10.0)
+    t.add(b, .Never)
+    t.party = 1
+    assert t.is_free(b, .Never)
+    t.party = 0
+    assert !t.is_free(b, .Never)
 }
 
 test "round things can be nearer at their corners" {

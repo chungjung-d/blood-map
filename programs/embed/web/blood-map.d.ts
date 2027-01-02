@@ -34,6 +34,8 @@ export interface BloodMapOptions extends Partial<View>, Limits {
   /** CSS font families for Chinese, Japanese and Korean after those of the style, or `false` to load the letters from
    * the server instead. `'sans-serif'` by default. */
   localIdeographFontFamily?: string | false
+  /** With `false`, labels and icons only make room for those of the same source. `true` by default. */
+  crossSourceCollisions?: boolean
   /** Called with the address of everything that the map fetches, which is the style, sources, tiles, icons and letters.
    * Gives back what to fetch instead. */
   request?: (url: string) => Address | Promise<Address>
@@ -99,6 +101,7 @@ export type Change =
   | { do: 'set_sky'; value: object }
   | { do: 'set_terrain'; value: { source: string; exaggeration?: number } | null }
   | { do: 'set_projection'; value: { type: 'mercator' | 'globe' } }
+  | { do: 'set_cross_source_collisions'; value: boolean }
   | { do: 'play' | 'pause'; source: string }
 
 export interface BloodMapEvents {
