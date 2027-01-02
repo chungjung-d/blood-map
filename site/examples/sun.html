@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From sunrise to sunset</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { font: 15px/1.4 system-ui }
+  form { position: fixed; left: 12px; right: 12px; bottom: 34px; display: flex; gap: 14px; align-items: center; padding: 10px 14px; border-radius: 10px; background: #fffe; box-shadow: 0 1px 8px #0003 }
+  input { flex: 1; min-width: 0; accent-color: #d9822b }
+  output { min-width: 4em; text-align: right; font-variant-numeric: tabular-nums }
+</style>
+<div id="map"></div>
+<form><select aria-label="Day"><option value="80">20 March</option><option value="172">21 June</option><option value="355" selected>21 December</option></select><input type="range" min="0" max="1" step="0.002" value="0.7" aria-label="Time"><output></output></form>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const AT = [-73.9772, 40.7668] // the south end of Central Park, in New York
+  const $ = what => document.querySelector(what)
+  const rad = Math.PI / 180
+
+  const map = new BloodMap($('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: AT,
+    zoom: 15.2,
+    pitch: 52,
+    bearing: 190,
+  })
+
+  await map.ready
+  map.change({ do: 'set_property', layer: 'building-3d', key: 'fill-extrusion-opacity', value: 1 })
+  show()
+
+  /** Where the sun is over `AT`, `hour` hours of true solar time into day `day` of the year, in degrees. */
+  function sun(day, hour) {
+    const tilt = -23.44 * Math.cos(((day + 10) / 365) * 2 * Math.PI) * rad
+    const turn = (hour - 12) * 15 * rad
+    const lat = AT[1] * rad
+    const height = Math.asin(Math.sin(lat) * Math.sin(tilt) + Math.cos(lat) * Math.cos(tilt) * Math.cos(turn))
+    const side = Math.atan2(Math.sin(turn), Math.cos(turn) * Math.sin(lat) - Math.tan(tilt) * Math.cos(lat))
+    // How many hours before and after noon it is up.
+    const half = Math.acos(-Math.tan(lat) * Math.tan(tilt)) / rad / 15
+    return { height: height / rad, azimuth: 180 + side / rad, half }
+  }
+
+  function show() {
+    const day = +$('select').value
+    const { half } = sun(day, 12)
+    const hour = 12 - half + 2 * half * (0.04 + 0.92 * $('input').value)
+    const { height, azimuth } = sun(day, hour)
+    const low = Math.max(0, 1 - height / 35) // 1 at the horizon
+    map.change({
+      do: 'set_light',
+      value: {
+        anchor: 'map',
+        position: [1.5, azimuth, 90 - height],
+        color: ['rgb', 255, 250 - 70 * low, 240 - 150 * low],
+        intensity: 0.45,
+        'shadow-intensity': 0.6,
+      },
+    })
+    const minutes = Math.round(hour * 60)
+    $('output').textContent = `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`
+  }
+  $('form').oninput = show
+</script>
+</html>

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A file of your own</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { font: 15px/1.4 system-ui }
+  #what { position: fixed; left: 12px; top: 12px; max-width: min(420px, calc(100vw - 52px)); padding: 10px 14px; border-radius: 8px; background: #fffe; box-shadow: 0 1px 8px #0003; overflow-wrap: anywhere }
+  .over { outline: 6px solid #c4162c; outline-offset: -6px }
+</style>
+<div id="map"></div>
+<label id="what"><span>Drop a GeoJSON file here, or choose one. It stays on your computer.</span><br><input type="file" accept=".json,.geojson"></label>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const $ = what => document.querySelector(what)
+  const map = new BloodMap($('#map'), { style: 'https://tiles.openfreemap.org/styles/positron', center: [10, 30], zoom: 1.5 })
+
+  const LAYERS = [
+    { id: 'areas', type: 'fill', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#c4162c', 'fill-opacity': 0.25 } },
+    { id: 'lines', type: 'line', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#c4162c', 'line-width': 2 } },
+    { id: 'points', type: 'circle', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#c4162c', 'circle-radius': 5, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } },
+  ]
+  await map.ready
+  map.change({ do: 'add_source', source: 'own', value: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } } })
+  for (const layer of LAYERS) map.change({ do: 'add_layer', value: { ...layer, source: 'own' } })
+
+  /** All pairs of numbers in `x`, however deep. */
+  function* places(x) {
+    if (typeof x?.[0] === 'number') yield x
+    else for (const y of x ?? []) yield* places(y)
+  }
+
+  async function show(file) {
+    try {
+      const data = JSON.parse(await file.text())
+      const shapes = (data.features ?? [data]).flatMap(f => { const g = f.geometry ?? f; return g.geometries ?? [g] })
+      let [west, south, east, north] = [180, 90, -180, -90]
+      for (const shape of shapes) for (const [x, y] of places(shape.coordinates)) [west, south, east, north] = [Math.min(west, x), Math.min(south, y), Math.max(east, x), Math.max(north, y)]
+      if (west > east) throw new Error('there are no places in it')
+      await map.change({ do: 'set_data', source: 'own', value: data })
+      map.fitBounds([[west, south], [east, north]], { padding: 50, maxZoom: 16 })
+      $('#what span').textContent = `${file.name}: ${shapes.length.toLocaleString()} shapes. Click one.`
+    } catch (e) {
+      $('#what span').textContent = `${file.name} could not be read: ${e.message}`
+    }
+  }
+  $('input').onchange = e => e.target.files[0] && show(e.target.files[0])
+  document.body.ondragover = e => { e.preventDefault(); document.body.className = 'over' }
+  document.body.ondragleave = () => (document.body.className = '')
+  document.body.ondrop = e => {
+    e.preventDefault()
+    document.body.className = ''
+    if (e.dataTransfer.files[0]) show(e.dataTransfer.files[0])
+  }
+
+  map.addEventListener('click', async ({ detail: { x, y } }) => {
+    const [hit] = await map.featuresAt(x, y, { layers: LAYERS.map(l => l.id) })
+    if (hit) $('#what span').textContent = Object.entries(hit.properties).slice(0, 8).map(([k, v]) => `${k}: ${v}`).join(', ') || 'It has no properties.'
+  })
+</script>
+</html>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Markers and popups</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  button { font: 600 13px system-ui; padding: 5px 11px; border: 0; border-radius: 16px; background: #7a1f2b; color: #fff; cursor: pointer }
+  .card { width: 200px; padding: 12px 14px; border-radius: 10px; background: #fff; box-shadow: 0 2px 16px #0004; font: 14px/1.5 system-ui; margin-bottom: 40px }
+  .card b { display: block; font-size: 17px }
+</style>
+<div id="map"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const palaces = [
+    { name: 'Gyeongbokgung', own: '경복궁', at: [126.977, 37.5796] },
+    { name: 'Changdeokgung', own: '창덕궁', at: [126.9899, 37.5774] },
+    { name: 'Changgyeonggung', own: '창경궁', at: [126.995, 37.5797] },
+    { name: 'Deoksugung', own: '덕수궁', at: [126.9751, 37.5658] },
+    { name: 'Gyeonghuigung', own: '경희궁', at: [126.9682, 37.5714] },
+  ]
+
+  const map = new BloodMap(document.querySelector('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+  })
+  map.fitBounds([[126.966, 37.564], [126.997, 37.582]], { padding: 70 })
+
+  let open // the card that is open
+
+  for (const { name, own, at } of palaces) {
+    const marker = document.createElement('button')
+    marker.textContent = name
+    marker.onclick = () => {
+      open?.remove()
+      const card = document.createElement('div')
+      card.className = 'card'
+      card.innerHTML = `<b>${own}</b>${name}, one of the five palaces of Seoul`
+      open = map.pin(card, at)
+      map.easeTo({ center: at, zoom: 15.5, pitch: 50 }, 900)
+    }
+    // Any element can stand on the map. It goes along with every move.
+    map.pin(marker, at)
+  }
+
+  map.addEventListener('click', () => open?.remove())
+</script>
+</html>

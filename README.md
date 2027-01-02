@@ -16,6 +16,7 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 [![License](https://img.shields.io/badge/license-MIT-5592cf?style=flat-square&labelColor=2a2022)](LICENSE)
 
 **[Open the map](https://chungjung-d.github.io/blood-map/map/)** ·
+[Examples](https://chungjung-d.github.io/blood-map/examples/) ·
 [Website](https://chungjung-d.github.io/blood-map/) ·
 [Install](#install) ·
 [Speed](#speed) ·
@@ -80,6 +81,17 @@ const map = new BloodMap(document.querySelector('#map'), {
 
 To try it without installing anything, import it from `'https://chungjung.is-an.ai/blood-map/blood-map.mjs'`, which is
 always the newest.
+
+[Thirteen examples](https://chungjung-d.github.io/blood-map/examples/) are whole pages to try and to copy:
+
+<table>
+  <tr>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#train"><img src="site/examples/train.webp" alt="A railway up to the Gornergrat, with the Matterhorn behind"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#sun"><img src="site/examples/sun.webp" alt="The shadows of Midtown in Central Park"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#bikes"><img src="site/examples/bikes.webp" alt="How many bikes wait at the stations of Paris"></a></td>
+    <td width="25%"><a href="https://chungjung-d.github.io/blood-map/examples/#quakes"><img src="site/examples/quakes.webp" alt="The earthquakes of the last seven days on a globe"></a></td>
+  </tr>
+</table>
 
 It comes with types, and Vite and webpack find all of its parts. [Its own README](programs/embed/web#readme) has the
 rest: changing the map, events, and what a Content Security Policy has to allow.

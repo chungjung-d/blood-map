@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A train up a mountain</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  #train { width: 18px; height: 18px; border-radius: 50%; background: #c4162c; border: 3px solid #fff; box-shadow: 0 2px 8px #0006 }
+</style>
+<div id="map"></div>
+<div id="train"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  // The railway from Zermatt to the Gornergrat, 9.3 kilometres, from OpenStreetMap.
+  const LINE = [[7.74883,46.02388], [7.74977,46.02358], [7.75059,46.02314], [7.75084,46.02288], [7.75109,46.02089], [7.75105,46.01995], [7.75142,46.01903], [7.751,46.01717], [7.7499,46.01625], [7.74975,46.01596], [7.7497,46.01538], [7.75013,46.01458], [7.75004,46.01393], [7.74979,46.01329], [7.75003,46.01245], [7.74947,46.01052], [7.7492,46.01009], [7.74863,46.0095], [7.74723,46.00775], [7.74613,46.00684], [7.74537,46.00635], [7.74497,46.00574], [7.74382,46.00467], [7.74286,46.00419], [7.74207,46.00314], [7.74159,46.00274], [7.74146,46.00237], [7.7416,46.00142], [7.74171,46.00124], [7.74199,46.00103], [7.74234,46.00092], [7.74273,46.00091], [7.74303,46.00098], [7.74343,46.00126], [7.74398,46.00209], [7.74598,46.00303], [7.74647,46.00314], [7.74873,46.00325], [7.75015,46.00388], [7.75155,46.00478], [7.75188,46.00492], [7.75229,46.00497], [7.75441,46.00492], [7.75595,46.00516], [7.75666,46.00513], [7.75704,46.00504], [7.75732,46.00486], [7.75749,46.00461], [7.75753,46.00439], [7.75742,46.00411], [7.75698,46.00378], [7.7549,46.00296], [7.75458,46.00275], [7.75441,46.00233], [7.7545,46.00169], [7.75463,46.00144], [7.755,46.00118], [7.75554,46.00109], [7.7596,46.00151], [7.76019,46.00144], [7.76051,46.00127], [7.76072,46.00103], [7.7608,46.00081], [7.7608,46.00015], [7.76139,45.99937], [7.76146,45.99914], [7.76133,45.99806], [7.76118,45.99787], [7.76048,45.99741], [7.76026,45.99687], [7.76005,45.99663], [7.75956,45.99632], [7.75898,45.99581], [7.75779,45.99528], [7.7561,45.9949], [7.75582,45.99473], [7.75562,45.99447], [7.75568,45.99362], [7.75536,45.99297], [7.75486,45.9923], [7.75483,45.99196], [7.75636,45.98985], [7.75696,45.98772], [7.75719,45.98742], [7.75834,45.98683], [7.75875,45.98672], [7.76111,45.98691], [7.76158,45.98684], [7.76552,45.98446], [7.76623,45.98427], [7.76676,45.98429], [7.76854,45.98466], [7.76964,45.98507], [7.77005,45.98509], [7.77084,45.98499], [7.77246,45.9852], [7.77551,45.98492], [7.77636,45.98477], [7.77677,45.98454], [7.77742,45.98389], [7.77915,45.98309], [7.77952,45.98306], [7.77983,45.98312], [7.78074,45.98361], [7.78116,45.9837], [7.78175,45.98362], [7.78231,45.98332]]
+
+  const map = new BloodMap(document.querySelector('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: LINE[0],
+    zoom: 13.8,
+    pitch: 76,
+    bearing: 190,
+  })
+
+  await map.ready
+  const heights = {
+    type: 'raster-dem',
+    tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+    encoding: 'terrarium',
+    tileSize: 256,
+    maxzoom: 13,
+  }
+  map.change({ do: 'add_source', source: 'heights', value: heights })
+  map.change({ do: 'set_terrain', value: { source: 'heights', exaggeration: 1.2 } })
+  map.change({ do: 'add_layer', value: { id: 'shade', type: 'hillshade', source: 'heights', paint: { 'hillshade-exaggeration': 0.35 } }, before: 'building' })
+  map.change({ do: 'add_source', source: 'line', value: { type: 'geojson', data: { type: 'LineString', coordinates: LINE } } })
+  map.change({ do: 'add_layer', value: { id: 'line', type: 'line', source: 'line', layout: { 'line-join': 'round' }, paint: { 'line-color': '#c4162c', 'line-width': 5 } } })
+
+  // How far along the line every corner is.
+  const east = Math.cos((46 * Math.PI) / 180)
+  const far = [0]
+  LINE.forEach((p, i) => { if (i) far.push(far[i - 1] + Math.hypot((p[0] - LINE[i - 1][0]) * east, p[1] - LINE[i - 1][1])) })
+
+  /** The place after `part` of the way, from 0 to 1. */
+  function place(part) {
+    const d = part * far.at(-1)
+    const i = Math.max(far.findIndex(f => f >= d), 1)
+    const k = (d - far[i - 1]) / (far[i] - far[i - 1])
+    return [0, 1].map(c => LINE[i - 1][c] + (LINE[i][c] - LINE[i - 1][c]) * k)
+  }
+
+  const train = map.pin(document.querySelector('#train'), LINE[0], 'middle')
+
+  // Up in 50 seconds and down again. The camera goes by what is around the train, so that it does not shake in bends,
+  // and turns to the Matterhorn on the way.
+  let held = false
+  document.querySelector('#map').onpointerdown = () => (held = true)
+  requestAnimationFrame(function step(t) {
+    const part = Math.abs(((t / 50000 + 1) % 2) - 1)
+    train.moveTo(place(part))
+    if (!held) {
+      const around = [-0.06, -0.03, 0, 0.03, 0.06].map(d => place(Math.min(Math.max(part + d, 0), 1)))
+      map.jumpTo({ center: [0, 1].map(c => around.reduce((sum, p) => sum + p[c], 0) / 5), bearing: 190 + 72 * part, zoom: 13.8 - 0.8 * part })
+    }
+    requestAnimationFrame(step)
+  })
+</script>
+</html>

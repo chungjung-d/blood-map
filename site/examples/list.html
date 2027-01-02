@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A list of what is in view</title>
+<style>
+  html, body, #map { height: 100%; margin: 0 }
+  body { display: flex; font: 15px/1.4 system-ui }
+  #map { flex: 1; min-width: 0 }
+  aside { width: min(300px, 42%); overflow: auto; padding: 14px 0; box-sizing: border-box }
+  h1 { font-size: 16px; margin: 0 16px 8px }
+  ul { list-style: none; margin: 0; padding: 0 }
+  button { display: block; width: 100%; padding: 8px 16px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer }
+  button:is(:hover, :focus-visible) { background: #0001 }
+  small { display: block; color: #666 }
+</style>
+<aside><h1></h1><ul></ul></aside>
+<div id="map"></div>
+<script type="module">
+  import { BloodMap } from '../blood-map.mjs'
+
+  const $ = what => document.querySelector(what)
+  const map = new BloodMap($('#map'), {
+    style: 'https://tiles.openfreemap.org/styles/liberty',
+    center: [-0.1278, 51.5085],
+    zoom: 15.5,
+  })
+
+  /** Lists the museums, theatres and so on that the map shows by now. They come out of the tiles of the map itself. */
+  async function list() {
+    const all = await map.featuresIn(undefined, { layers: ['sights'] })
+    // What is in two tiles comes twice.
+    const sights = [...new Map(all.map(s => [s.properties.name, s])).values()].sort((a, b) => a.properties.name.localeCompare(b.properties.name))
+    $('h1').textContent = `${sights.length} sights in view`
+    $('ul').replaceChildren(
+      ...sights.map(({ properties, geometry }) => {
+        const button = document.createElement('button')
+        button.textContent = properties.name
+        button.append(Object.assign(document.createElement('small'), { textContent: properties.class.replaceAll('_', ' ') }))
+        button.onclick = () => map.easeTo({ center: geometry.coordinates, zoom: 17 }, 700)
+        const row = document.createElement('li')
+        row.append(button)
+        return row
+      }),
+    )
+  }
+
+  await map.ready
+  map.change({
+    do: 'add_layer',
+    value: {
+      id: 'sights',
+      type: 'circle',
+      source: 'openmaptiles',
+      'source-layer': 'poi',
+      filter: ['all', ['has', 'name'], ['in', ['get', 'class'], ['literal', ['museum', 'theatre', 'attraction', 'cinema', 'castle']]]],
+      paint: { 'circle-radius': 7, 'circle-color': '#c4162c', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 },
+    },
+  })
+
+  // A moment after the last picture with nothing missing.
+  let soon
+  map.addEventListener('picture', ({ detail }) => {
+    clearTimeout(soon)
+    if (!detail.waiting) soon = setTimeout(list, 150)
+  })
+</script>
+</html>
