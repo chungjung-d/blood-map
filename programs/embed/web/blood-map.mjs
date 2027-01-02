@@ -345,7 +345,10 @@ export class BloodMap extends EventTarget {
 
   /** Shows `cam`. The map counts as moving until nothing has come for a moment. */
   #aim(cam) {
-    this.cam = this.#within(cam)
+    const next = this.#within(cam)
+    // A page may set the view that it has in every frame. Then the map is at rest.
+    if (this.cam && next.every((x, i) => x === this.cam[i])) return
+    this.cam = next
     this.behind ??= performance.now()
     if (this.seen) this.#place()
     clearTimeout(this.rest)

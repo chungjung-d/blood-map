@@ -274,6 +274,27 @@ async function groups(page) {
   assert.deepEqual(apart.points.map(p => [p.properties, p.geometry]), [1, 2].map(n => [{ n, odd: n % 2 === 1 }, { type: 'Point', coordinates: [n / 10, 0] }]))
 }
 
+/** A page that sets the same view in every frame, as one does that follows what stands still. */
+async function follows(page) {
+  await page.goto(home)
+  const pictures = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const map = new BloodMap(document.querySelector('#map'), { style: 'style.json' })
+    await map.ready
+    const set = () => map.jumpTo({ center: [0, 0] }) || requestAnimationFrame(set)
+    set()
+    /** Whether there is a picture with nothing missing before long. */
+    const whole = () => new Promise(done => {
+      setTimeout(done, 3000, false)
+      map.addEventListener('picture', e => e.detail.waiting || done(true))
+    })
+    const first = await whole()
+    map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
+    return [first, await whole()]
+  })
+  assert.deepEqual(pictures, [true, true])
+}
+
 /** A map that was opened before there was a network. */
 async function waits(page) {
   await page.goto(home)
@@ -333,6 +354,7 @@ for (const name of process.argv.slice(2)) {
   await keys(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await follows(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
