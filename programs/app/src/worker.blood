@@ -247,7 +247,7 @@ pub fn draw_loop(
         drawn = now
         e.tick(now + 1.0)
         if !cards.is_empty() {
-            e.trim(c)
+            e.trim(c, c)
             cards[0].rehearse(mut e.world, c)
             let needs = e.wants(c)
             let waiting = needs.count({ n => !n.idle })
@@ -277,7 +277,7 @@ pub fn draw_loop(
         let part = if moving || restless { share } else { 1.0 }
         let wide = if moving && level { c.grown(MARGIN) } else { c }
         let view = bloodmap.scene.Camera { scale: c.scale * part, ..wide }
-        e.trim(view)
+        e.trim(view, view)
         e.world.rehearse(view)
         std.tasks.par_for_chunks_mut(mut halves.view_of_mut(), 1, { i, mut half =>
             if i == 0 { e.world.recompose(view, mut half[0].list) } else { half[0].needs = e.wants(view) }

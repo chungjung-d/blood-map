@@ -23,7 +23,11 @@ const FILES = {
   }),
   '/land.json': JSON.stringify({ type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } }),
 }
+let asked = [] // what pages wanted
+let lost // what the server fails to hand out the next time
 const server = createServer(async ({ url, headers }, res) => {
+  asked.push(url)
+  if (url === lost) return (lost = undefined), res.writeHead(503).end()
   const kept = url === '/kept/land.json' && headers['x-key'] === 'a' && FILES['/land.json']
   const body = kept || FILES[url] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
   res.writeHead(body ? 200 : 404, { 'access-control-allow-origin': '*', 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
@@ -340,6 +344,24 @@ async function waits(page) {
   assert.deepEqual(troubles, [`${home}style.json: no answer`])
 }
 
+/** What a server failed to hand out comes a while later, though nobody touches the map. */
+async function recovers(page) {
+  await page.goto(home)
+  asked = []
+  lost = '/land.json'
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const map = new BloodMap(document.querySelector('#map'), { style: 'style.json' })
+    await map.ready
+    const land = async () => (await map.featuresAt(300, 150)).length
+    for (const start = performance.now(); !(await land()); ) {
+      if (performance.now() - start > 10000) throw new Error('there is no land')
+      await new Promise(done => setTimeout(done, 100))
+    }
+  })
+  assert.equal(asked.filter(url => url === '/land.json').length, 2)
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -382,6 +404,7 @@ for (const name of process.argv.slice(2)) {
   await follows(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await files(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }
