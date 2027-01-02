@@ -438,14 +438,24 @@ class Life(Made):
         """Maps that come and go on many threads, and are left to Python, keep no memory. It is measured in a process that did
         nothing else, as what there was at most says nothing after something large."""
         code = """
-import gc, sys, blood_map
+import ctypes, gc, sys, blood_map
 from concurrent.futures import ThreadPoolExecutor
 
 def most():
     if sys.platform == "win32":
-        return 0
+        # PROCESS_MEMORY_COUNTERS: two numbers of 32 bits, the size of it all first, and eight of 64, PeakWorkingSetSize first.
+        use = (ctypes.c_uint64 * 9)(72)
+        ask = ctypes.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
+        ask.argtypes = ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32
+        if not ask(ctypes.c_void_p(-1), use, 72):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return use[1] // 1024
+    if sys.platform == "linux":
+        # Not `getrusage`, which goes on from what the process had that started this one.
+        with open("/proc/self/status") as f:
+            return next(int(line.split()[1]) for line in f if line.startswith("VmHWM:"))
     import resource
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // (1024 if sys.platform == "darwin" else 1)
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
 
 def life(_):
     return blood_map.Map(sys.argv[1], width=100, height=80, scale=1, fonts=False).render().data
@@ -463,7 +473,7 @@ print(before, most() - before)
         said = subprocess.run([sys.executable, "-c", code, self.style], check=True, capture_output=True, text=True).stdout
         before, more = map(int, said.split())
         print(f"1500 more maps: {more} KB more than the {before} before", file=sys.stderr)
-        # Windows is not asked. The same library is, in bindings/c/test.c.
+        self.assertGreater(before, 8192)
         self.assertLess(more, 16384)
 
     @unittest.skipUnless(hasattr(os, "fork"), "there is no fork here")

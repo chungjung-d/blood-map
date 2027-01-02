@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Packs the binding with the library for this machine as a wheel.
 
     python3 bindings/python/wheel.py LIBRARY OUT
