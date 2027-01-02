@@ -66,7 +66,7 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
     let seen = d.seen()
     let out: Vec<Wish> = []
     for p in 0..d.places.len() {
-        let .Some(tile) = w.tiles.get_view(d.places[p].key) else { continue }
+        let .Some(tile) = w.tile_of(d.places[p]) else { continue }
         let .Some(at) = source_layer(tile, l.source_layer) else { continue }
         let src = tile.layers[at]
         let fit = Fit.new(d.places[p], src.extent, cam, d.stage.ground, seen)
@@ -266,7 +266,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
                     }
                     continue
                 }
-                let .Some(tile) = w.tiles.get_view(d.places[wish.place.to_u64()].key) else { continue }
+                let .Some(tile) = w.tile_of(d.places[wish.place.to_u64()]) else { continue }
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
                 for part in words.parts {
                     w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups)
@@ -622,7 +622,7 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
     let fit = Fit { mat: bloodmap.gfx.IDENTITY, to_world: bloodmap.gfx.IDENTITY, clip: bloodmap.tile.Box2.empty(), view: bloodmap.tile.Box2.empty(), unit: 1.0, scale: 1.0 }
     for wish in wanted {
         let place = d.places[wish.place.to_u64()]
-        let .Some(tile) = w.tiles.get_view(place.key) else { continue }
+        let .Some(tile) = w.tile_of(place) else { continue }
         let src = tile.layers[wish.layer.to_u64()]
         if at != .Some((wish.place, wish.layer)) {
             fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
@@ -698,7 +698,7 @@ priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool)
             let first = i
             while i < to && wanted[i].place == at && wanted[i].layer == sheet { i += 1 }
             let place = d.places[at.to_u64()]
-            let .Some(tile) = w.tiles.get_view(place.key) else { continue }
+            let .Some(tile) = w.tile_of(place) else { continue }
             let src = tile.layers[sheet.to_u64()]
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
             if d.on_line {

@@ -36,12 +36,13 @@ fn World.worn(w: World, l: bloodmap.style.Layer, keys: Vec<str>, c: Camera) -> W
 
 const NONE_KEPT: Kept = Kept { shape: 0, more: 0, table: 0, made: (0.0, 0), worn: Worn { zoom: 0.0, pitch: 0.0, bearing: 0.0, said: 0, icons: 0, now: 0.0 } }
 
-/// What the card keeps of one edition of a tile, by the serial number of the layer.
-struct Shelf_ { edition: u64, all: Map<u64, Kept> }
+/// What the card keeps of the tile with that key, by the serial number of the layer.
+struct Shelf_ { key: str, all: Map<u64, Kept> }
 
 /// All the card keeps.
 pub struct Stock {
-    tiles: Map<str, Shelf_>
+    /// By the edition of the tile, which is another one whenever a tile comes.
+    tiles: Map<u64, Shelf_>
     /// Where the buildings are in their shapes, by the number of that of the walls.
     towns: Map<u32, Town>
     ears: bloodmap.gfx.Ears
@@ -100,7 +101,8 @@ fn Stock.forget(mut s: Stock, k: Kept, mut out: bloodmap.card.Orders) {
 /// Forgets what belongs to tiles that are not here any more or have changed, and now and then what belongs to layers
 /// that are gone.
 fn Stock.sweep(mut s: Stock, w: World, mut out: bloodmap.card.Orders) {
-    let gone: Vec<str> = [k.clone() for k in s.tiles.keys() if (if w.tiles.get_view(k) is .Some(t) { if s.tiles.get_view(k) is .Some(have) { t.edition != have.edition } else { false } } else { true })]
+    let gone: Vec<u64> = []
+    s.tiles.for_each { edition, shelf => if !(if w.tiles.get_view(shelf.key) is .Some(t) { t.edition == edition } else { false }) { gone.push(edition) } }
     for k in gone {
         let .Some(shelf) = s.tiles.remove(k) else { continue }
         for one in shelf.all.values_view() { s.forget(one, mut out) }

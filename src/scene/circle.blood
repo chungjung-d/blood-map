@@ -45,7 +45,7 @@ pub fn circle_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     let s = cam.scale
     let keep = keep_of(w, l, shot.cam)
     for sheet in w.plots(l, props, "circle", shot) {
-        let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
+        let .Some(tile) = w.tile_on(sheet) else { continue }
         let src = tile.layers[sheet.layer]
         let fit = sheet.fit
         let found = nearby(tile, sheet.layer, l, fit.view.grow(64.0 / fit.unit), cam.zoom)
@@ -141,7 +141,7 @@ fn order_circle(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut
     let sheets = w.plots(l, props, "circle", shot)
     if whole { for s in sheets { if w.on(s).share(s.fit.view.grow(64.0 / s.fit.unit), shot.cam.zoom) < RARE { return false } } }
     let fixed = look.radius.is_fixed() && look.blur.is_fixed() && look.color.is_fixed() && look.opacity.is_fixed() && look.rim.is_fixed() && look.rim_color.is_fixed() && look.rim_opacity.is_fixed()
-    let looks = w.looks_of(l, "circle", !fixed, ["circle-radius", "circle-blur", "circle-color", "circle-opacity", "circle-stroke-width", "circle-stroke-color", "circle-stroke-opacity"], shot)
+    let looks = w.looks_of(l, props, "circle", !fixed, ["circle-radius", "circle-blur", "circle-color", "circle-opacity", "circle-stroke-width", "circle-stroke-color", "circle-stroke-opacity"], shot)
     let pieces: Vec<Piece> = []
     for s in sheets {
         let r = Ruler { wide: if whole { STEPS / w.on(s).extent } else { 8.0 } }

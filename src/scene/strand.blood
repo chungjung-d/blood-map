@@ -79,7 +79,7 @@ priv fn Strands.lines(s: Strands, n: u32) -> Option<view Vec<Path>> from { s } {
 /// Finds the strands of layer `l` on `place`.
 priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Place) -> Strands {
     let out = Strands { laying: d.laying, whole: true, all: [] }
-    let .Some(tile) = w.tiles.get_view(place.key) else { return out }
+    let .Some(tile) = w.tile_of(place) else { return out }
     let .Some(at) = source_layer(tile, l.source_layer) else { return out }
     let src = tile.layers[at]
     let keep = keep_of(w, l, d.cam)
@@ -218,7 +218,7 @@ fn Desk.seen(d: Desk) -> bloodmap.tile.Box2 { if d.grounded() { d.cam.box_beside
 fn World.strand_wishes(w: World, l: bloodmap.style.Layer, d: Desk, own: Vec<Option<Strands>>) -> Vec<Wish> {
     let out: Vec<Wish> = []
     for p in 0..d.places.len() {
-        let .Some(tile) = w.tiles.get_view(d.places[p].key) else { continue }
+        let .Some(tile) = w.tile_of(d.places[p]) else { continue }
         let .Some(at) = source_layer(tile, l.source_layer) else { continue }
         let .Some(strands) = w.strands_at(d, own, p) else { continue }
         let near = d.nearness(d.places[p], tile.layers[at])

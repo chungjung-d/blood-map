@@ -336,7 +336,7 @@ priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64
                         }
                     }
                 }
-                if !found || !known.insert((s.key.clone(), s.layer, src.original(f))) { continue }
+                if !found || !known.insert((w.key_on(s), s.layer, src.original(f))) { continue }
                 let hit = hit_of(l.id, l.source, l.source_layer, src, src.original(f))
                 if l.kind is .Extrusion { solid.push((near, n, hit)) } else { flat[n].push(hit) }
             }
