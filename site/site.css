@@ -29,6 +29,8 @@ p { margin: 0; max-width: 62ch; }
 .still img { object-fit: cover; transition: filter .5s; }
 /* The page credits the map itself, where the words leave room. */
 #city > div > div > div { display: none; }
+/* Where the last picture does not reach while the next is on its way. */
+#city > div > div { background: #0c0909 !important; }
 #city > div { position: absolute; inset: 0; }
 #city { z-index: -2; opacity: 0; min-width: 300px; }
 #city.there { opacity: 1; mask-image: radial-gradient(circle at 62% 52%, #000 calc(var(--flood) - 22%), #0000 var(--flood)); }
@@ -51,7 +53,8 @@ nav a:hover { color: var(--artery); }
 .lead p { max-width: 42ch; font-size: clamp(1.1rem, 1.5vw, 1.3rem); }
 .lead .live { color: var(--artery); font-weight: 600; font-variant-numeric: tabular-nums; }
 .by { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; }
-.by[hidden] { display: none; }
+/* It keeps its place, for the map not to change its size when it comes. */
+.by[hidden] { display: flex; visibility: hidden; }
 .by > div { display: flex; border-radius: 4px; background: #0c0909b3; box-shadow: inset 0 0 0 1.5px var(--ink); }
 .by button { padding: 11px 18px 9px; border-radius: 4px; font-weight: 700; }
 .by button:hover { color: var(--artery); }

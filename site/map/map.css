@@ -18,6 +18,8 @@ button { border: 0; background: none; cursor: pointer; padding: 0; -webkit-tap-h
 #maps, #other { position: fixed; inset: calc(-2 * var(--lift, 0px)) 0 0; min-width: 300px; }
 .layer { position: absolute; inset: 0; visibility: hidden; }
 .layer.shown { visibility: visible; }
+/* Where the last picture of a dark map does not reach while the next is on its way. */
+[data-tone=dark] #maps .layer > div { background: var(--ground) !important; }
 /* The page says whose data it is itself, so that the line stays whole next to MapLibre GL JS. */
 .layer > div > div:last-child { display: none; }
 #credit { position: fixed; right: 0; bottom: 0; max-width: 100vw; padding: 4px 8px 2px; border-radius: 6px 0 0 0; background: var(--panel); color: var(--dim); font-size: 11px; line-height: 1.3; }

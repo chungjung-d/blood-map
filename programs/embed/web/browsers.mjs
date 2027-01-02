@@ -352,6 +352,40 @@ async function follows(page) {
   assert.deepEqual(pictures, [true, true])
 }
 
+/** A map that gets another size while it turns, by itself or by hand. Its picture has to fit the view in the end. */
+async function grows(page) {
+  await page.goto(home)
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const box = document.querySelector('#map')
+    const wait = ms => new Promise(done => setTimeout(done, ms))
+    const map = new BloodMap(box, { style: 'style.json', pitch: 30 })
+    await map.ready
+    window.grow = async high => { box.style.height = `${high}px`; await wait(100) }
+    /** How far the corners of the picture are from where they belong, once no other has come for a moment. */
+    let last = performance.now()
+    map.addEventListener('picture', () => (last = performance.now()))
+    window.off = async () => {
+      do await wait(100)
+      while (performance.now() - last < 1000)
+      const { x, y, width, height } = map.canvas.getBoundingClientRect()
+      const margin = (width - 400) / 2
+      return [x + margin, y + margin, height - margin * 2 - box.clientHeight].map(Math.round)
+    }
+    window.ease = () => map.easeTo({ bearing: 40 }, 300)
+  })
+  await page.evaluate(() => { ease(); return grow(360) })
+  await page.waitForTimeout(300)
+  assert.deepEqual(await page.evaluate(() => off()), [0, 0, 0])
+  await page.mouse.move(200, 150)
+  await page.mouse.down({ button: 'right' })
+  await page.mouse.move(210, 140)
+  await page.evaluate(() => grow(300))
+  await page.mouse.move(220, 120)
+  await page.mouse.up({ button: 'right' })
+  assert.deepEqual(await page.evaluate(() => off()), [0, 0, 0])
+}
+
 /** A page that somebody opened as a file, with a map from a server. */
 async function files(page) {
   const folder = await mkdtemp(join(tmpdir(), 'blood-map-'))
@@ -570,6 +604,7 @@ for (const name of process.argv.slice(2)) {
   await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await follows(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await grows(await browser.newPage({ viewport: { width: 400, height: 500 } }))
   await files(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
