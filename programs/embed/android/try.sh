@@ -34,6 +34,9 @@ sleep 30
 "$adb" logcat -d -s blood-map >android-map.txt
 "$adb" logcat -d -b crash >android-crash.txt
 "$adb" emu kill
-# Nothing may have gone down, and the graphics card has to have drawn where it was asked to.
+# Nothing may have gone down, and the graphics card has to have drawn where it was asked to: in two of the four processes.
+# One can say so twice, as a phone that has just started may set up the screen of the app anew.
 if grep org.bloodmap android-crash.txt; then exit 1; fi
-if [ "$(grep -c "the graphics card draws" android-map.txt)" != 2 ] || grep "failed" android-map.txt; then exit 1; fi
+cards=$(awk '/the graphics card draws/ { print $3 }' android-map.txt | sort -u | wc -l)
+if [ "$cards" -ne 2 ]; then echo "the graphics card drew in $cards of 2 processes"; exit 1; fi
+if grep "failed" android-map.txt; then exit 1; fi
