@@ -84,6 +84,9 @@ const failed = () => { say('This picture of Seoul was drawn by it. The live map 
 // Nobody sees from a picture that stands still what draws it. So the map turns a little, and the pictures that come are
 // counted next to those that the screen asks for, which is all that it could show.
 const TURN = 7000
+/** Pictures a second that the screen shows: the most it was seen to ask for. A page that is held up asks for fewer, which must
+ * not make the map look better. */
+let screen = 0
 let turning
 function halt() {
   turning?.end()
@@ -102,10 +105,11 @@ function turn() {
     rough ||= map.canvas.width < map.canvas.clientWidth * devicePixelRatio * 0.95
   }
   const ask = () => { if (going) { asked.push(performance.now()); requestAnimationFrame(ask) } }
-  /** Pictures a second since `since`, and how many the screen shows: one for every usual gap between two. */
+  /** Pictures a second since `since`, and how many the screen shows. */
   const rate = since => {
-    const gaps = asked.slice(1).map((t, i) => t - asked[i]).sort((a, b) => a - b)
-    return [(pictures.filter(t => t > since).length * 1000) / (performance.now() - since), 1000 / gaps[gaps.length >> 1]].map(Math.round)
+    const of = asked.filter(t => t > since)
+    if (of.length > 1) screen = Math.max(screen, ((of.length - 1) * 1000) / (of.at(-1) - of[0]))
+    return [(pictures.filter(t => t > since).length * 1000) / (performance.now() - since), screen].map(Math.round)
   }
   const show = ([n, of]) => { $('count').textContent = Math.min(n, of); $('of').textContent = `of ${of} pictures a second` }
   map.addEventListener('picture', count)
