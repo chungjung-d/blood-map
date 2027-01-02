@@ -160,6 +160,8 @@ pub struct Anchor {
     at: bloodmap.tile.Pt
     text: Pose
     icon: Pose
+    /// How far away it is before either is moved aside, the centre of the view being 1 away.
+    far: f64
     clear: f64
     /// CSS pixels to a tile unit there.
     unit: f64
@@ -408,7 +410,7 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
     let at = bloodmap.tile.Pt { x: u, y: v }
     let .Some(here) = d.pose(w, fit, p, up) else { return .None }
     let clear = d.air.clear(here.far)
-    if clear < FAINT || !on_screen(d.cam, here.x, here.y, d.how.beside) { return .None }
+    if here.far > REMOTE || clear < FAINT || !on_screen(d.cam, here.x, here.y, d.how.beside) { return .None }
     if !d.stage.is_flat() && d.stage.hides(w, at, if d.how.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
     let .Some(text) = (if d.text.by == (0.0, 0.0) { Option.Some(here) } else { d.pose(w, fit.slid(d.text.by), p, up) }) else { return .None }
     let .Some(icon) = (if d.icon.by == d.text.by { Option.Some(text) } else { d.pose(w, fit.slid(d.icon.by), p, up) }) else { return .None }
@@ -418,7 +420,7 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
         bent = .Some((fit.to_world, if d.how.absolute { up } else { d.stage.height(w, at) + up }))
         unit *= d.stage.shrunk(v)
     }
-    .Some(Anchor { at: p, text, icon, clear, unit, bent, cell: 0 })
+    .Some(Anchor { at: p, text, icon, far: here.far, clear, unit, bent, cell: 0 })
 }
 
 /// How many times as many units of the tile at `a` something takes at its row `y` to look as large.
@@ -582,6 +584,10 @@ fn Desk.posts(d: Desk, w: World, fit: Fit, s: Strung, up: f64, mut out: Vec<Anch
 /// as much as the ground does.
 pub fn grown(p: Pose) -> f64 { std.f64.clamp(0.5 + 0.5 * p.far, 0.0, 4.0) }
 
+/// How much larger than at the centre of the view something that faces the viewer is drawn, which is half as much as the
+/// ground does.
+fn nearer(far: f64) -> f64 { std.f64.clamp(0.5 + 0.5 / far, 0.0, 4.0) }
+
 /// The transform for something at `a` that is `size` CSS pixels to a unit and turned by `turn`, and
 /// how many device pixels a unit comes to there.
 pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloodmap.gfx.Mat3, f64) {
@@ -592,7 +598,7 @@ pub fn Desk.base(d: Desk, a: Anchor, how: Stance, turn: f64, size: f64) -> (bloo
         let own = bloodmap.gfx.place(0.0, 0.0, turn, size * grow / a.unit)
         return (p.mat.after(bloodmap.gfx.Mat3 { c: a.at.x, f: a.at.y, ..bloodmap.gfx.IDENTITY }).after(if how.turns { own } else { d.cam.aligned().after(own) }), k * grow / p.far)
     }
-    let grow = std.f64.clamp(0.5 + 0.5 / p.far, 0.0, 4.0)
+    let grow = nearer(p.far)
     (bloodmap.gfx.place(p.x, p.y, if how.turns { turn + p.east() } else { turn }, k * grow), k * grow)
 }
 

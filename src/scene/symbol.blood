@@ -1,9 +1,10 @@
 /// Symbol layers: which features they label and what each label says.
 namespace bloodmap.scene
 
-/// One feature a symbol layer would label. `cell` is the part of the screen its point is in, or the number of its strand.
+/// One feature a symbol layer would label. `cell` is the part of the screen its point is in, or the number of its strand, and
+/// `cut` the piece of its tile that it is in: see `Desk.cuts`.
 @derive(Copy)
-struct Wish { place: u32, layer: u32, feature: u32, cell: u32, order: f64 }
+struct Wish { place: u32, layer: u32, feature: u32, cell: u32, cut: u32 = 0, order: f64 }
 
 /// The `cell` of a wish that is not a single point.
 const NOWHERE: u32 = 0xffff_ffff
@@ -61,6 +62,7 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
     let cols = if few { ((width + 2.0 * beside) / patch).to_u64() + 1 } else { 1 }
     let grounded = d.grounded()
     let seen = d.seen()
+    let cuts = d.cuts()
     let out: Vec<Wish> = []
     for p in 0..d.places.len() {
         let .Some(tile) = w.tile_of(d.places[p]) else { continue }
@@ -87,12 +89,18 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
                         if x >= -beside && y >= -beside && x < width + beside && y < height + beside { cell = (((y + beside) / patch).to_u64() * cols + ((x + beside) / patch).to_u64()).to_u32() }
                     }
                 }
-                part.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: ids[k], cell, order: d.how.rank_of(cam.zoom, f, src) })
+                let cut: u32 = 0
+                if cuts.len() > 1 {
+                    let (x, y) = fit.to_world.apply((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+                    cut = (cuts.find_index({ t => t.has(x, y) }) ?? cuts.len()).to_u32()
+                }
+                part.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: ids[k], cell, cut, order: d.how.rank_of(cam.zoom, f, src) })
             }
             part
         })
         for part in parts { out.append_copy(part) }
     }
+    if cuts.len() > 1 { out.sort_by { a, b => if a.cut < b.cut { .Less } else if a.cut > b.cut { .Greater } else { .Equal } } }
     if d.how.rank.is_some() { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
     // A text that may go to any side of its anchor has more chances.
     if points && few && d.how.is_strict() && !w.marks.rooms { thin(out, cols * (((height + 2.0 * beside) / patch).to_u64() + 1), RIVALS * d.how.ways) } else { out }
@@ -449,12 +457,29 @@ priv fn offset_of(props: Props, src: bloodmap.tile.Layer) -> f64 {
 /// Tiles in the order their symbols choose places: the finest first, and among those west before east and
 /// north before south, so that it is not for the camera to say who wins.
 fn in_turn(move all: Vec<Place>) -> Vec<Place> {
-    all.sort_by { a, b =>
-        if a.id.z != b.id.z { return if a.id.z > b.id.z { .Less } else { .Greater } }
-        if a.id.x != b.id.x { return if a.id.x < b.id.x { .Less } else { .Greater } }
-        if a.id.y < b.id.y { .Less } else if a.id.y > b.id.y { .Greater } else { .Equal }
-    }
+    all.sort_by { a, b => by_turn(a.id, b.id) }
     all
+}
+
+priv fn by_turn(a: TileId, b: TileId) -> std.Ordering {
+    if a.z != b.z { return if a.z > b.z { .Less } else { .Greater } }
+    if a.x != b.x { return if a.x < b.x { .Less } else { .Greater } }
+    if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal }
+}
+
+/// The reference cuts GeoJSON into tiles for every zoom level, and its points choose places tile by tile, too. Here it is in
+/// one piece, and this is what would be the tiles, in that order. None if it does not matter who is first.
+priv fn Desk.cuts(d: Desk) -> Vec<TileId> {
+    if !d.in_one || d.how.on_line || is_loose(d.how) { return [] }
+    let all = d.stage.cover(512.0, 0, d.finest.to_u64(), .Shapes)
+    all.sort_by { a, b => by_turn(a, b) }
+    all
+}
+
+/// Whether the place at `x` and `y` of the world is in tile `t`.
+priv fn TileId.has(t: TileId, x: f64, y: f64) -> bool {
+    let n = std.f64.exp2(t.z.to_f64())
+    std.f64.floor(x * n).to_i64() == t.x && std.f64.floor(y * n).to_i64() == t.y
 }
 
 /// The zoom level that says how large symbols are as far as their room is concerned. Like in the reference it is the next whole
@@ -542,6 +567,9 @@ priv fn World.desks(w: World, layers: Vec<u64>, own: Vec<Guise>, shot: Shot) -> 
 
 /// Labels the haze would leave less of than this are not shown.
 const FAINT: f64 = 0.25
+
+/// Nor are those that are more times as far away as the centre of the view, which are 0.6 times as large as there.
+const REMOTE: f64 = 5.0
 
 /// A symbol with everything worked out that does not depend on its neighbours.
 pub struct Ready {
@@ -900,7 +928,7 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
     let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]
     let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], if cues is .Some(all) { .Some(all[i]) } else { .None }, w.marks.rooms, i == 0) })
-    let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
+    let taken = Taken.new(shot.width, shot.height, shot.cam.around())
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
     taken.tracing = w.marks.rooms
@@ -941,7 +969,7 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
     let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]
     let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], if cues is .Some(all) { .Some(all[i]) } else { .None }, true, false) })
-    let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
+    let taken = Taken.new(shot.width, shot.height, shot.cam.around())
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
     taken.watched = true
@@ -975,4 +1003,39 @@ test "symbols nobody sees only matter above others" {
     assert w.telling([0, 1, 2, 3], near) == [0, 1, 2, 3]
     assert w.telling([0, 1, 2, 3], Camera { zoom: 10.0, ..near }) == [2, 3]
     assert w.telling([1, 3], near).is_empty()
+}
+
+test "points of one piece of GeoJSON choose places as if it were tiles, the west before the east" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"a","type":"symbol","source":"g","layout":{"icon-image":"pin"}}]}"#))?
+    let w = World.new(style)
+    let white: Vec<u8> = Vec.filled(256, 255)
+    w.add_sprite("", std.json.Value.parse(r#"{"pin":{"x":0,"y":0,"width":8,"height":8,"pixelRatio":1}}"#)?, bloodmap.gfx.Texture.from_rgba(8, 8, white))
+    // Northeast and then southwest of where four tiles meet at zoom level 1, too close for both.
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"at":"northeast"},"geometry":{"type":"Point","coordinates":[1,1]}},
+        {"type":"Feature","properties":{"at":"southwest"},"geometry":{"type":"Point","coordinates":[-1,-1]}}]}"#)?))
+    provide { std.tasks.Tasks.Deterministic } {
+        for (zoom, first) in [(1.0f64, "southwest"), (0.9, "northeast")] {
+            let there = w.features_in(Camera { lng: 0.0, lat: 0.0, zoom, width: 400, height: 400 }, bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 400.0, y1: 400.0 }, [])
+            assert std.text.join([h.tags[0].1.text() for h in there], " ") == first
+        }
+    }
+}
+
+test "which labels there are does not depend on how much larger than the view a picture is" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"a","type":"symbol","source":"g","layout":{"text-field":"ab","text-font":["A"],"text-variable-anchor":["center","right"],"text-radial-offset":5}}]}"#))?
+    let w = World.new(style)
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    // 140 pixels beside the view, where its text has no room around the point, but to the left of it.
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[84.375,0]}}]}"#)?))
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 200, height: 200 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let plain = w.compose(cam).glyph_boxes()
+        let large = w.compose(cam.grown(64)).glyph_boxes()
+        assert plain.len() == 2 && plain[0].x0 > 200.0 && plain[1].x1 < 300.0
+        assert large.len() == 2 && std.f64.abs(large[0].x0 - plain[0].x0 - 64.0) < 1.0e-6
+    }
 }

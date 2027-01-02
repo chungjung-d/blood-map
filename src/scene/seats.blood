@@ -32,8 +32,9 @@ struct Basis {
 /// which all show, whatever they lie over.
 struct Seats { basis: Basis, book: u64, of: Vec<Option<Vec<Seat>>> }
 
-/// How far the edge of the view may be, in CSS pixels, from where it was: what was farther out than `AROUND` had no place.
-const STRIDE: f64 = 90.0
+/// How far the edge of the view may be, in CSS pixels, from where it was: what was farther out than `AROUND` had no place, and a
+/// picture may be moved on by some pixels until the next one is there.
+const STRIDE: f64 = 70.0
 
 /// For so many milliseconds nobody sees that labels come to lie over each other.
 const BRIEF: f64 = 45.0
