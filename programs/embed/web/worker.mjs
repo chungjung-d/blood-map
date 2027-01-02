@@ -3,7 +3,7 @@ import { joined, load } from './map.mjs'
 import { Card } from './gl.mjs'
 import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
-import { picture } from './pictures.mjs'
+import { picture, pixels } from './pictures.mjs'
 import { set } from './files.mjs'
 import './thread.mjs' // which `crew.mjs` needs, to come along with the others
 
@@ -87,6 +87,7 @@ let told = 0
 const WRITING = /^(letter|words):/
 /** What begins with this takes the font files of the style. */
 const SET = 'set:'
+const LIVE = 'live:'
 const started = performance.now()
 const now = () => performance.now() - started
 
@@ -105,7 +106,7 @@ const actions = {
     } catch {
       // A browser that cannot draw out of sight, or does not say what came of it. Then the letters come from the server.
     }
-    map = core.open(url, { ...options, scale, letters: !!pen, eastern: !!pen && ideographs !== false })
+    map = core.open(url, { ...options, scale, letters: !!pen, plays: true, eastern: !!pen && ideographs !== false })
     view = { width, height, scale }
     map.size(width, height, scale)
     if (gpu) hire()
@@ -149,6 +150,20 @@ const actions = {
       const it = await decoded
       alter(id, () => map.image(name, it ?? { width: 0, height: 0, data: new Uint8Array() }, options))
     })
+  },
+  /** A picture of a video or a canvas of the page, or its pixels: the first one is the answer to `url`. None if there is
+   * nothing to see. */
+  frame({ source, url, picture }) {
+    const start = performance.now()
+    const drawn = picture && (picture.data ? picture : pixels(picture))
+    let there = true
+    if (!url) there = !!drawn && map.show(source, drawn)
+    else if (drawn) map.picture(url, drawn)
+    else map.give(url, new Uint8Array(), 404)
+    postMessage({ kind: 'framed', source, there })
+    used.busy += performance.now() - start
+    dirty = true
+    soon()
   },
   /** What to fetch for an address that the page was asked about. */
   address({ n, to, wrong }) {
@@ -289,6 +304,11 @@ function fetchMore() {
     const url = waiting.shift()
     // The view may have moved on.
     if (!map.wants(url)) continue
+    // What moves in the page is there and not here.
+    if (url.startsWith(LIVE)) {
+      postMessage({ kind: 'live', url })
+      continue
+    }
     const kind = map.kind(url)
     flying++
     get(url)

@@ -40,8 +40,9 @@ pub struct Source {
     pub kind: SourceKind
     /// Address of a TileJSON or GeoJSON document, or of a picture.
     pub url: str
-    /// Addresses of the same video in different formats.
+    /// Addresses of the same video in different formats, or what a page calls its canvas, and whether that keeps changing.
     pub urls: Vec<str>
+    pub animate: bool
     pub tiles: Vec<str>
     pub min_zoom: u64
     pub max_zoom: u64
@@ -86,6 +87,7 @@ pub fn Source.new(name: str, kind: SourceKind) -> Source {
         kind,
         url: "",
         urls: [],
+        animate: true,
         tiles: [],
         min_zoom: 0,
         max_zoom: 22,
@@ -151,6 +153,8 @@ pub fn Source.from_json(name: str, j: std.json.Value) -> Source fails { Unsuppor
         for i in 0..list.len() { if list.at_view(i) is .Some(c) { if pair_of(c) is .Some(p) { s.corners.push(p) } } }
     }
     if j.get_view("urls") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(u) { s.urls.push(u.as_str() ?? "") } } }
+    if kind is .Canvas { s.urls = [text_of(j, "canvas")] }
+    s.animate = !(j.get_view("animate") is .Some(.Bool(false)))
     if kind is .GeoJson { s.read_geojson(j)? }
     s
 }

@@ -13,6 +13,8 @@ pub struct Page {
     fonts: bloodmap.host.Fonts
     /// Whether the host draws letters that it is asked for, and whether all of China, Japan and Korea.
     pens: bool
+    /// Whether it plays videos, and has the canvases that a style names.
+    plays: bool
     eastern: bool
     /// Whether symbols only make room for those of the same source.
     apart: bool
@@ -132,6 +134,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         cam: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, width: 1, height: 1, zoom: 0.0 }
         fonts: bloodmap.host.Fonts.new()
         pens: said(options, "letters")
+        plays: said(options, "plays")
         eastern: said(options, "eastern")
         apart: options.get_view("crossSourceCollisions") is .Some(.Bool(false))
         files: !BARE && (said(options, "fonts") || !named.is_empty())
@@ -187,6 +190,7 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                     e.world.eastern = p.pens && p.eastern
                     e.world.indian = p.pens
                     e.world.splits = p.pens || bloodmap.host.KNOWS_WORDS
+                    if p.plays { e.hand_over() }
                     p.engine = .Some(move e)
                     p.trouble = ""
                 }
@@ -582,6 +586,16 @@ pub fn Page.image(mut p: Page, name: str, move picture: Option<bloodmap.host.Pix
         .Ok(_) => ""
         .Err(x) => x.message()
     }
+}
+
+/// Makes `picture` what the image, video or canvas source `name` shows. False if there is no such source any more, or nothing
+/// was asked for yet.
+pub fn Page.show(mut p: Page, name: str, move picture: Option<bloodmap.host.Pixels>) -> bool {
+    let .Some(e) = std.mem.take(mut p.engine) else { return false }
+    let has = e.world.style.sources.any({ s => s.name == name && (s.kind is .Image || s.kind is .Video || s.kind is .Canvas) })
+    if has { if picture is .Some(t) { e.show_picture(name, bloodmap.gfx.Texture.from_rgba(t.w, t.h, t.rgba)) } }
+    p.engine = .Some(move e)
+    has
 }
 
 /// Where places are in the view of `cam`: `places` has their longitudes and latitudes, and `out` three numbers each,

@@ -99,6 +99,7 @@ export class BloodMap extends EventTarget {
     this.round = 0
     this.setLimits(options)
     this.calls = new Map()
+    this.reels = new Map()
     this.options = options
     this.breaks = 0
     this.ready = this.#open()
@@ -206,6 +207,30 @@ export class BloodMap extends EventTarget {
     this.worker.onmessage = this.worker.onerror = null
     for (const call of this.calls.values()) call.reject(new Error(why))
     this.calls.clear()
+    this.#still()
+  }
+
+  /** Stops what moves on the map. */
+  #still() {
+    for (const reel of this.reels.values()) reel.stop()
+    this.reels.clear()
+  }
+
+  /** Has the video or the canvas of a source go to the map, which asked for it at `url`. */
+  async #live(url) {
+    const { worker } = this
+    const { Reel } = await import('./reel.mjs')
+    if (this.gone || worker !== this.worker) return
+    const what = JSON.parse(url.slice(url.indexOf(':') + 1))
+    this.reels.get(what.source)?.stop()
+    let first = url
+    // Firefox shows nothing for a moment when the thread that draws on the page reads a picture out of the graphics card.
+    const reel = new Reel(what, DIRECT, picture => {
+      if (reel.over || worker !== this.worker) return picture?.close?.()
+      worker.postMessage({ kind: 'frame', source: what.source, url: first, picture }, picture ? [picture.data?.buffer ?? picture] : [])
+      first = undefined
+    })
+    this.reels.set(what.source, reel)
   }
 
   /**
@@ -297,6 +322,14 @@ export class BloodMap extends EventTarget {
     } else if (data.kind === 'surface') {
       const canvas = this.#surface()
       this.worker.postMessage({ kind: 'surface', canvas }, [canvas])
+    } else if (data.kind === 'live') {
+      this.#live(data.url)
+    } else if (data.kind === 'framed') {
+      const reel = this.reels.get(data.source)
+      if (data.there || !reel) return reel?.framed()
+      // The source is gone.
+      reel.stop()
+      this.reels.delete(data.source)
     } else if (data.kind === 'broken') {
       this.#broke(data.what)
     } else if (data.kind === 'trouble') {
@@ -719,7 +752,26 @@ export class BloodMap extends EventTarget {
 
   /** Changes the style, for instance `{ do: 'set_property', layer: 'water', key: 'fill-color', value: '#48c' }`. */
   change(what) {
+    const reel = this.reels.get(what.source)
+    if (reel && (what.do === 'play' || what.do === 'pause')) return Promise.resolve(reel[what.do]())
     return this.#call('change', { what })
+  }
+
+  /** The `<video>` that plays source `source`, once the map has asked for it. It has no sound until that is turned on:
+   * `map.video('clip').muted = false`. */
+  video(source) {
+    const it = this.reels.get(source)?.element
+    return it instanceof HTMLVideoElement ? it : undefined
+  }
+
+  /**
+   * Has `picture` be what the canvas source `source` shows: a canvas, an `ImageBitmap` or anything else that a canvas can
+   * draw. It takes that only for canvases that are not in the page, or whose source says `animate: false`.
+   */
+  async show(source, picture) {
+    const reel = this.reels.get(source)
+    if (!reel) throw new Error(`there is no canvas source \`${source}\` in the view`)
+    return reel.put(picture ?? reel.element)
   }
 
   /**
@@ -744,6 +796,7 @@ export class BloodMap extends EventTarget {
     cancelAnimationFrame(this.told)
     this.watch?.disconnect()
     if (this.density) this.density.onchange = null
+    this.#still()
     this.worker?.postMessage({ kind: 'close' })
     this.spare?.terminate()
     this.box.remove()

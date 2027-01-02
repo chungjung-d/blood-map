@@ -334,6 +334,16 @@ pub fn map_icon(h: u64, name: [u8], pixels: [u8], width: u32, height: u32, optio
     n
 }
 
+/// Makes a picture that the host has decoded, `pixels` as for `map_picture`, what the image, video or canvas source `name`
+/// shows from now on. 0 if there is no such source.
+@export("map_show")
+pub fn map_show(h: u64, name: [u8], pixels: [u8], width: u32, height: u32) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let done = p.show(text_of(name), bloodmap.host.Pixels.of(width, height, pixels))
+    back(h, move p)
+    if done { 1 } else { 0 }
+}
+
 /// Copies out what the last call said.
 @export("map_answer")
 pub fn map_answer(h: u64, mut out: [u8]) {

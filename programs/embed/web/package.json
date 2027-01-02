@@ -18,6 +18,6 @@
     "./package.json": "./package.json"
   },
   "sideEffects": false,
-  "files": ["blood-map.mjs", "blood-map.d.ts", "map.mjs", "thread.mjs", "worker.mjs", "crew.mjs", "drawer.mjs", "gl.mjs", "pen.mjs", "pictures.mjs", "files.mjs", "blood-map.wasm", "blood-map-files.wasm", "THIRD-PARTY.md"],
+  "files": ["blood-map.mjs", "blood-map.d.ts", "map.mjs", "thread.mjs", "worker.mjs", "crew.mjs", "drawer.mjs", "gl.mjs", "pen.mjs", "pictures.mjs", "reel.mjs", "files.mjs", "blood-map.wasm", "blood-map-files.wasm", "THIRD-PARTY.md"],
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" }
 }

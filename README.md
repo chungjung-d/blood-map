@@ -249,7 +249,7 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
   global state. Custom layers, which the application draws itself.
 - **All expressions**, legacy filters and functions, and colour interpolation in RGB, HCL, Lab, Oklab and Oklch.
 - **Sources**: vector tiles (MVT and MapLibre Tiles), raster and raster-dem tiles, GeoJSON with clustering, images,
-  video (WebM with VP8) and canvases. Overzooming, TMS and quadkey addresses, sparse tilesets, `promoteId`.
+  video and canvases. Overzooming, TMS and quadkey addresses, sparse tilesets, `promoteId`.
 - **Labels**: collisions, variable anchors, text along lines, vertical text, mixed formatting, icons that stretch
   around text.
 - **Text in every script**: letters that join, move or merge by the rules of the font, as in Arabic, Devanagari,
@@ -262,7 +262,8 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
 
 Not covered:
 
-- Video other than VP8 in WebM, and its sound.
+- Outside of web pages, video other than WebM with VP8, and its sound. In a page the browser plays it, and whatever it can
+  play will do.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.
 - A GPU for pictures without a window. In web pages, apps and the window it draws everything a style can ask for.

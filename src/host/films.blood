@@ -18,6 +18,7 @@ priv fn Playing.place(p: Playing, now: f64) -> f64 { if p.since is .At(t) { p.at
 
 /// Shows the pictures of the videos that belong to `now`.
 fn Engine.roll(mut e: Engine, now: f64) {
+    if !PLAYS { return }
     let fresh: Vec<(str, bloodmap.gfx.Texture)> = []
     for p in mut e.films {
         if p.since is .Next { p.since = .At(now) }
@@ -31,6 +32,7 @@ fn Engine.roll(mut e: Engine, now: f64) {
 /// How many milliseconds the next picture of a video is away. `.None` when none is playing.
 pub fn Engine.next_picture(e: Engine) -> Option<f64> {
     let out: Option<f64> = .None
+    if !PLAYS { return out }
     for p in e.films {
         if p.since is .Paused { continue }
         let d = p.film.wait(p.place(e.world.now))
