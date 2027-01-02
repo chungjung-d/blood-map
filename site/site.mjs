@@ -22,7 +22,7 @@ class Live {
       this.onpicture?.(detail)
     })
     this.map.addEventListener('trouble', ({ detail }) => this.ontrouble?.(detail))
-    this.map.addEventListener('used', ({ detail }) => { this.gpu = detail.gpu })
+    this.map.addEventListener('used', ({ detail }) => { this.gpu = detail.gpu; this.onused?.() })
     return this.map
   }
   /** Resolves when nothing is left to load, or after `most` milliseconds. */
@@ -37,7 +37,7 @@ class Live {
     if (canvas.width > 1) { const kept = el('canvas', { className: 'kept', width: canvas.width, height: canvas.height }); kept.getContext('2d').drawImage(canvas, 0, 0); this.box.append(kept) }
     this.options = { ...this.options, ...(this.map.cam && this.map.view) }
     this.map.remove()
-    this.map = undefined
+    this.map = this.gpu = undefined
   }
 }
 
@@ -298,25 +298,56 @@ part()
 
 const HEIGHTS = { type: 'raster-dem', tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], encoding: 'terrarium', tileSize: 512, maxzoom: 12, attribution: 'Mapterhorn' }
 const SHOWS = {
-  Buildings: { look: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, choices: { Seoul: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, 'New York': { center: [-74.0105, 40.7085], zoom: 15, bearing: 28, pitch: 60 }, Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 } } },
+  // What to draw: the words on its picture, the changes it takes and how to undo them, and where to look.
+  Buildings: { says: 'In 3D', look: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, choices: { Seoul: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, 'New York': { center: [-74.0105, 40.7085], zoom: 15, bearing: 28, pitch: 60 }, Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 } } },
   Terrain: {
+    says: 'Hills and their shade',
     does: [{ do: 'add_source', source: 'heights', value: HEIGHTS }, { do: 'set_terrain', value: { source: 'heights', exaggeration: 1.4 } }, { do: 'add_layer', value: { id: 'shade', type: 'hillshade', source: 'heights', paint: { 'hillshade-exaggeration': 0.7, 'hillshade-shadow-color': '#3b2f4a' } }, before: 'waterway_tunnel' }],
     undoes: [{ do: 'set_terrain', value: null }, { do: 'remove_layer', layer: 'shade' }, { do: 'remove_source', source: 'heights' }],
     choices: { Bukhansan: { center: [126.985, 37.655], zoom: 12.9, bearing: 20, pitch: 72 }, Matterhorn: { center: [7.69, 45.99], zoom: 12.3, bearing: 175, pitch: 72 }, Fuji: { center: [138.74, 35.39], zoom: 11.4, bearing: -30, pitch: 70 } },
   },
-  Globe: { does: [{ do: 'set_projection', value: { type: 'globe' } }], undoes: [{ do: 'set_projection', value: { type: 'mercator' } }], choices: { Asia: { center: [115, 25], zoom: 1.9, bearing: 0, pitch: 0 }, Africa: { center: [20, 5], zoom: 1.9, bearing: 0, pitch: 0 }, Americas: { center: [-85, 15], zoom: 1.9, bearing: 0, pitch: 0 } } },
-  'Every script': { choices: { 'القاهرة': { center: [31.245, 30.047], zoom: 13.4, bearing: 0, pitch: 0 }, 'दिल्ली': { center: [77.225, 28.645], zoom: 12.6, bearing: 0, pitch: 0 }, 'ភ្នំពេញ': { center: [104.921, 11.563], zoom: 13.6, bearing: 0, pitch: 0 }, 'თბილისი': { center: [44.803, 41.697], zoom: 14, bearing: 0, pitch: 0 }, '서울': { center: [126.985, 37.57], zoom: 14, bearing: 0, pitch: 0 } } },
-  Restyle: { colour: true, choices: { '#6a1b9a': 1, '#0b6e4f': 1, '#c4162c': 1 }, at: { center: [12.337, 45.436], zoom: 13.6, bearing: 0, pitch: 0 } },
+  Globe: { says: 'All of it at once', does: [{ do: 'set_projection', value: { type: 'globe' } }], undoes: [{ do: 'set_projection', value: { type: 'mercator' } }], choices: { Asia: { center: [115, 25], zoom: 1.9, bearing: 0, pitch: 0 }, Africa: { center: [20, 5], zoom: 1.9, bearing: 0, pitch: 0 }, Americas: { center: [-85, 15], zoom: 1.9, bearing: 0, pitch: 0 } } },
+  '100,000 markers': {
+    says: 'Of five kinds',
+    note: '// places: 100,000 made-up points, as GeoJSON',
+    does: () => [
+      { do: 'add_source', source: 'places', value: { type: 'geojson', data: places() } },
+      { do: 'add_layer', value: { id: 'places', type: 'circle', source: 'places', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 15, 7], 'circle-color': ['match', ['get', 'kind'], 0, '#e6463c', 1, '#3c78e6', 2, '#37a35a', 3, '#e6a53c', '#8250c8'], 'circle-stroke-width': 0.8, 'circle-stroke-color': '#fff' } } },
+    ],
+    undoes: [{ do: 'remove_layer', layer: 'places' }, { do: 'remove_source', source: 'places' }],
+    choices: { 'The whole city': { center: [126.985, 37.55], zoom: 10.9, bearing: 0, pitch: 0 }, 'Tilted': { center: [126.985, 37.545], zoom: 12.6, bearing: -20, pitch: 60 }, 'The streets': { center: [126.978, 37.5665], zoom: 14.6, bearing: 0, pitch: 0 } },
+  },
+  'Every script': { says: 'Arabic to Khmer', choices: { 'القاهرة': { center: [31.245, 30.047], zoom: 13.4, bearing: 0, pitch: 0 }, 'दिल्ली': { center: [77.225, 28.645], zoom: 12.6, bearing: 0, pitch: 0 }, 'ភ្នំពេញ': { center: [104.921, 11.563], zoom: 13.6, bearing: 0, pitch: 0 }, 'თბილისი': { center: [44.803, 41.697], zoom: 14, bearing: 0, pitch: 0 }, '서울': { center: [126.985, 37.57], zoom: 14, bearing: 0, pitch: 0 } } },
+  Restyle: { says: 'While it runs', colour: true, choices: { '#6a1b9a': 1, '#0b6e4f': 1, '#c4162c': 1 }, at: { center: [12.337, 45.436], zoom: 13.6, bearing: 0, pitch: 0 } },
 }
+/** 100,000 made-up places around Seoul of five kinds, the more the closer to the middle. They are made when first asked for. */
+const places = () => (places.made ??= {
+  type: 'FeatureCollection',
+  // In small lots, for none of the kinds to lie on top of all others.
+  features: Array.from({ length: 1000 }, (_, i) => ({ type: 'Feature', properties: { kind: i % 5 }, geometry: { type: 'MultiPoint', coordinates: Array.from({ length: 100 }, () => {
+    const far = Math.sqrt(-2 * Math.log(1 - Math.random())), to = Math.random() * 2 * Math.PI
+    return [126.985 + far * Math.cos(to) * 0.11, 37.55 + far * Math.sin(to) * 0.07]
+  }) } })),
+})
 const PLAIN = '#9ebdff'
 const trial = new Live($('map'), { style: 'https://tiles.openfreemap.org/styles/liberty', ...SHOWS.Buildings.look })
-trial.onpicture = ({ took, waiting }) => { $('ms').textContent = `${brief(took)}, ${waiting ? 'still loading' : trial.gpu ? 'drawn by the GPU' : 'drawn by the CPU'}` }
+let latest = {} // what was said about the last picture there
+const told = () => {
+  const { took, waiting } = latest
+  // Without a graphics card there is nothing to choose.
+  $('other').textContent = trial.gpu ? 'Without the GPU' : trial.options.gpu === false ? 'With the GPU' : ''
+  // What a graphics card does after it was told is not in the time.
+  $('ms').textContent = waiting || took === undefined || trial.gpu === undefined ? 'loading' : trial.gpu ? `Laid out in ${brief(took)}, drawn by the GPU` : `Drawn by the CPU in ${brief(took)}`
+}
+trial.onpicture = detail => { latest = detail; told() }
+trial.onused = told
 trial.ontrouble = what => { $('ms').textContent = `It stopped: ${what}` }
 
 const escape = s => s.replace(/[&<]/g, c => (c === '&' ? '&amp;' : '&lt;'))
 /** Code as text, with what is in quotes set apart. */
 const paint = code => escape(code).replace(/(^|\s)((?:\/\/|# ).*)$/gm, '$1<u>$2</u>').replace(/'[^'\n]*'/g, '<em>$&</em>')
 const js = v => {
+  if (v && v === places.made) return 'places'
   if (Array.isArray(v)) return `[${v.map(js).join(', ')}]`
   if (v && typeof v === 'object') return `{ ${Object.entries(v).map(([k, x]) => `${/^\w+$/.test(k) ? k : `'${k}'`}: ${js(x)}`).join(', ')} }`
   return typeof v === 'string' ? `'${v}'` : String(v)
@@ -326,18 +357,20 @@ const report = () => { $('ran').innerHTML = paint(ran.join('\n')) }
 const change = async what => { ran.push(`map.change(${js(what)})`); await trial.map.change(what).catch(e => ran.push(`// ${e}`)) }
 const jump = view => { ran.push(`map.jumpTo(${js(view)})`); trial.map.jumpTo(view) }
 
+/** Shows `name`, where it is best seen, or at `view`. */
 let shown
-async function put(name) {
+async function put(name, view) {
   const mine = (put.last = {})
   trial.start()
   await trial.map.ready
   if (put.last !== mine) return
   if (shown && shown !== name) for (const c of SHOWS[shown].undoes ?? []) await trial.map.change(c).catch(() => {})
   const show = SHOWS[name], fresh = shown !== name
+  const does = typeof show.does === 'function' ? show.does() : show.does ?? []
   shown = name
-  ran = []
-  if (fresh) for (const c of show.does ?? []) await change(c)
-  else for (const c of show.does ?? []) ran.push(`map.change(${js(c)})`)
+  ran = show.note ? [show.note] : []
+  if (fresh) for (const c of does) await change(c)
+  else for (const c of does) ran.push(`map.change(${js(c)})`)
   const pressed = (b, all) => { for (const x of all) x.setAttribute?.('aria-pressed', x === b) }
   const again = ran.length
   const box = $('choices')
@@ -345,16 +378,28 @@ async function put(name) {
     const set = async value => { ran.length = again; await change({ do: 'set_property', layer: 'water', key: 'fill-color', value }); report() }
     const input = el('input', { type: 'color', value: PLAIN, id: 'water', oninput: () => set(input.value) })
     box.replaceChildren(el('label', { htmlFor: 'water' }, 'Colour of the water', input), ...Object.keys(show.choices).map(c => { const b = el('button', { type: 'button', ariaLabel: `Water ${c}`, onclick: () => { input.value = c; set(c) } }, '    '); b.style.background = c; return b }))
-    trial.map.jumpTo(show.at)
+    trial.map.jumpTo(view ?? show.at)
     input.value = '#6a1b9a'
     await set(input.value)
     return
   }
   box.replaceChildren(...Object.entries(show.choices).map(([n, view]) => { const b = el('button', { type: 'button', textContent: n, onclick: () => { pressed(b, box.children); ran.length = again; jump(view); report() } }); return b }))
-  box.firstChild.click()
+  if (!view) return box.firstChild.click()
+  jump(view)
+  report()
+}
+/** The same once more, drawn by the other one. */
+$('other').onclick = () => {
+  const { view } = trial.map, name = shown
+  trial.stop()
+  trial.options.gpu = trial.options.gpu === false
+  latest = {}
+  told()
+  shown = undefined
+  put(name, view)
 }
 SHOWS.Restyle.undoes = [{ do: 'set_property', layer: 'water', key: 'fill-color', value: PLAIN }]
-for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, textContent: n, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }))
+for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }, el('img', { src: `show-${i}.webp`, alt: '', width: 400, height: 250 }), el('b', { textContent: n }), el('span', { textContent: SHOWS[n].says })))
 tabs($('shows'), id => put(Object.keys(SHOWS)[id.slice(5)]))
 near(document.querySelector('.stage'), '200px', yes => {
   if (yes) put(shown ?? 'Buildings')
