@@ -192,6 +192,10 @@ pre { margin: 0; overflow-x: auto; font: 400 .92rem/1.65 var(--figures); tab-siz
 #copy { display: block; margin: -4px 0 4px auto; font-size: .95rem; }
 @media (min-width: 980px) { #use { display: grid; grid-template-columns: 5fr 7fr; gap: 64px; } #use .say { align-content: start; } }
 
+#built h2 { margin-bottom: 20px; }
+#built p { color: var(--dim); font-size: 1.15rem; }
+#built a { color: var(--ink); font-weight: 700; }
+
 #before h2 { margin-bottom: 32px; }
 #before ul { list-style: none; margin: 0 0 40px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px 56px; max-width: 1080px; color: var(--dim); }
 #before li { border-top: 1px solid var(--line); padding-top: 14px; }
