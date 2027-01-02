@@ -23,9 +23,11 @@ pub struct Engine {
     /// nothing else is to do.
     pub hasty: bool
     priv checks: Vec<Need>
-    /// Whether the view moves about. Coarse tiles then come first, and the coarsest once nothing else is to do:
-    /// they fill in when new ground comes into view faster than its tiles.
+    /// Whether the view moves about. Coarse tiles then come as well, once the view has all it needs: they fill in when new
+    /// ground comes into view faster than its tiles.
     pub roams: bool
+    /// Whether it does so right now. What fills in first then comes first.
+    pub rushes: bool
     /// How many bytes of tiles stay that the view does not need, for when it comes back.
     pub room: u64
     /// The tiles that can go, and what they take together.
@@ -92,7 +94,7 @@ pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails {
 /// An engine for `style`. Addresses in it are relative to `base`.
 pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine {
     let notes = std.mem.take(mut style.warnings)
-    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, opening: [], hasty: false, checks: [], roams: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
+    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
     let chart = e.world.style.chart()
     for i in 0..e.world.style.sources.len() {
@@ -292,8 +294,9 @@ pub enum What { Tile, Picture, Heights, Glyphs(bloodmap.scene.GlyphRange), Group
     Sprite(str)
 }
 
-/// Something a frame wants that has not been loaded, and the addresses that hold it together.
-pub struct Need { pub key: str, pub urls: Vec<str>, pub what: What, pub fresh: Freshness = .Fixed, pub fonts: Vec<bloodmap.style.FontFile> = [], pub source: str = "", pub id: bloodmap.scene.TileId = bloodmap.scene.TileId { z: 0, x: 0, y: 0 } }
+/// Something a frame wants that has not been loaded, and the addresses that hold it together. The view itself can do without
+/// what is `idle`.
+pub struct Need { pub key: str, pub urls: Vec<str>, pub what: What, pub fresh: Freshness = .Fixed, pub fonts: Vec<bloodmap.style.FontFile> = [], pub source: str = "", pub id: bloodmap.scene.TileId = bloodmap.scene.TileId { z: 0, x: 0, y: 0 }, pub idle: bool = false }
 
 /// The answer to a `Need`, decoded off the engine's thread.
 pub enum Loaded {
@@ -666,9 +669,12 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
         let url = e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")
         out.push(Need { key, urls: [url], what: .Glyphs(r.clone()), fonts })
     }
-    for (source, t) in later { if e.world.source(source) is .Some(s) { e.want_tile(s, t, cam.scale, mut done, mut out) } }
-    // With nothing else to do, see whether the copies are still good.
-    if out.is_empty() { for c in e.checks { out.push(c.clone()) } }
+    // With nothing else to do, get what may come into view, and see whether the copies are still good.
+    if out.is_empty() {
+        for (source, t) in later { if e.world.source(source) is .Some(s) { e.want_tile(s, t, cam.scale, mut done, mut out) } }
+        if out.is_empty() { for c in e.checks { out.push(c.clone()) } }
+        for i in 0..out.len() { out[i].idle = true }
+    }
     out
 }
 
@@ -697,7 +703,7 @@ priv fn Engine.sought(e: Engine, cam: bloodmap.scene.Camera, stage: bloodmap.sce
                     if id.z.to_i64() % STRIDE != 0 { continue }
                     // All that is above is there already.
                     if !above.insert((id.z, id.x, id.y)) { break }
-                    if near { first.push((name.clone(), id)) } else { later.push((name.clone(), id)) }
+                    if near && e.rushes { first.push((name.clone(), id)) } else { later.push((name.clone(), id)) }
                     near = false
                 }
             }
@@ -911,6 +917,12 @@ test "zooming far out and back leaves no holes, and asks for nothing twice" {
     e.roams = true
     let cam = bloodmap.scene.Camera { lng: 127.0, lat: 37.5, zoom: 16.0, pitch: 60.0, width: 800, height: 600, scale: 1.0 }
     provide { std.tasks.Tasks.Deterministic } {
+        // What the view needs is not kept waiting by what could fill in, unless it moves.
+        let level = bloodmap.scene.Camera { pitch: 0.0, ..cam }
+        assert e.wants(level).all({ n => n.id.z == 14 && !n.idle })
+        e.rushes = true
+        assert e.wants(level)[0].id.z == 12
+        e.rushes = false
         let asked: Set<str> = Set.new()
         loop {
             let needs = e.wants(cam)
@@ -922,6 +934,7 @@ test "zooming far out and back leaves no holes, and asks for nothing twice" {
         }
         // The coarse tiles are there.
         for z in [0u64, 4, 8, 12] { assert e.held.keys().any({ k => k.starts_with("v/$z/") }) }
+        e.rushes = true
         // Four steps pass until an answer comes.
         let flying: Vec<(u64, Need)> = []
         for step in 0..160u64 {

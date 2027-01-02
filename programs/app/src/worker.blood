@@ -227,6 +227,7 @@ pub fn draw_loop(
         due = .None
         let .Some(c) = cam else { continue }
         let moving = now - moved < STILL
+        e.rushes = moving
         let exact = if last is .Some(l) { l == c } else { false }
         // What was drawn in a hurry is drawn well once the map rests.
         let owing = if cards.is_empty() { 1.0e18 } else { cards[0].owing() ?? 1.0e18 }
@@ -249,8 +250,8 @@ pub fn draw_loop(
             e.trim(c)
             e.world.rehearse(c)
             let needs = e.wants(c)
-            let waiting = needs.len()
-            if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
+            let waiting = needs.count({ n => !n.idle })
+            if !needs.is_empty() { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
             let round = e.world.roundness(c)
             let done: Result<(u64, Vec<u8>), bloodmap.gl.Trouble> = try shown(mut cards[0], e.world, c, paper(round), queued(rooms) ?? [])
             match move done {
@@ -282,8 +283,8 @@ pub fn draw_loop(
             if i == 0 { e.world.recompose(view, mut half[0].list) } else { half[0].needs = e.wants(view) }
         })
         let needs = std.mem.take(mut halves[1].needs)
-        let waiting = needs.len()
-        if waiting > 0 { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
+        let waiting = needs.count({ n => !n.idle })
+        if !needs.is_empty() { let _ = errands.send(.Wish(Wish { needs, how: e.recipe(), seen })) }
         let f = bloodmap.gfx.Renderer.draw(halves[0].list, e.world.assets)
         let round = e.world.roundness(view)
         let rgba = f.over(space(round), queued(rooms) ?? [])

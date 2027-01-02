@@ -33,6 +33,9 @@ pub struct Page {
     sure: Option<(bloodmap.scene.Camera, f64)>
     /// What time the host said it was.
     clock: f64
+    /// The view that was last asked for, and when that was new.
+    seen: (f64, f64, f64)
+    since: f64
     /// When to ask again for what the network did not deliver, and how long to wait the time after that.
     again: Option<f64>
     pause: f64
@@ -57,6 +60,8 @@ pub struct Page {
 
 /// For how long what a view is lacking counts as known while nothing changes, in milliseconds.
 const SURE: f64 = 250.0
+/// Views that follow each other within so many milliseconds are one move. Else the map went somewhere else at once.
+const STEADY: f64 = 500.0
 
 /// How long to wait before asking again, at first and at most, in milliseconds.
 const FIRST_PAUSE: f64 = 1000.0
@@ -121,6 +126,8 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         todo: []
         sure: .None
         clock: 0.0
+        seen: (0.0, 0.0, 0.0)
+        since: -STEADY
         again: .None
         pause: FIRST_PAUSE
         last: bloodmap.gfx.Frame.none()
@@ -239,6 +246,12 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
             p.engine = .Some(move e)
             return ""
         } }
+        let here = (p.cam.lng, p.cam.lat, p.cam.zoom)
+        e.rushes = now - p.since < STEADY && (e.rushes || here != p.seen)
+        if here != p.seen {
+            p.seen = here
+            p.since = now
+        }
         p.sure = .Some((p.cam, now))
         p.todo = e.wants(p.cam)
         for n in p.todo { for u in p.sources_of(n) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
@@ -427,7 +440,7 @@ pub struct State {
     round: f64
     /// Whether a picture of it cannot be moved to where another view has it without bending what it shows.
     deep: bool
-    /// Whether the style is here, how much is still missing, and whether the picture changes by itself.
+    /// Whether the style is here, how much the view is still missing, and whether the picture changes by itself.
     open: bool
     waiting: u64
     moving: bool
@@ -441,7 +454,7 @@ pub struct State {
 
 pub fn Page.state(p: Page) -> State {
     let c = p.cam
-    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.len() }, moving: false, due: 0.0, credit: "", trouble: p.trouble.clone(), notes: [] }
+    let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.count({ n => !n.idle }) }, moving: false, due: 0.0, credit: "", trouble: p.trouble.clone(), notes: [] }
     if p.engine is .Some(e) {
         s.open = true
         s.round = e.world.roundness(c)
@@ -664,14 +677,19 @@ test "a host that makes pictures has less loaded, clear paper and its own fonts"
             assert !p.draw(0.0, 0, mut out.view_of_mut()) && out.all({ b => b == 7 })
             let _ = p.asks(0.0)
             p.give("https://m.org/style.json", style, 200)
-            // Four tiles meet here. Who moves about has the coarser ones too.
+            // Four tiles meet here.
             let asked: Vec<str> = [u.clone() for u in p.asks(0.0).split("\n")]
-            assert asked.len() == (if still { 4 } else { 9 }) && asked.any({ u => u.starts_with("https://m.org/4/") }) != still
+            assert asked.len() == 4 && asked.all({ u => u.starts_with("https://m.org/5/") }) && p.state().waiting == 4
             assert !p.draw(0.0, 1, mut out.view_of_mut()) && out.all({ b => b == 7 }) && p.draw(0.0, 0, mut out.view_of_mut())
             let (west, east) = (out[5 * 80 + 4 * 2..5 * 80 + 4 * 2 + 4].to_vec(), out[5 * 80 + 4 * 17..5 * 80 + 4 * 17 + 4].to_vec())
             if still {
                 assert west == [0, 0, 0, 0] && east[0] >= 253 && east[1] == 0 && east[2] == 0 && std.num.max(east[3], 128) - std.num.min(east[3], 128) <= 1
             } else { assert west == [235, 235, 230, 255] && east[0] > 240 && east[1] > 110 && east[3] == 255 }
+            // Who moves about gets the coarser ones too, once the view has its own, and is not kept waiting for them.
+            for u in asked { p.give(u, [], 200) }
+            while p.ready() is .Some((needs, given)) { provide { Given(given) } { p.take(needs) } }
+            let more = p.asks(1.0)
+            assert more.contains("https://m.org/4/") != still && more.contains("https://m.org/0/0/0") != still && p.state().waiting == 0
         }
         for (fonts, first, count) in [("[\"a.ttf\",{\"url\":\"b.ttc\",\"index\":1},{\"url\":\"c.ttf\",\"script\":\"arab\"},{\"bold\":true},5]", "font:a.ttf", 2u64), ("true", "font:/", 20), ("false", "", 0)] {
             let p = Page.new("https://m.org/style.json", std.json.Value.parse("{\"center\":[0,0],\"zoom\":1,\"fonts\":$fonts}")?)
