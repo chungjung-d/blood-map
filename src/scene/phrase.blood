@@ -321,7 +321,6 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
         }
         let cps = code_points(p.text)
         let font = w.fonts.get_view(p.stack)
-        if font.is_none() && cps.any({ c => w.is_out(p.stack, c) }) { return .None }
         let pieces: Vec<bloodmap.script.Piece> = if bloodmap.script.is_complex(cps) { bloodmap.script.pieces(cps) } else { [] }
         let ends = if pieces.is_empty() { [] } else { w.ends_of(cps, pieces) }
         let next: u64 = 0
@@ -352,7 +351,7 @@ priv fn World.spell(w: World, words: Words, size: f64, mut pictures: Vec<Icon>, 
                 if turned != cp { if f.get_cloned(turned) is .Some(g) { below = .Some((turned, g)) } }
                 // Half a label is worse than one that comes a moment later.
                 if glyph.is_none() && w.is_out(p.stack, c) { return .None }
-            }
+            } else if w.is_out(p.stack, c) { return .None }
             if glyph.is_none() && w.local {
                 let t = ""
                 std.text.push_scalar(mut t, cp)
