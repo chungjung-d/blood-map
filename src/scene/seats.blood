@@ -116,30 +116,28 @@ fn World.keeps(w: World, seats: Option<Seats>, cam: Camera, on: Stage, layers: V
     w.is_as_before(s.basis, on, layers, false)
 }
 
-/// The symbols of `seat` as they are seen now.
-priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
+/// Adds the symbols of `seat` as they are seen now.
+priv fn World.reseat(w: World, d: Desk, seat: Seat, mut c: Crowd) {
     let place = d.places[seat.origin.0.to_u64()]
-    let .Some(tile) = w.tile_of(place) else { return .None }
+    let .Some(tile) = w.tile_of(place) else { return }
     let src = tile.layers[seat.origin.1.to_u64()]
     let f = seat.origin.2.to_u64()
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
     let up = d.how.height.at(d.cam.zoom, f, src)
-    let anchors: Vec<Anchor> = []
+    let lines = w.lines_of(d, place.key, seat.strand, seat.lines)
+    let from = c.anchors.len()
+    let last: Option<Whole> = .None
     for s in seat.stands {
         let found: Option<Anchor> = .None
         if s.along is .Some((i, along)) {
-            let .Some(lines) = w.lines_of(d, place.key, seat.strand, seat.lines) else { continue }
-            found = d.strung(w, fit, s.at, up, lines[i.to_u64()], along)
+            let .Some(all) = lines else { continue }
+            found = d.strung(w, fit, s.at, up, all[i.to_u64()], i, along, mut last, mut c.roads)
         } else { found = d.anchor(w, fit, s.at, up) }
-        if move found is .Some(a) {
-            a.told = .Some(s.ruling)
-            anchors.push(move a)
-        }
+        if found is .Some(a) { c.anchors.push(Anchor { told: .Some(s.ruling), ..a }) }
     }
-    if anchors.is_empty() { return .None }
-    let said = w.phrase_at(seat.phrase, [])
-    let (sign, homeless) = w.outfit(d, said, f, src)
-    .Some(d.made(seat.phrase, seat.origin, src, fit, place, anchors, seat.strand, [], sign, homeless))
+    if c.anchors.len() == from { return }
+    let (sign, homeless) = w.outfit(d, w.phrase_at(seat.phrase, []), f, src)
+    c.all.push(d.made(seat.phrase, seat.origin, src, fit, place, (from, c.anchors.len()), seat.strand, seat.lines.clone(), sign, homeless))
 }
 
 /// The symbols of `layers`, given bottom to top, by layer, like `World.place_labels`, where the last picture had them.
@@ -150,11 +148,11 @@ fn World.keep_labels(w: World, shot: Shot, layers: Vec<u64>, s: Seats) -> Map<u6
         let own = w.guise_anew(l, shot.cam)
         let d = w.desk(l, w.guise(l, shot.cam) ?? own, shot.stage, shot.air)
         let .Some(seats) = s.of[k] else { return match move w.prepare(l, d, .None, false, true) { .Placed { ink, .. } => ink, _ => Inked.new() } }
-        let some: Vec<Ready> = Vec.with_capacity(seats.len())
-        for seat in seats { if move reseated(w, d, seat) is .Some(r) { some.push(move r) } }
+        let crowd = Crowd.new(seats.len())
+        for seat in seats { w.reseat(d, seat, mut crowd) }
         let order = d.how.order
         let ink = Inked.new()
-        settle(w, some, [], d, order, mut Rulings.new(false), mut Taken.new(1.0, 1.0, 0.0), mut ink)
+        settle(w, crowd, d, order, mut Rulings.new(false), mut Taken.new(1.0, 1.0, 0.0), mut ink)
         if order is .Down { (move ink).downwards(shot.height) } else { ink }
     })
     let out: Map<u64, Inked> = Map.new()

@@ -339,3 +339,38 @@ test "labels are strung anew when their letters come" {
         assert w.letters_of_all(cam).len() > before.len() && w.letters_of_all(cam) == plain.letters_of_all(cam)
     }
 }
+
+test "a line is put on screen once for all labels on it" {
+    let w = streets()?
+    provide { std.tasks.Tasks.Deterministic } {
+        for pitch in [0.0f64, 50.0] {
+            let cam = Camera { lng: 0.0, lat: 0.0, zoom: 2.5, width: 900, height: 400, pitch }
+            w.rehearse(cam)
+            let stage = w.stage(cam)
+            w.lay_out(mut stage, [0])
+            let l = w.style.layers[0]
+            let own = w.guise_anew(l, stage.cam)
+            let d = w.desk(l, w.guise(l, stage.cam) ?? own, stage, w.air(stage))
+            let .Waiting { crowd, .. } = w.prepare(l, d, .None, true, false) else { fail std.Malformed { at: 0 } }
+            // What lies on the ground goes along the line there.
+            let pieces: Set<(u32, u32)> = Set.new()
+            for r in crowd.all {
+                let .Some(lines) = w.lines_of(d, "v/0/0/0", r.strand, r.lines) else { fail std.Malformed { at: 1 } }
+                for a in crowd.anchors[r.anchors.0..r.anchors.1] {
+                    if a.along is .Some((i, _)) { pieces.insert((r.strand, i)) }
+                    let .Some(road) = a.road(d.text, .Some(lines), crowd.roads) else { fail std.Malformed { at: 2 } }
+                    let (x, y, _) = road.path.point(road.at)
+                    let here = if pitch == 0.0 { bloodmap.tile.Pt { x: a.text.x, y: a.text.y } } else { a.at }
+                    assert std.f64.hypot(x - here.x, y - here.y) < 1.0e-6
+                }
+            }
+            assert crowd.all.len() == 2 && crowd.anchors.len() > pieces.len() && crowd.roads.len() == if pitch == 0.0 { pieces.len() } else { 0 }
+            // Those that join them keep theirs.
+            let (many, lines) = (crowd.anchors.len(), crowd.roads.len().to_u32())
+            let .Waiting { crowd: more, .. } = w.prepare(l, d, .None, true, false) else { fail std.Malformed { at: 3 } }
+            crowd.join(move more)
+            assert crowd.anchors.len() == 2 * many && crowd.all[2].anchors.0 == many
+            for k in 0..many { assert crowd.anchors[many + k].at == crowd.anchors[k].at && (if crowd.anchors[many + k].seen is .Some((i, _)) { i >= lines } else { pitch > 0.0 }) }
+        }
+    }
+}

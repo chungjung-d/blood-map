@@ -3,6 +3,9 @@ namespace bloodmap.scene
 
 const CELL: f64 = 64.0
 
+/// No number of a link.
+const NO_LINK: u32 = 0xffff_ffff
+
 /// Whether something may lie over what is there already.
 @derive(Copy, Eq)
 pub enum Overlap {
@@ -27,15 +30,16 @@ pub struct Held { pub space: Space, pub strict: bool, pub party: u32 = 0 }
 pub struct Tried { pub space: Space, pub shown: bool }
 
 /// Those who ask for room are of `party`. When it is `watched`, `notes` says which feature is where; when `tracing`, `tried` says what was
-/// looked at. `seats` says who was given room, if that is asked for and can be said.
-pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv cells: Vec<Vec<u32>>, pub spaces: Vec<Held>, pub party: u32 = 0, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [], seats: Option<Vec<Seat>> = .None }
+/// looked at. `seats` says who was given room, if that is asked for and can be said. For each cell there is the last of a chain of
+/// `links`, which are numbers of `spaces` and of the link before.
+pub struct Taken { priv all: bloodmap.gfx.Bounds, priv cols: u64, priv rows: u64, priv heads: Vec<u32>, priv links: Vec<(u32, u32)>, pub spaces: Vec<Held>, pub party: u32 = 0, pub watched: bool = false, pub notes: Vec<Note> = [], pub tracing: bool = false, pub tried: Vec<Tried> = [], seats: Option<Vec<Seat>> = .None }
 
 /// A screen of this size. What has no part within `beside` pixels of it finds no room at all.
 pub fn Taken.new(width: f64, height: f64, beside: f64) -> Taken {
     let cols = std.f64.ceil(width / CELL).to_u64() + 1
     let rows = std.f64.ceil(height / CELL).to_u64() + 1
     let around = bloodmap.gfx.Bounds { x0: -beside, y0: -beside, x1: width + beside, y1: height + beside }
-    Taken { all: around, cols, rows, cells: Vec.from_fn(cols * rows, { _ => [] }), spaces: [] }
+    Taken { all: around, cols, rows, heads: Vec.filled(cols * rows, NO_LINK), links: [], spaces: [] }
 }
 
 /// Cells a box touches: first and last column, first and last row.
@@ -65,7 +69,10 @@ pub fn Taken.is_free(t: Taken, b: Space, how: Overlap) -> bool {
     let (c0, c1, r0, r1) = reach(t, b.box)
     for r in r0..=r1 {
         for c in c0..=c1 {
-            for i in t.cells[r * t.cols + c] {
+            let next = t.heads[r * t.cols + c]
+            while next != NO_LINK {
+                let (i, before) = t.links[next.to_u64()]
+                next = before
                 let there = t.spaces[i.to_u64()]
                 if there.party == t.party && (there.strict || how is .Never) && meets(there.space, b) { return false }
             }
@@ -81,7 +88,8 @@ pub fn Taken.add(mut t: Taken, b: Space, how: Overlap) {
     for r in r0..=r1 {
         for c in c0..=c1 {
             let at = r * t.cols + c
-            t.cells[at].push(id)
+            t.links.push((id, t.heads[at]))
+            t.heads[at] = (t.links.len() - 1).to_u32()
         }
     }
 }
