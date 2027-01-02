@@ -387,6 +387,40 @@ async function early(page) {
   }
 }
 
+/** Has threads read something else from a canvas than what is on it, off by `most` of 255 at most, as some browsers do so that
+ * nobody is told apart by it. */
+const lies = (page, most) => page.route('**/worker.mjs', async route => route.fulfill({
+  contentType: 'text/javascript',
+  body: `{
+    const { prototype } = OffscreenCanvasRenderingContext2D
+    const { getImageData } = prototype
+    prototype.getImageData = function (...all) {
+      const read = getImageData.apply(this, all)
+      read.data.forEach((v, i) => (read.data[i] = v + (Math.random() * 2 - 1) * ${most}))
+      return read
+    }
+  }${await readFile(new URL('worker.mjs', import.meta.url))}`,
+}))
+
+/** Letters that the browser draws, unless it does not say what they look like. Then they come from the server. */
+async function letters(page) {
+  for (const [most, files] of [[0, []], [1, []], [255, ['49408-49663.pbf', '50688-50943.pbf']]]) {
+    await page.unrouteAll()
+    if (most) await lies(page, most)
+    await page.goto(home)
+    asked = []
+    await page.evaluate(async () => {
+      const { BloodMap } = await import('./blood-map.mjs')
+      const here = { type: 'geojson', data: { type: 'Point', coordinates: [0, 0] } }
+      const layers = [{ id: 'here', type: 'symbol', source: 'here', layout: { 'text-field': '서울', 'text-font': ['Any'] } }]
+      const map = new BloodMap(document.querySelector('#map'), { style: { version: 8, glyphs: 'fonts/{fontstack}/{range}.pbf', sources: { here }, layers } })
+      await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || done()))
+      map.remove()
+    })
+    assert.deepEqual(asked.filter(url => url.startsWith('/fonts/')).sort(), files.map(name => `/fonts/Any/${name}`))
+  }
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -431,6 +465,7 @@ for (const name of process.argv.slice(2)) {
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await letters(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }

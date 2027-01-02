@@ -11,12 +11,25 @@ const WEIGHTS = { thin: 100, hairline: 100, light: 300, 'extra ?light': 200, 'ul
 /** No character, and there never will be one: what stands in for it is what stands in for all that no font has. */
 const NOBODY = '\u0378'
 
+/** Letters bear it if what is read from a canvas is off by so much of 255, or less. */
+const BEARABLE = 8
+
+/** How far what a page reads from `ink` is from what it put there, up to 255. Some browsers answer with noise, or with
+ * something else altogether, so that nobody is told apart by how things are drawn. */
+export function noise(ink) {
+  const side = 32
+  const put = Uint8ClampedArray.from({ length: side * side * 4 }, (_, i) => (i % 4 === 3 ? 255 : Math.random() * 256))
+  ink.putImageData(new ImageData(put.slice(), side, side), 0, 0)
+  return ink.getImageData(0, 0, side, side).data.reduce((most, v, i) => Math.max(most, Math.abs(v - put[i])), 0)
+}
+
 export class Pen {
   /** `families` are CSS font families to try after those that the style names, `lang` the language to write in. */
   constructor(families, lang) {
     this.families = families
     this.lang = lang
     this.ink = new OffscreenCanvas(EM * 2, EM * 2).getContext('2d', { willReadFrequently: true })
+    if (noise(this.ink) > BEARABLE) throw new Error('this browser does not say what letters look like')
     this.holes = new Map() // by font, what letters look like that it does not have
   }
 
