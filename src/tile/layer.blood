@@ -94,10 +94,18 @@ pub struct Layer {
     pub heights: Vec<f64>
     /// Heights count from sea level rather than from the ground.
     pub is_absolute: bool
+    /// Of the last features, which are others once more at the far side of the world, which those are.
+    pub twins: Vec<u32> = []
 }
 
 pub fn Layer.new(name: str, extent: f64) -> Layer {
     Layer { name: name.clone(), extent, keys: [], values: [], tags: [], features: [], parts: [0], pts: [], levels: [], origin: Pt { x: 0.0, y: 0.0 }, chart: .Mercator, unit: 1.0 / extent, states: Map.new(), promote: "", spans: [], clusters: .None, heights: [], is_absolute: false }
+}
+
+/// The feature that `f` is, or is once more at the far side of the world.
+pub fn Layer.original(l: Layer, f: u64) -> u64 {
+    let own = l.features.len() - l.twins.len()
+    if f < own { f } else { l.twins[f - own].to_u64() }
 }
 
 /// The value index of property `key`, if feature `f` carries it.

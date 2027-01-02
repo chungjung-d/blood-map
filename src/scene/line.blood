@@ -174,10 +174,10 @@ priv fn line(
             continue
         }
         let side = if gap > 0.0 { (gap + width) / 2.0 } else { 0.0 }
-        let right = bloodmap.gfx.offset(pts, (shift + side) / unit)
+        let right = bloodmap.gfx.offset(pts, (shift + side) / unit, feature.kind is .Polygon)
         if clear_line { lay_line(mut wide, mut list, right.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, right.view_of(), line, dash, finish) }
         if side > 0.0 {
-            let left = bloodmap.gfx.offset(pts, (shift - side) / unit)
+            let left = bloodmap.gfx.offset(pts, (shift - side) / unit, feature.kind is .Polygon)
             if clear_line { lay_line(mut wide, mut list, left.view_of(), line, dash, finish) } else { lay_line(mut pen, mut list, left.view_of(), line, dash, finish) }
         }
     }
