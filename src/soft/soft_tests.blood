@@ -141,6 +141,32 @@ test "nearer faces win in any order, and shared edges leave no seam" {
     }
 }
 
+test "a wall between two houses of the same height does not show" {
+    provide { std.tasks.Tasks.Deterministic, Cpu } {
+        let blue = bloodmap.color.Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }
+        // Roofs get nearer down the screen. The wall begins where they meet, and gets farther away.
+        let roof = bloodmap.gfx.Plane { x: 0.0, y: 0.004, c: 0.5, lo: 0.0, hi: 9.0 }
+        for lean in [0.0f32, 0.37, 1.9] {
+            let wall = bloodmap.gfx.Plane { x: 0.01 * lean, y: -0.006, c: 0.5 + 0.01 * 9.3, lo: 0.0, hi: 9.0 }
+            let edge = 9.3 + 30.0 * lean.to_f64()
+            let l = bloodmap.gfx.List.new(30, 80)
+            let p = pen(boxed(0.0, 0.0, 30.0, 80.0))
+            l.cmds.push(.Begin { opacity: 1.0, solid: true })
+            for (ring, color, near) in [
+                ([at(0.0, 9.3), at(30.0, edge), at(30.0, 80.0), at(0.0, 80.0)], RED, roof)
+                ([at(0.0, 0.0), at(30.0, 0.0), at(30.0, edge), at(0.0, 9.3)], RED, roof)
+                ([at(0.0, 9.3), at(30.0, edge), at(30.0, edge + 9.0), at(0.0, 18.3)], blue, wall)
+            ] {
+                let from = l.mark()
+                p.ring(mut l, ring)
+                l.face(from, color, near)
+            }
+            l.cmds.push(.End)
+            for px in draw(l).px { assert px & 255 >= 251 && px >> 24 >= 252 && (px >> 16) & 255 <= 4 }
+        }
+    }
+}
+
 test "renderers that are sent a list draw their parts of the same picture" {
     provide { std.tasks.Tasks.Deterministic } {
         let assets = bloodmap.gfx.Assets.new()

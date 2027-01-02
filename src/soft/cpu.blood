@@ -34,9 +34,9 @@ priv fn Room.new(w: u64) -> Room { Room { mask: Mask.new(w, BAND), solid: Solid.
 priv fn Solid.none() -> Solid { Solid { px: [], depth: [], top: 0, bottom: 0, veiled: false, open: false } }
 
 /// The nearest surface at a pixel of a solid: how near it is, how far off that may be,
-/// how much of the pixel it covers, and how opaque it is.
+/// how much of the pixel it covers, how opaque it is, and what it has added to the colour.
 @derive(Copy)
-pub struct Front { z: f32, give: f32, cover: f32, veil: f32 }
+pub struct Front { z: f32, give: f32, cover: f32, veil: f32, paint: u32 }
 
 /// What lies under an open group.
 pub struct Saved { px: Option<Vec<u32>>, opacity: f64, blend: bloodmap.gfx.Blend }
@@ -315,7 +315,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             b.saved.push(Saved { px: .None, opacity, blend })
             if b.solid.px.is_empty() {
                 b.solid.px = Vec.filled(w * BAND, 0)
-                b.solid.depth = Vec.filled(w * BAND, Front { z: 0.0, give: 0.0, cover: 0.0, veil: 1.0 })
+                b.solid.depth = Vec.filled(w * BAND, Front { z: 0.0, give: 0.0, cover: 0.0, veil: 1.0, paint: 0 })
             }
             b.solid.open = true
             b.solid.top = b.h
@@ -436,6 +436,20 @@ priv fn coat(texel: u32, s: bloodmap.gfx.Skin) -> (u32, f32) {
     (r | (g << 8) | (b << 16) | (255 << 24), a.to_f32() / 255.0)
 }
 
+/// What a face is to the nearest surface at a pixel.
+priv enum Stand { Before, Behind, Beside }
+
+/// What a face `d` nearer than `front` is to it, when it covers `c` of the pixel and how near they are is known to within
+/// `slack`.
+priv fn stand(d: f32, slack: f32, c: f32, cover: f32) -> Stand {
+    if d > slack { return .Before }
+    if d < -slack { return .Behind }
+    // Two that have room for each other are parts of one surface, which may have an edge here.
+    if c + cover <= 1.02 { return .Beside }
+    // The middle of the pixel, for which nearness is known, is in both of them.
+    if c >= 0.5 && cover >= 0.5 && d > slack * 0.02 { .Before } else { .Behind }
+}
+
 /// Adds a run of a face to a solid group. `z0` is how near the first pixel is.
 @overflow(wrap)
 priv fn stamp(mut ink: [u32], mut depth: [Front], src: u32, c: f32, near: bloodmap.gfx.Plane, z0: f32, give: f32, veil: f32) {
@@ -448,26 +462,32 @@ priv fn stamp(mut ink: [u32], mut depth: [Front], src: u32, c: f32, near: bloodm
         let full = dst >> 24
         if full == 0 {
             ink[i] = bare
-            depth[i] = Front { z, give, cover: c, veil }
+            depth[i] = Front { z, give, cover: c, veil, paint: bare }
             continue
         }
         let front = depth[i]
-        if z > front.z + front.give + give {
-            ink[i] = if a >= 256 { src } else { over(dst, src, a) }
-            if c >= 0.5 { depth[i] = Front { z, give, cover: c, veil } }
-        } else if full < 254 {
-            // Behind or beside: only what is still uncovered shows.
-            ink[i] = dst + over(0, src, std.num.min(a, 255 - full))
-            if front.cover < 0.5 { depth[i] = Front { z, give, cover: c, veil } }
-        } else if c >= 0.996 && front.cover >= 0.996 && give < front.give * 0.5 && z >= front.z - front.give - give {
-            // Both are here: a wall that ends at a roof of the same height does not show through it.
-            ink[i] = src
-            depth[i] = Front { z, give, cover: c, veil }
-        } else if front.cover < 0.996 && z >= front.z - front.give - give {
-            // The front surface goes on here, over something drawn earlier behind it.
-            let more = std.f32.min(c, 1.0 - front.cover)
-            ink[i] = over(dst, src, weight(more / (1.0 - front.cover)))
-            depth[i] = Front { cover: front.cover + more, ..front }
+        match stand(z - front.z, front.give + give, c, front.cover) {
+            .Before => {
+                ink[i] = if a >= 256 { src } else { over(dst, src, a) }
+                if c >= 0.5 { depth[i] = Front { z, give, cover: c, veil, paint: bare } } else { depth[i].paint = over(0, front.paint, 256 - a) }
+            }
+            .Behind => {
+                // Only what is still uncovered shows.
+                if full >= 254 { continue }
+                ink[i] = dst + over(0, src, std.num.min(a, 255 - full))
+                if front.cover < 0.5 && c >= 0.5 { depth[i] = Front { z, give, cover: (ink[i] >> 24).to_f32() / 255.0, veil, paint: ink[i] } }
+            }
+            .Beside => {
+                // What was drawn earlier behind the surface makes room for it.
+                let more = std.num.min(a, 255 - (front.paint >> 24))
+                let paint = front.paint + over(0, src, more)
+                let rest = dst - front.paint
+                let room = 255 - (paint >> 24)
+                let behind = rest >> 24
+                ink[i] = paint + if behind <= room { rest } else if room < 2 { 0 } else { over(0, rest, room * 256 / behind) }
+                let cover = std.f32.min(front.cover + c, 1.0)
+                depth[i] = if c > front.cover { Front { z, give, cover, veil, paint } } else { Front { cover, paint, ..front } }
+            }
         }
     }
 }

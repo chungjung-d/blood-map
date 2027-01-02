@@ -276,16 +276,21 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
     }
 }
 
-/// Adds the walls along `ring`, in tiles that are `side` of the world wide. Pictures start anew in each of them.
+/// Adds the walls along `ring`, in tiles that are `side` of the world wide. Pictures start anew in each of them, but not
+/// before its margin ends: most buildings then have them in one piece.
 priv fn Shell.cut_walls(h: Shell, ring: [bloodmap.tile.Pt], box: bloodmap.tile.Box2, to_world: bloodmap.gfx.Mat3, side: f64, mut list: bloodmap.gfx.List) {
     let wide = side / to_world.a
     let (x0, y0) = (to_world.c / to_world.a, to_world.f / to_world.e)
-    for row in std.f64.floor((box.y0 + y0) / wide).to_i64()..std.f64.floor((box.y1 + y0) / wide).to_i64() + 1 {
-        for col in std.f64.floor((box.x0 + x0) / wide).to_i64()..std.f64.floor((box.x1 + x0) / wide).to_i64() + 1 {
+    let (left, right) = (std.f64.floor((box.x0 + x0) / wide).to_i64(), std.f64.floor((box.x1 + x0) / wide).to_i64())
+    let (top, bottom) = (std.f64.floor((box.y0 + y0) / wide).to_i64(), std.f64.floor((box.y1 + y0) / wide).to_i64())
+    for row in top..bottom + 1 {
+        for col in left..right + 1 {
             let tile = bloodmap.tile.Box2 { x0: col.to_f64() * wide - x0, y0: row.to_f64() * wide - y0, x1: (col + 1).to_f64() * wide - x0, y1: (row + 1).to_f64() * wide - y0 }
             let wider = tile.grow(h.margin)
+            // Where two tiles have the same walls, the one on the left and the one below come first.
+            let own = bloodmap.tile.Box2 { x0: if col == left { wider.x0 } else { tile.x0 + h.margin }, y0: wider.y0, x1: wider.x1, y1: if row == bottom { wider.y1 } else { tile.y1 - h.margin } }
             let piece = banded(banded(ring, wider.x0, wider.x1, false).view_of(), wider.y0, wider.y1, true)
-            if piece.len() > 3 { h.walls_in(piece.view_of(), ring, tile.within(h.clip), wider, mut list) }
+            if piece.len() > 3 { h.walls_in(piece.view_of(), ring, own.within(h.clip), wider, tile.middle(), mut list) }
         }
     }
 }
@@ -321,13 +326,18 @@ priv fn Shell.ground(h: Shell, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
 const CLOSE: f64 = 0.1
 
 /// Adds the walls along one ring.
-priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, mut list: bloodmap.gfx.List) { h.walls_in(ring, ring, clip, clip, mut list) }
+priv fn Shell.walls(h: Shell, ring: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, mut list: bloodmap.gfx.List) { h.walls_in(ring, ring, clip, clip, clip.middle(), mut list) }
 
-/// Adds the walls in `clip` along `ring`, which is what `box` leaves of `whole`.
-priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, box: bloodmap.tile.Box2, mut list: bloodmap.gfx.List) {
+/// A wall that faces the camera, from `a` to `b`: which way it looks, and how far along the ring `a` is.
+@derive(Copy)
+priv struct Flank { a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, nx: f64, ny: f64, at: f64, far: f64 }
+
+/// Adds the walls in `clip` along `ring`, which is what `box` leaves of `whole`. Pictures on them belong to the tile that
+/// `home` is in.
+priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile.Pt], clip: bloodmap.tile.Box2, box: bloodmap.tile.Box2, home: bloodmap.tile.Pt, mut list: bloodmap.gfx.List) {
     let foot = h.rig.foot
-    let bottom = h.belts[0].from
     let gone = 0.0
+    let sides: Vec<Flank> = []
     for i in 1..ring.len() {
         let (before, here) = (ring[i - 1], ring[i])
         let side = bloodmap.gfx.length(here.x - before.x, here.y - before.y)
@@ -344,74 +354,83 @@ priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile
         let nx = (b.y - a.y) / len
         let ny = (a.x - b.x) / len
         if nx * (foot.x - a.x) + ny * (foot.y - a.y) <= 0.0 { continue }
-        let pa = h.ground(a)
-        let pb = h.ground(b)
-        // Nothing behind the camera.
-        let lift = std.f64.min(h.rig.rise.2 * h.eaves, h.rig.rise.2 * bottom)
-        let wa = pa.2 + lift
-        let wb = pb.2 + lift
-        if wa < CLOSE && wb < CLOSE { continue }
-        if wa < CLOSE || wb < CLOSE {
-            let t = (CLOSE - wa) / (wb - wa)
-            let cut = bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
-            if wa < CLOSE {
-                a = cut
-                pa = h.ground(a)
-            } else {
-                b = cut
-                pb = h.ground(b)
-            }
-        }
-        let p = h.lifted(pb, bottom)
-        let q = h.lifted(pa, bottom)
-        let r = h.lifted(pa, h.eaves)
-        let s = h.lifted(pb, h.eaves)
-        let .Some(near) = plane(p, q, s, r) else { continue }
-        // Device pixels to texels: along the wall, and down from the ground up.
-        let inv = bloodmap.gfx.IDENTITY
-        if h.icon.is_some() {
-            let dx = (b.x - a.x) / len
-            let dy = (b.y - a.y) / len
-            let m = h.rig.mat
-            let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
-            // The picture starts with the ring and the ground, at what it shows in the corner of the tile. It runs along
-            // each wall from left to right, seen from outside, and that is against the ring.
-            let at = start + side - bloodmap.gfx.length(a.x - before.x, a.y - before.y)
-            let (u, v) = h.texels.apply((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-            let (u0, v0) = (std.f64.floor(u / h.tile) * h.tile, std.f64.floor(v / h.tile) * h.tile)
-            inv = bloodmap.gfx.Mat3 { a: -h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
-        }
-        let left = q
-        let right = p
-        for belt in h.belts {
-            let up_left = h.lifted(pa, belt.to)
-            let up_right = h.lifted(pb, belt.to)
-            let from = list.mark()
-            for (x, y, _) in [right, left, up_left, up_right] { list.point(x, y) }
-            list.close()
-            h.face(from, belt, nx, ny, near, inv, mut list)
-            left = up_left
-            right = up_right
-        }
-        // Between the eaves and a roof that ends higher up.
-        let .Some(roof) = h.roof else { continue }
-        let line = roof.edge(a, b)
-        if !line.any({ t => t.1 > 0.001 }) { continue }
-        let from = list.mark()
-        list.point(right.0, right.1)
-        list.point(left.0, left.1)
-        let least = near.lo
-        let most = near.hi
-        for (t, up) in line {
-            if up <= 0.0 { continue }
-            let (x, y, z) = h.lifted((pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t, pa.2 + (pb.2 - pa.2) * t), h.eaves + up)
-            list.point(x, y)
-            least = std.f32.min(least, z.to_f32())
-            most = std.f32.max(most, z.to_f32())
-        }
-        list.close()
-        h.face(from, h.belts[h.belts.len() - 1], nx, ny, bloodmap.gfx.Plane { lo: least, hi: most, ..near }, inv, mut list)
+        let far = h.rig.mat.w((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+        // The picture starts with the ring, and runs along each wall from left to right, seen from outside: that is against the ring.
+        sides.push(Flank { a, b, nx, ny, at: start + side - bloodmap.gfx.length(a.x - before.x, a.y - before.y), far })
     }
+    // Nearest first: a wall between two houses begins where the front of one of them does, and is behind the other.
+    if sides.len() > 1 { sides.sort_by { p, q => if p.far < q.far { .Less } else if p.far > q.far { .Greater } else { .Equal } } }
+    for s in sides { h.wall(s, home, mut list) }
+}
+
+priv fn Shell.wall(h: Shell, side: Flank, home: bloodmap.tile.Pt, mut list: bloodmap.gfx.List) {
+    let (a, b, nx, ny) = (side.a, side.b, side.nx, side.ny)
+    let bottom = h.belts[0].from
+    let pa = h.ground(a)
+    let pb = h.ground(b)
+    // Nothing behind the camera.
+    let lift = std.f64.min(h.rig.rise.2 * h.eaves, h.rig.rise.2 * bottom)
+    let wa = pa.2 + lift
+    let wb = pb.2 + lift
+    if wa < CLOSE && wb < CLOSE { return }
+    if wa < CLOSE || wb < CLOSE {
+        let t = (CLOSE - wa) / (wb - wa)
+        let cut = bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+        if wa < CLOSE {
+            a = cut
+            pa = h.ground(a)
+        } else {
+            b = cut
+            pb = h.ground(b)
+        }
+    }
+    let p = h.lifted(pb, bottom)
+    let q = h.lifted(pa, bottom)
+    let r = h.lifted(pa, h.eaves)
+    let s = h.lifted(pb, h.eaves)
+    let .Some(near) = plane(p, q, s, r) else { return }
+    // Device pixels to texels: along the wall, and down from the ground up.
+    let inv = bloodmap.gfx.IDENTITY
+    if h.icon.is_some() {
+        let (dx, dy) = (-ny, nx)
+        let m = h.rig.mat
+        let face = bloodmap.gfx.Mat3 { a: m.a * dx + m.b * dy, b: h.rig.rise.0, c: pa.0, d: m.d * dx + m.e * dy, e: h.rig.rise.1, f: pa.1, g: m.g * dx + m.h * dy, h: h.rig.rise.2, i: pa.2 }
+        // The picture starts at what it shows in the corner of the tile, and on the ground.
+        let (u, v) = h.texels.apply(home.x, home.y)
+        let (u0, v0) = (std.f64.floor(u / h.tile) * h.tile, std.f64.floor(v / h.tile) * h.tile)
+        let at = side.at - bloodmap.gfx.length(a.x - side.a.x, a.y - side.a.y)
+        inv = bloodmap.gfx.Mat3 { a: -h.dense, c: at * h.dense + u0, e: -h.dense_up, f: v0, ..bloodmap.gfx.IDENTITY }.after(face.inverse())
+    }
+    let left = q
+    let right = p
+    for belt in h.belts {
+        let up_left = h.lifted(pa, belt.to)
+        let up_right = h.lifted(pb, belt.to)
+        let from = list.mark()
+        for (x, y, _) in [right, left, up_left, up_right] { list.point(x, y) }
+        list.close()
+        h.face(from, belt, nx, ny, near, inv, mut list)
+        left = up_left
+        right = up_right
+    }
+    // Between the eaves and a roof that ends higher up.
+    let .Some(roof) = h.roof else { return }
+    let line = roof.edge(a, b)
+    if !line.any({ t => t.1 > 0.001 }) { return }
+    let from = list.mark()
+    list.point(right.0, right.1)
+    list.point(left.0, left.1)
+    let least = near.lo
+    let most = near.hi
+    for (t, up) in line {
+        if up <= 0.0 { continue }
+        let (x, y, z) = h.lifted((pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t, pa.2 + (pb.2 - pa.2) * t), h.eaves + up)
+        list.point(x, y)
+        least = std.f32.min(least, z.to_f32())
+        most = std.f32.max(most, z.to_f32())
+    }
+    list.close()
+    h.face(from, h.belts[h.belts.len() - 1], nx, ny, bloodmap.gfx.Plane { lo: least, hi: most, ..near }, inv, mut list)
 }
 
 /// Makes a face of the outline just added to a wall.
