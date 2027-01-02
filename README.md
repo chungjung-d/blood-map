@@ -36,6 +36,8 @@ Recorded as it ran, in Chrome on an Apple M5 Pro. **[Watch all of it, with sound
 - **All of it is here.** It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and
   rasterizer are its own.
 
+Built on it: [blood-mapshot](https://github.com/chungjung-d/blood-mapshot), a server that answers an address with a picture of a map, on the CPU alone.
+
 > [!WARNING]
 > This is young, and so is the language: Blood is pre-alpha and changes without backward compatibility. The
 > compiler version is pinned in `workspace.blood` (0.0.30).
