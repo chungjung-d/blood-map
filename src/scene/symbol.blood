@@ -718,13 +718,14 @@ priv fn World.spread_out(w: World, mut all: Vec<Ready>, aside: Vec<Phrase>) {
         let r = all[i]
         let text = w.phrase_at(r.phrase, aside).sound
         if text == 0 { continue }
+        let (place, apart) = (r.origin.0, r.apart)
         let kept: Vec<Anchor> = []
-        for a in r.anchors {
-            let key = (r.origin.0, a.cell, text)
-            let near = if used.get_view(key) is .Some(at) { at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < r.apart }) } else { false }
+        for a in move std.mem.take(mut all[i].anchors) {
+            let key = (place, a.cell, text)
+            let near = if used.get_view(key) is .Some(at) { at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < apart }) } else { false }
             if near { continue }
             used.push_entry(key, a.at)
-            kept.push(a.clone())
+            kept.push(move a)
         }
         all[i].anchors = move kept
     }
@@ -746,7 +747,7 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
     let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
     let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
-        let out: Vec<Ready> = []
+        let out: Vec<Ready> = Vec.with_capacity(if one.is_some() { 0 } else { std.num.min(SYMBOLS, wanted.len() - from) })
         let aside: Vec<Phrase> = []
         if one is .Some(s) {
             let ink = Inked.new()
@@ -771,12 +772,15 @@ priv fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, wh
         }
         (out, aside, ink, move taken.spaces)
     })
-    let all: Vec<Ready> = []
+    let (many, ready): (u64, u64) = (0, 0)
+    for p in parts {
+        ready += p.0.len()
+        many += p.2.count()
+    }
+    let all: Vec<Ready> = Vec.with_capacity(ready)
     let ink = Inked.new()
     let boxes: Vec<Held> = []
     let aside: Vec<Phrase> = []
-    let many: u64 = 0
-    for p in parts { many += p.2.count() }
     ink.reserve(many)
     for (some, new, more, held) in move parts {
         let by = aside.len().to_u32()

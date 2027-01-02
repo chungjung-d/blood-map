@@ -67,6 +67,26 @@ priv fn scattered(v: u64) -> u64 {
     h ^ (h << 29) ^ (h >> 17)
 }
 
+/// A tile of heights: its slot, how many like it go around the world, which column and row of these it is, and the
+/// highest place in it, as drawn. There may be a finer one for some of it, unless it is the `finest`.
+@derive(Copy)
+priv struct Slab { at: u64, many: f64, col: f64, row: f64, high: f64, finest: bool }
+
+/// The one that says how high the ground is at `p`.
+priv fn Land.slab(l: Land, w: World, p: bloodmap.tile.Pt) -> Option<Slab> {
+    let .Some((at, _, _)) = l.tile(p) else { return .None }
+    for z in l.levels {
+        let many = (1u64 << z).to_f64()
+        let (col, row) = (std.f64.floor((p.x - std.f64.floor(p.x)) * many), std.f64.floor(p.y * many))
+        if l.found.get_cloned(packed_id(z, col.to_u64(), row.to_u64())) is .Some(_) { return .Some(Slab { at, many, col, row, high: w.dems[at].high * l.lift, finest: z == l.levels[0] }) }
+    }
+    .None
+}
+
+/// How far across and down it `p` is, 0 to 1, or beyond that when it is elsewhere.
+@inline
+priv fn Slab.spot(b: Slab, p: bloodmap.tile.Pt) -> (f64, f64) { ((p.x - std.f64.floor(p.x)) * b.many - b.col, p.y * b.many - b.row) }
+
 /// The one tile of heights that counts all over `t`, and how many like it go around the world: most of the ground is
 /// asked for tile by tile, and this saves looking for it at each of its places. `.None` if there are several, or none.
 fn Land.over(l: Land, t: TileId) -> Option<(u64, f64)> {
@@ -623,13 +643,27 @@ pub fn Stage.hides(s: Stage, w: World, p: bloodmap.tile.Pt, up: f64) -> bool {
     // Being just under the ground next to the point itself means nothing.
     let slack = 6.0 / s.metre
     let peak = std.f64.max(land.peak, s.unknown())
+    // The heights there, which mostly are those of the step before. Few of them come near the line.
+    let slab: Option<Slab> = .None
     while i < steps {
         let t = i / steps * (i / steps)
-        let line = from + (top - from) * t
-        // From here on up there is nothing in the way.
-        if line + slack >= peak && top >= from { break }
-        if s.height(w, bloodmap.tile.Pt { x: p.x + dx * t, y: p.y + dy * t }) > line + slack { return true }
+        let line = from + (top - from) * t + slack
         i += 1.0
+        // From here on up there is nothing in the way.
+        if line >= peak && top >= from { break }
+        let here = bloodmap.tile.Pt { x: p.x + dx * t, y: p.y + dy * t }
+        if slab is .Some(b) {
+            let (u, v) = b.spot(here)
+            if !b.finest || u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 { slab = .None }
+        }
+        if slab.is_none() { slab = land.slab(w, here) }
+        let tall = s.unknown()
+        if slab is .Some(b) {
+            if b.high <= line { continue }
+            let (u, v) = b.spot(here)
+            tall = w.dems[b.at].sample(u, v) * land.lift
+        }
+        if tall > line { return true }
     }
     false
 }
@@ -972,6 +1006,48 @@ test "the camera climbs out of a mountain" {
     // It is still over the same spot, and high enough there.
     assert std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) < 1.0e-9 && c.pitch < 80.0
     assert c.distance() / c.per_metre() * std.f64.cos(c.pitch * std.f64.PI / 180.0) > 5900.0
+}
+
+test "a hill hides what is behind it" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"terrain":{"source":"up","exaggeration":1.5},"sources":{"up":{"type":"raster-dem","tiles":["x"],"tileSize":256}},"layers":[]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(move style)
+    let of: fn(u64) -> bloodmap.tile.Dem = { seed =>
+        let px: Vec<u8> = []
+        for i in 0..1024u64 { for v in [((i * i * 7 + i * seed) % 11).to_u8(), 0, 0, 255] { px.push(v) } }
+        bloodmap.tile.Dem.from_rgba(32, 32, px, bloodmap.style.Heights { red: 100.0, green: 0.0, blue: 0.0, base: 0.0 }) ?? bloodmap.tile.Dem.none()
+    }
+    let cam = Camera { lng: 7.6, lat: 46.0, zoom: 12.0, bearing: 30.0, pitch: 65.0, width: 512, height: 512 }
+    let at = bloodmap.tile.place(cam.chart, cam.lng, cam.lat)
+    // Coarse heights all around, and finer ones for some of it.
+    for (z, by) in [(10u64, 1i64), (12, 0)] {
+        let n = (1u64 << z).to_f64()
+        for i in 0..(2 * by + 1) * (2 * by + 1) {
+            let (x, y) = ((at.x * n).to_i64() + i % (2 * by + 1) - by, (at.y * n).to_i64() + i / (2 * by + 1) - by)
+            let d = of(z + i.to_u64())
+            let r = d.relief(z, y)
+            w.add_dem("up", TileId { z, x, y }, move d, move r)
+        }
+    }
+    let s = w.stage(cam)
+    let seen = [0u64, 0]
+    for i in 0..400u64 {
+        let p = bloodmap.tile.Pt { x: at.x + ((i % 20).to_f64() - 10.0) / 40000.0, y: at.y + ((i / 20).to_f64() - 15.0) / 40000.0 }
+        // The same, step by step.
+        let c = s.cam
+        let (sb, cb) = std.f64.sin_cos(c.bearing * std.f64.PI / 180.0)
+        let (sp, cp) = std.f64.sin_cos(c.pitch * std.f64.PI / 180.0)
+        let (far, from) = (c.distance(), s.height(w, p) + 2.0)
+        let (dx, dy, top) = (at.x - sb * far * sp / c.world() - p.x, at.y + cb * far * sp / c.world() - p.y, s.base + far * cp / s.metre)
+        let steps = std.f64.clamp(std.f64.hypot(dx, dy) * c.world() / 24.0, 4.0, 48.0)
+        let hidden = false
+        for k in 1..48u64 {
+            let t = k.to_f64() / steps * (k.to_f64() / steps)
+            if t < 1.0 && s.height(w, bloodmap.tile.Pt { x: p.x + dx * t, y: p.y + dy * t }) > from + (top - from) * t + 6.0 / s.metre { hidden = true }
+        }
+        assert s.hides(w, p, 2.0) == hidden
+        seen[if hidden { 1 } else { 0 }] += 1
+    }
+    assert seen[0] > 40 && seen[1] > 40
 }
 
 test "what is high enough shows from behind a ball" {

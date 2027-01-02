@@ -134,7 +134,14 @@ pub fn Dem.border(mut d: Dem, other: Dem, dx: i64, dy: i64) {
     let s = d.side.to_i64()
     let (x0, x1) = if dx < 0 { (-1i64, 0i64) } else if dx > 0 { (s, s + 1) } else { (0i64, s) }
     let (y0, y1) = if dy < 0 { (-1i64, 0i64) } else if dy > 0 { (s, s + 1) } else { (0i64, s) }
-    for y in y0..y1 { for x in x0..x1 { d.m[(y + 1).to_u64() * (d.side + 2) + (x + 1).to_u64()] = other.at(x - dx * s, y - dy * s).to_f32() } }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let v = other.at(x - dx * s, y - dy * s)
+            d.m[(y + 1).to_u64() * (d.side + 2) + (x + 1).to_u64()] = v.to_f32()
+            d.low = std.f64.min(d.low, v)
+            d.high = std.f64.max(d.high, v)
+        }
+    }
 }
 
 test "heights come out of colours and meet at the border" {

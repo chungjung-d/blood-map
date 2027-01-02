@@ -16,7 +16,7 @@ pub fn Path.point(p: Path, s: f64) -> (f64, f64, f64) {
 }
 
 pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
-    let out = Path { pts: [], at: [] }
+    let out = Path { pts: Vec.with_capacity(pts.len()), at: Vec.with_capacity(pts.len()) }
     let sum = 0.0
     for q in pts {
         if out.pts.len() > 0 {
@@ -401,9 +401,10 @@ priv fn Desk.pose(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> 
 
 /// Every point the symbol of feature `f` stands at.
 pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64) -> Vec<Anchor> {
-    let out: Vec<Anchor> = []
     let feature = src.features[f]
     let part = feature.parts.0
+    // Most have one place.
+    let out: Vec<Anchor> = Vec.with_capacity(if feature.parts.1 == part + 1 && src.part(part).len() == 1 { 1 } else { 0 })
     while part < feature.parts.1 {
         let run = src.part(part)
         // A polygon and its holes are one place, a line one at its start.
