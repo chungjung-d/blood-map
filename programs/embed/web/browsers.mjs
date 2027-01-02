@@ -3,9 +3,11 @@
 //   npm install --no-save playwright-core && npx playwright-core install firefox webkit
 //   node programs/embed/web/browsers.mjs chrome firefox webkit
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { extname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { extname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import * as browsers from 'playwright-core'
 
 const TYPES = { '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' }
@@ -24,7 +26,7 @@ const FILES = {
 const server = createServer(async ({ url, headers }, res) => {
   const kept = url === '/kept/land.json' && headers['x-key'] === 'a' && FILES['/land.json']
   const body = kept || FILES[url] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
-  res.writeHead(body ? 200 : 404, { 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
+  res.writeHead(body ? 200 : 404, { 'access-control-allow-origin': '*', 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
 })
 await new Promise(done => server.listen(0, done))
 const home = `http://localhost:${server.address().port}/`
@@ -295,6 +297,29 @@ async function follows(page) {
   assert.deepEqual(pictures, [true, true])
 }
 
+/** A page that somebody opened as a file, with a map from a server. */
+async function files(page) {
+  const folder = await mkdtemp(join(tmpdir(), 'blood-map-'))
+  await writeFile(join(folder, 'page.html'), FILES['/'])
+  await page.goto(pathToFileURL(join(folder, 'page.html')).href)
+  for (const gpu of [true, false]) {
+    const threads = await page.evaluate(async ([home, gpu]) => {
+      const { BloodMap } = await import(`${home}blood-map.mjs`)
+      const map = new BloodMap(document.querySelector('#map'), { style: `${home}style.json`, gpu })
+      let threads
+      map.addEventListener('used', e => (threads = e.detail.threads))
+      const trouble = new Promise(done => map.addEventListener('trouble', e => done(e.detail)))
+      const whole = new Promise(done => map.addEventListener('picture', e => e.detail.waiting || done()))
+      const wrong = await Promise.race([whole, trouble])
+      while (!wrong && !threads) await new Promise(done => setTimeout(done, 50))
+      map.remove()
+      return wrong ?? threads
+    }, [home, gpu])
+    assert.ok(threads > 0, `${threads}`)
+  }
+  await rm(folder, { recursive: true })
+}
+
 /** A map that was opened before there was a network. */
 async function waits(page) {
   await page.goto(home)
@@ -355,6 +380,7 @@ for (const name of process.argv.slice(2)) {
   await travels(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await groups(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await follows(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await files(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()

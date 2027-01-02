@@ -8,6 +8,12 @@ const here = import.meta.url
 export function thread(name, start) {
   const from = new URL(name, here)
   if (!/^https?:$/.test(from.protocol) || from.origin === self.origin) return start()
-  const line = URL.createObjectURL(new Blob([`import ${JSON.stringify(from.href)}`], { type: 'text/javascript' }))
-  return new Worker(line, { type: 'module' })
+  const script = JSON.stringify(from.href)
+  const line = text => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
+  if (self.origin !== 'null') return new Worker(line(`import ${script}`), { type: 'module' })
+  // A page that was opened as a file, for which Chrome starts no modules in this way. A plain script may fetch one, and
+  // keeps what it is told until that is there.
+  return new Worker(line(`const kept = []
+onmessage = e => kept.push(e)
+import(${script}).then(() => kept.forEach(e => onmessage(e)), e => setTimeout(() => { throw e }))`))
 }
