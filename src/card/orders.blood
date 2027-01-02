@@ -160,7 +160,7 @@ fn length_of(w: u32) -> u64 {
 }
 
 /// Programs whose shapes are larger than what is seen of them, which fades out before they end.
-priv fn is_smooth(program: u32) -> bool { program == PROGRAM_LINE || program == PROGRAM_MARK || program == PROGRAM_DOT || program == PROGRAM_SPOT }
+priv fn is_smooth(program: u32) -> bool { program == PROGRAM_LINE || program == PROGRAM_PLAIN_LINE || program == PROGRAM_MARK || program == PROGRAM_DOT || program == PROGRAM_SPOT }
 
 /// Notes from where on one sample to a pixel is enough, which is much less work for the card.
 fn Orders.plain(mut o: Orders) {
