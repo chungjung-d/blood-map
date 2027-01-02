@@ -80,6 +80,7 @@ let letters = [] // those that it has not drawn yet
 let flying = 0
 let pins = [] // [number, [longitude, latitude]] of everything that the page has stand on the map
 let queued = false
+let early = [] // what the page said before the map was there, in that order
 const used = { busy: 0, bytes: 0, files: 0 } // milliseconds of work on this thread, and what was fetched
 let telling
 let told = 0
@@ -110,6 +111,9 @@ const actions = {
     map.size(width, height, scale)
     if (gpu) hire()
     else chances = 0
+    const all = early
+    early = undefined
+    for (const data of all) actions[data.kind](data)
     soon()
   },
   style({ bytes, status }) {
@@ -204,8 +208,8 @@ addEventListener('error', e => caught(e, e.error))
 addEventListener('unhandledrejection', e => caught(e, e.reason))
 
 onmessage = ({ data }) => {
-  if (data.kind === 'open' || data.kind === 'style' || map) actions[data.kind](data)
-  else setTimeout(() => onmessage({ data }), 5)
+  if (early && !['open', 'style', 'close'].includes(data.kind)) early.push(data)
+  else actions[data.kind](data)
 }
 
 /** Looks for a graphics card. One that is only played by the processor is slower than the map without. */
