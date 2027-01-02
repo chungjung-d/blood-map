@@ -460,7 +460,8 @@ export class BloodMap extends EventTarget {
     this.#run(t => {
       const k = Math.min(t / ms, 1)
       const s = k * k * (3 - 2 * k)
-      this.#aim([...to.map((v, i) => from[i] + (v - from[i]) * s), from[5], from[6], from[7]])
+      // The view may have another size by now.
+      this.#aim([...to.map((v, i) => from[i] + (v - from[i]) * s), ...this.cam.slice(5)])
       return k < 1
     })
   }
@@ -597,13 +598,13 @@ export class BloodMap extends EventTarget {
       const p = at(e)
       held.set(e.pointerId, p)
       if (turn) {
-        const c = [...turn.cam]
+        const c = [...turn.cam.slice(0, 5), ...this.cam.slice(5)]
         c[3] = (c[3] + (p[0] - turn.p[0]) * 0.5 + 360) % 360
         c[4] = Math.min(Math.max(c[4] - (p[1] - turn.p[1]) * 0.4, 0), 85)
         this.#aim(c)
       } else if (pinch && held.size >= 2) {
         const q = pair()
-        let c = [...pinch.cam]
+        let c = [...pinch.cam.slice(0, 5), ...this.cam.slice(5)]
         const turned = ((q.angle - pinch.angle + 540) % 360) - 180
         if (pinch.tilts) {
           // Until they part or turn.

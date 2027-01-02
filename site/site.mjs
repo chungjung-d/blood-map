@@ -119,13 +119,15 @@ function turn() {
   const done = setTimeout(() => { const all = rate(began + 400); halt(); show(all); rest(rough) }, TURN)
   turning = { end() { going = false; clearInterval(often); clearTimeout(done); map.removeEventListener('picture', count); $('hero').classList.remove('turns') } }
   $('hero').classList.add('turns')
-  say(hero.gpu ? 'Your graphics card draws this.' : 'Only your processor draws this now.')
+  say(onCard() ? 'Your graphics card draws this.' : 'Only your processor draws this now.')
   map.easeTo({ bearing: map.view.bearing + 32 }, TURN)
 }
+/** Whether a graphics card draws the map, or was asked to as long as the map has not said. */
+const onCard = () => hero.gpu ?? hero.options.gpu
 let tried = false // whether somebody has done without the graphics card
 function rest(rough) {
   const less = rough ? ' It took fewer pixels while it moved.' : ''
-  if (hero.gpu) say(tried ? `Your graphics card draws this.${less}` : `Your graphics card draws this. Now try it without.${less}`)
+  if (onCard()) say(tried ? `Your graphics card draws this.${less}` : `Your graphics card draws this. Now try it without.${less}`)
   else say(`${$('gpu').disabled ? 'There is no graphics card for this page, so your' : 'Your'} processor draws this by itself.${less}`)
 }
 for (const what of ['pointerdown', 'keydown']) $('city').addEventListener(what, () => { if (turning) { halt(); rest() } })
@@ -135,12 +137,14 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && tur
 function heed(live) {
   live.ontrouble = failed
   live.map.addEventListener('move', tell)
+  // What draws is only known a moment after the first picture.
+  live.onused = () => { if (live === hero && wanted === live.options.gpu && !$('by').hidden) by() }
 }
 /** Whether a graphics card draws the map, as far as it said so. */
 function by() {
   const want = hero.options.gpu
   if (want && hero.gpu === false) $('gpu').disabled = true
-  for (const [id, is] of [['gpu', hero.gpu], ['cpu', !hero.gpu]]) $(id).setAttribute('aria-pressed', !!is)
+  for (const [id, is] of [['gpu', onCard()], ['cpu', !onCard()]]) $(id).setAttribute('aria-pressed', !!is)
   $('by').hidden = false
 }
 let wanted = true // whether the graphics card was last asked for
