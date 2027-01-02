@@ -66,7 +66,7 @@
           <tbody>
             <tr><th scope="row">Draws with</th><td class="good">The GPU, or several threads of the processor</td><td>The GPU, through WebGL</td></tr>
             <tr><th scope="row">With a GPU</th><td>Smooth on most maps, but slower</td><td class="good">Quicker</td></tr>
-            <tr><th scope="row">Without one</th><td class="good">17 to 56 ms a picture on a server with four CPUs, for three maps of Seoul</td><td>182 to 327 ms, with the processor playing the GPU. Without WebGL it does not start</td></tr>
+            <tr><th scope="row">Without one</th><td class="good">21 to 67 ms a picture on a server with four CPUs, for three maps of Seoul</td><td>215 to 404 ms, with the processor playing the GPU. Without WebGL it does not start</td></tr>
             <tr><th scope="row">In a page</th><td class="good">Draws on a thread of its own</td><td>Draws on the thread of the page</td></tr>
             <tr><th scope="row">Elsewhere</th><td class="good">The same engine in windows, apps, the command line, Python and Go</td><td>Web pages. MapLibre Native, another engine, does the rest</td></tr>
             <tr><th scope="row">To download</th><td>About 0.9 MB, as on this page</td><td class="good">About 0.4 MB</td></tr>
@@ -82,15 +82,15 @@
           <p>Not every place that shows a map has a GPU: servers, containers and virtual machines often do without, and a browser may have it switched off. MapLibre’s renderers are written for one, so there the processor has to play the GPU. blood-map was written to draw on the processor, and most of the work on its speed went there.</p>
         </div>
         <ul class="facts">
-          <li><b>3.1 to 3.3×</b> as fast as MapLibre Native on one CPU, for three maps of Seoul.</li>
-          <li><b>34 to 96 ms</b> to the first picture of those maps with four CPUs. MapLibre Native takes 243 to 429.</li>
+          <li><b>3.5 to 3.7×</b> as fast as MapLibre Native on one CPU, for three maps of Seoul.</li>
+          <li><b>40 to 125 ms</b> to the first picture of those maps with four CPUs. MapLibre Native takes 302 to 514.</li>
           <li><b>No driver</b> and no virtual display to set up. That suits making pictures of maps on a server, too.</li>
         </ul>
         <p class="scene">Here Seoul turns by three degrees at a time on a server with four CPUs. Each panel plays at the pace that its renderer kept.</p>
         <div class="lanes">
-          <figure data-ms="56.3"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>56 ms a picture</span><output>0</output></figcaption></figure>
-          <figure data-ms="204"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre Native</b><span>204 ms</span><output>0</output></figcaption></figure>
-          <figure data-ms="327"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre GL JS</b><span>327 ms</span><output>0</output></figcaption></figure>
+          <figure data-ms="66.8"><canvas width="480" height="320"></canvas><figcaption><b>blood-map</b><span>67 ms a picture</span><output>0</output></figcaption></figure>
+          <figure data-ms="259"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre Native</b><span>259 ms</span><output>0</output></figcaption></figure>
+          <figure data-ms="404"><canvas width="480" height="320"></canvas><figcaption><b>MapLibre GL JS</b><span>404 ms</span><output>0</output></figcaption></figure>
         </div>
         <div class="under"><button id="play" type="button" class="text">Pause</button><small>The large numbers count pictures. All three panels show those of blood-map, and only the pace differs.</small></div>
 

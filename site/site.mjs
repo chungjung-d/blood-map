@@ -239,8 +239,8 @@ near(document.querySelector('.lanes'), '300px', yes => {
 
 const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with its buildings', '10,000 circles', '10,000 buildings', '100,000 buildings']
 const TIMES = {
-  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[17.4, 65.2, 182], [28.2, 106, 231], [56.3, 204, 327], [9.6, 58.6, 133], [29.1, 90.7, 166], [66.9, 172, 271]] },
-  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[45.6, 143, 452], [71.9, 227, 582], [146, 483, 834], [21.4, 148, 317], [66.8, 186, 400], [157, 387, 669]] },
+  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[21.0, 85.1, 215], [34.1, 137, 277], [66.8, 259, 404], [12.2, 94.1, 155], [36.4, 110, 201], [81.9, 210, 340]] },
+  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[52.6, 185, 541], [82.6, 287, 701], [166, 605, 1028], [27.6, 245, 377], [82.5, 227, 504], [189, 465, 875]] },
   bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro, with all names chosen anew for every picture. On a page names stay for a while, and there GL JS is quicker on the maps of Seoul, too. blood-map has changed since this was measured on 2 January 2027.', rows: [[1.17, 1.2], [1.61, 1.66], [3.79, 3.85], [0.43, 0.29], [0.57, 0.33], [1.52, 0.48]] },
 }
 const ms = (x, digits) => `${x < 100 ? x.toFixed(digits) : x} ms`
