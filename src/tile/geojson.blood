@@ -28,19 +28,15 @@ pub fn unmercator(p: Pt) -> (f64, f64) {
     ((p.x - 0.5) * 360.0, lat * 180.0 / std.f64.PI)
 }
 
-/// Metres up of a position, 0 when it does not say.
-priv fn height_of(j: std.json.Value) -> f64 {
-    let .Some(z) = j.at_view(2) else { return 0.0 }
-    z.as_f64() ?? 0.0
-}
-
-priv fn position(j: std.json.Value, chart: bloodmap.style.Chart) -> Option<Pt> {
-    let .Some(x) = j.at_view(0) else { return .None }
-    let .Some(y) = j.at_view(1) else { return .None }
+/// Where the position `j` is, and how many metres up, 0 when it does not say.
+priv fn position(j: std.json.DocNode, chart: bloodmap.style.Chart) -> Option<(Pt, f64)> {
+    let all = j.elems()
+    let .Some(x) = all.next(j) else { return .None }
+    let .Some(y) = all.next(j) else { return .None }
     let .Some(lng) = x.as_f64() else { return .None }
     let .Some(lat) = y.as_f64() else { return .None }
     let p = place(chart, lng, lat)
-    .Some(Pt { x: p.x * GEOJSON_EXTENT, y: p.y * GEOJSON_EXTENT })
+    .Some((Pt { x: p.x * GEOJSON_EXTENT, y: p.y * GEOJSON_EXTENT }, if all.next(j) is .Some(z) { z.as_f64() ?? 0.0 } else { 0.0 }))
 }
 
 /// Twice the signed area of a closed ring.
@@ -55,125 +51,151 @@ pub fn signed_area(ring: [Pt]) -> f64 {
     sum + (a.x * ring[0].y - ring[0].x * a.y)
 }
 
+/// A layer that GeoJSON is read into.
+priv struct Reader {
+    layer: Layer
+    /// The names in `layer.keys` by where they are.
+    keys: Map<str, u64>
+    /// Whether anybody asks for how high positions are.
+    tall: bool
+}
+
+priv fn Reader.put(mut r: Reader, p: Pt, up: f64, mut bounds: Box2) {
+    bounds = bounds.with(p)
+    r.layer.pts.push(p)
+    if r.tall { r.layer.heights.push(up) }
+}
+
 /// Appends a run of positions as one part. `turn` forces a winding: 1 outer, -1 hole, 0 as given.
-priv fn add_run(mut l: Layer, j: std.json.Value, turn: i64, mut bounds: Box2) {
-    let run: Vec<Pt> = []
-    let tall: Vec<f64> = []
-    for i in 0..j.len() {
-        let .Some(at) = j.at_view(i) else { continue }
-        if position(at, l.chart) is .Some(p) {
-            bounds = bounds.with(p)
-            run.push(p)
-            tall.push(height_of(at))
-        }
-    }
-    let area = signed_area(run)
+priv fn Reader.run(mut r: Reader, j: std.json.DocNode, turn: i64, mut bounds: Box2) {
+    let from = r.layer.pts.len()
+    let all = j.elems()
+    while all.next(j) is .Some(at) { if position(at, r.layer.chart) is .Some((p, up)) { r.put(p, up, mut bounds) } }
+    let area = signed_area(r.layer.pts.view_of()[from..])
+    let n = r.layer.pts.len()
     // Rings end where they begin, even those that forget to.
-    if turn != 0 && run.len() > 2 && (run[0].x != run[run.len() - 1].x || run[0].y != run[run.len() - 1].y) {
-        run.push(run[0])
-        tall.push(tall[0])
-    }
+    if turn != 0 && n > from + 2 && (r.layer.pts[from].x != r.layer.pts[n - 1].x || r.layer.pts[from].y != r.layer.pts[n - 1].y) { r.put(r.layer.pts[from], if r.tall { r.layer.heights[from] } else { 0.0 }, mut bounds) }
     if (turn > 0 && area < 0.0) || (turn < 0 && area > 0.0) {
-        run.reverse()
-        tall.reverse()
-    }
-    l.pts.append_copy(run)
-    l.heights.append_copy(tall)
-    l.end_part()
-}
-
-priv fn add_polygon(mut l: Layer, j: std.json.Value, mut bounds: Box2) {
-    for i in 0..j.len() {
-        if j.at_view(i) is .Some(ring) { add_run(mut l, ring, if i == 0 { 1 } else { -1 }, mut bounds) }
-    }
-}
-
-priv fn add_tags(mut l: Layer, j: std.json.Value, mut keys: Map<str, u64>) {
-    let .Some(props) = j.get_view("properties") else { return }
-    let .Object { keys: names, values } = props else { return }
-    for i in 0..names.len() {
-        let k = keys.ensure_str(names.get(i), l.keys.len())
-        if k == l.keys.len() { l.keys.push(names.get(i).clone()) }
-        l.tags.push(k.to_u32())
-        l.tags.push(l.values.len().to_u32())
-        l.values.push(bloodmap.Value.from_json(values.get(i)))
-    }
-}
-
-priv fn add_geometry(mut l: Layer, feature: std.json.Value, g: std.json.Value, mut keys: Map<str, u64>) {
-    let kind_name = bloodmap.style.text_of(g, "type")
-    if kind_name == "GeometryCollection" {
-        let .Some(list) = g.get_view("geometries") else { return }
-        for i in 0..list.len() {
-            if list.at_view(i) is .Some(one) { add_geometry(mut l, feature, one, mut keys) }
+        let (i, k) = (from, r.layer.pts.len() - 1)
+        while i < k {
+            r.layer.pts.swap(i, k)
+            if r.tall { r.layer.heights.swap(i, k) }
+            i += 1
+            k -= 1
         }
+    }
+    r.layer.end_part()
+}
+
+priv fn Reader.polygon(mut r: Reader, j: std.json.DocNode, mut bounds: Box2) {
+    let rings = j.elems()
+    let turn = 1
+    while rings.next(j) is .Some(ring) {
+        r.run(ring, turn, mut bounds)
+        turn = -1
+    }
+}
+
+priv fn Reader.tags(mut r: Reader, j: std.json.DocNode) {
+    let .Some(props) = j.get("properties") else { return }
+    let all = props.fields()
+    let i: u64 = 0
+    while all.next(props) is .Some(f) {
+        // Most features have the same names in the same order.
+        let k = i
+        if i >= r.layer.keys.len() || !f.key_eq(r.layer.keys[i]) {
+            let name = f.key_str()
+            k = r.keys.ensure_str(name, r.layer.keys.len())
+            if k == r.layer.keys.len() { r.layer.keys.push(move name) }
+        }
+        r.layer.tags.push(k.to_u32())
+        r.layer.tags.push(r.layer.values.len().to_u32())
+        r.layer.values.push(bloodmap.Value.from_node(f.value))
+        i += 1
+    }
+}
+
+priv fn text_of(j: std.json.DocNode, key: str) -> str { if j.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+
+priv fn Reader.geometry(mut r: Reader, feature: std.json.DocNode, g: std.json.DocNode) {
+    let kind_name = text_of(g, "type")
+    if kind_name == "GeometryCollection" {
+        let .Some(list) = g.get("geometries") else { return }
+        let all = list.elems()
+        while all.next(list) is .Some(one) { r.geometry(feature, one) }
         return
     }
-    let .Some(c) = g.get_view("coordinates") else { return }
-    let tag_from = l.tags.len()
-    let part_from = l.parts.len() - 1
+    let .Some(c) = g.get("coordinates") else { return }
+    let tag_from = r.layer.tags.len()
+    let part_from = r.layer.parts.len() - 1
     let bounds = Box2.empty()
+    let all = c.elems()
     let kind: Kind = match kind_name {
         "Point" => {
-            if position(c, l.chart) is .Some(p) {
-                bounds = bounds.with(p)
-                l.pts.push(p)
-                l.heights.push(height_of(c))
-                l.end_part()
+            if position(c, r.layer.chart) is .Some((p, up)) {
+                r.put(p, up, mut bounds)
+                r.layer.end_part()
             }
             .Point
         }
         "MultiPoint" => {
-            add_run(mut l, c, 0, mut bounds)
+            r.run(c, 0, mut bounds)
             .Point
         }
         "LineString" => {
-            add_run(mut l, c, 0, mut bounds)
+            r.run(c, 0, mut bounds)
             .Line
         }
         "MultiLineString" => {
-            for i in 0..c.len() { if c.at_view(i) is .Some(run) { add_run(mut l, run, 0, mut bounds) } }
+            while all.next(c) is .Some(run) { r.run(run, 0, mut bounds) }
             .Line
         }
         "Polygon" => {
-            add_polygon(mut l, c, mut bounds)
+            r.polygon(c, mut bounds)
             .Polygon
         }
         "MultiPolygon" => {
-            for i in 0..c.len() { if c.at_view(i) is .Some(p) { add_polygon(mut l, p, mut bounds) } }
+            while all.next(c) is .Some(p) { r.polygon(p, mut bounds) }
             .Polygon
         }
         _ => return
     }
-    add_tags(mut l, feature, mut keys)
-    let id: Option<f64> = if feature.get_view("id") is .Some(v) {
+    r.tags(feature)
+    let id: Option<f64> = if feature.get("id") is .Some(v) {
         if v.as_str() is .Some(s) { try std.num.parse_f64(s) } else { v.as_f64() }
     } else {
         .None
     }
-    l.features.push(Feature {
+    r.layer.features.push(Feature {
         id: id ?? 0.0,
         has_id: id.is_some(),
         kind,
-        tags: (tag_from, l.tags.len()),
-        parts: (part_from, l.parts.len() - 1),
+        tags: (tag_from, r.layer.tags.len()),
+        parts: (part_from, r.layer.parts.len() - 1),
         bounds,
     })
 }
 
 /// Reads a FeatureCollection, a Feature or a bare geometry.
 pub fn from_geojson(j: std.json.Value) -> Tile {
-    let l = read_geojson(j, false)
-    l.heights = []
+    let text = j.encode()
+    let l = Layer.new("", GEOJSON_EXTENT)
+    if (try std.json.Doc.parse(text)) is .Ok(doc) { l = read_geojson(doc.root(), false, false) }
     l.build_index()
     Tile.new([move l])
 }
 
-/// Reads the GeoJSON `j` as the source `s` wants it: sifted, numbered, grouped.
-pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
-    let l = read_geojson(j, s.generate_id, s.chart)
+/// Reads the GeoJSON `text` as the source `s` wants it: sifted, numbered, grouped.
+pub fn from_source(s: bloodmap.style.Source, text: [u8]) -> Tile fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes(text)?
+    from_node(s, doc.root())
+}
+
+/// The same for GeoJSON within a document.
+pub fn from_node(s: bloodmap.style.Source, j: std.json.DocNode) -> Tile {
+    let l = read_geojson(j, s.generate_id, !(s.height_mode is .None), s.chart)
     l.promote = s.promote.clone()
-    if s.height_mode is .None { l.heights = [] } else { l.is_absolute = s.height_mode is .Absolute }
+    l.is_absolute = s.height_mode is .Absolute
     if s.keep is .Some(e) {
         let kept: Vec<Feature> = []
         for f in 0..l.features.len() {
@@ -232,26 +254,29 @@ priv fn Layer.wrap_around(mut l: Layer) {
     }
 }
 
-/// All features as one layer. With `number_all` the ids are their places in the document.
-priv fn read_geojson(j: std.json.Value, number_all: bool, chart: bloodmap.style.Chart = .Mercator) -> Layer {
-    let l = Layer.new("", GEOJSON_EXTENT)
-    l.chart = chart
-    let keys: Map<str, u64> = Map.new()
-    if j.get_view("features") is .Some(list) {
-        for i in 0..list.len() {
-            let .Some(f) = list.at_view(i) else { continue }
-            let had = l.features.len()
-            if f.get_view("geometry") is .Some(g) { add_geometry(mut l, f, g, mut keys) }
-            if !number_all { continue }
-            for k in had..l.features.len() {
-                l.features[k].id = i.to_f64()
-                l.features[k].has_id = true
+/// All features of `j` as one layer. With `number_all` the ids are their places in the document, and `tall` keeps how high
+/// positions are.
+priv fn read_geojson(j: std.json.DocNode, number_all: bool, tall: bool, chart: bloodmap.style.Chart = .Mercator) -> Layer {
+    let r = Reader { layer: Layer.new("", GEOJSON_EXTENT), keys: Map.new(), tall }
+    r.layer.chart = chart
+    if j.get("features") is .Some(list) {
+        let all = list.elems()
+        let i: u64 = 0
+        while all.next(list) is .Some(f) {
+            let had = r.layer.features.len()
+            if f.get("geometry") is .Some(g) { r.geometry(f, g) }
+            if number_all {
+                for k in had..r.layer.features.len() {
+                    r.layer.features[k].id = i.to_f64()
+                    r.layer.features[k].has_id = true
+                }
             }
+            i += 1
         }
-    } else if j.get_view("geometry") is .Some(g) {
-        add_geometry(mut l, j, g, mut keys)
+    } else if j.get("geometry") is .Some(g) {
+        r.geometry(j, g)
     } else {
-        add_geometry(mut l, j, j, mut keys)
+        r.geometry(j, j)
     }
-    l
+    r.layer
 }

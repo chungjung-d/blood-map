@@ -553,11 +553,11 @@ pub fn Page.spots(p: Page, cam: bloodmap.scene.Camera, places: [f64], mut out: [
     }
 }
 
-/// Does what `j` says to the style. The answer is empty, or what is wrong.
-pub fn Page.change(mut p: Page, j: std.json.Value) -> str {
+/// Does what the JSON `text` says to the style. The answer is empty, or what is wrong.
+pub fn Page.change(mut p: Page, text: [u8]) -> str {
     let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
     p.sure = .None
-    let done: Result<(), bloodmap.host.ControlError> = try change(mut e, j)
+    let done: Result<(), bloodmap.host.ControlError> = try change(mut e, text)
     p.engine = .Some(move e)
     match done {
         .Ok(_) => ""
@@ -565,15 +565,24 @@ pub fn Page.change(mut p: Page, j: std.json.Value) -> str {
     }
 }
 
+priv fn named(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+
 priv fn word(j: std.json.Value, key: str) -> str { bloodmap.style.text_of(j, key) }
 
-priv fn change(mut e: bloodmap.host.Engine, j: std.json.Value) fails { bloodmap.host.ControlError } {
+priv fn change(mut e: bloodmap.host.Engine, text: [u8]) fails { bloodmap.host.ControlError } {
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => fail .Bad("not valid JSON") }
+    let root = doc.root()
+    if root.get("value") is .Some(v) {
+        // Of these there may be much, which is not taken apart twice.
+        let (what, source) = (named(root, "do"), named(root, "source"))
+        if what == "set_data" { return e.set_node(source, v)? }
+        if what == "add_source" { return e.put_source(bloodmap.style.Source.from_node(source, v) catch { u => fail .Bad(u.what) }) }
+    }
+    let j = root.to_value()
     let (source, layer, sheet, id, key, before) = (word(j, "source"), word(j, "layer"), word(j, "source_layer"), if j.get_view("id") is .Some(v) { bloodmap.Value.from_json(v).text() } else { "" }, word(j, "key"), word(j, "before"))
     let value: std.json.Value = if j.get_view("value") is .Some(v) { v.to_owned() } else { .Null }
     match word(j, "do") {
-        "add_source" => e.add_source(source, value)?
         "remove_source" => e.remove_source(source)
-        "set_data" => e.set_data(source, value)?
         "add_layer" => e.add_layer(value, before)?
         "remove_layer" => e.remove_layer(layer)?
         "move_layer" => e.move_layer(layer, before)?
@@ -645,9 +654,9 @@ test "a map asks for what it needs, and draws what it gets" {
         assert same == out
         assert p.found(std.json.Value.parse(r#"{"x":17,"y":5}"#)?).contains("\"layer\":\"a\"") && p.found(std.json.Value.parse(r#"{"x":2,"y":5}"#)?) == "[]"
         assert p.found(std.json.Value.parse("{}")?).contains("\"type\":\"Polygon\"") && p.found(std.json.Value.parse(r#"{"area":[9,0,0,9]}"#)?) == "[]"
-        assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
-        assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
-        assert p.change(std.json.Value.parse(r#"{"do":"set_cross_source_collisions","value":false}"#)?) == "" && p.change(std.json.Value.parse(r#"{"do":"set_nothing"}"#)?).contains("set_nothing")
+        assert p.change(std.bytes.of_str(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)) == ""
+        assert p.change(std.bytes.of_str(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)).contains("z")
+        assert p.change(std.bytes.of_str(r#"{"do":"set_cross_source_collisions","value":false}"#)) == "" && p.change(std.bytes.of_str(r#"{"do":"set_nothing"}"#)).contains("set_nothing")
     }
 }
 

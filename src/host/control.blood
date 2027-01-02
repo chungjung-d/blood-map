@@ -33,8 +33,12 @@ priv fn Engine.resift(mut e: Engine, source: str, serial: u64) {
 
 /// Adds a source. What it needs is loaded with the next picture.
 pub fn Engine.add_source(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
-    let s = bloodmap.style.Source.from_json(name, j) catch { u => fail .Bad(u.what) }
-    e.remove_source(name)
+    e.put_source(bloodmap.style.Source.from_json(name, j) catch { u => fail .Bad(u.what) })
+}
+
+/// The same for a source that was read already.
+pub fn Engine.put_source(mut e: Engine, move s: bloodmap.style.Source) {
+    e.remove_source(s.name)
     s.chart = e.world.style.chart()
     e.world.style.sources.push(move s)
     e.expect(e.world.style.sources.len() - 1)
@@ -51,11 +55,24 @@ pub fn Engine.remove_source(mut e: Engine, name: str) {
 }
 
 /// Replaces the content of a GeoJSON source.
-pub fn Engine.set_data(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } {
+pub fn Engine.set_data(mut e: Engine, name: str, j: std.json.Value) fails { ControlError } { e.set_geojson(name, std.bytes.of_str(j.encode()))? }
+
+/// The same for GeoJSON as text, which is quicker for much of it.
+pub fn Engine.set_geojson(mut e: Engine, name: str, text: [u8]) fails { ControlError } {
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => fail .Bad("the data is not valid JSON") }
+    e.set_node(name, doc.root())?
+}
+
+/// The same for GeoJSON within a document.
+pub fn Engine.set_node(mut e: Engine, name: str, j: std.json.DocNode) fails { ControlError } {
     let .Some(i) = e.world.style.sources.find_index({ s => s.name == name && s.kind is .GeoJson }) else { fail .NoSource(name.clone()) }
+    e.world.style.sources[i].url = ""
+    e.world.style.sources[i].data = []
     let s = e.world.style.sources[i].clone()
     e.stop_opening(name)
-    e.take_geojson(s, j)
+    e.take_features(s, bloodmap.tile.from_node(s, j))
+    // For when places are somewhere else.
+    e.world.style.sources[i].data = j.raw_bytes().to_vec()
 }
 
 /// Moves the corners of an image source, clockwise from the top left, in degrees.
@@ -290,6 +307,28 @@ priv fn told(w: bloodmap.scene.World, zoom: f64, mut stock: bloodmap.scene.Stock
     let out = bloodmap.card.Orders.new()
     provide { std.tasks.Tasks.Deterministic } { w.order(bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom, width: 64, height: 64, scale: 1.0 }, bloodmap.color.CLEAR, mut stock, mut out) }
     out
+}
+
+/// Whether the first point of the source `p` is there.
+priv fn is_at(e: Engine, lng: f64, lat: f64) -> bool {
+    let .Some(t) = e.world.tiles.get_view("p/0/0/0") else { return false }
+    let l = t.layers[0]
+    if l.pts.is_empty() { return false }
+    let (x, y) = bloodmap.tile.degrees_at(l.chart, bloodmap.tile.Pt { x: l.pts[0].x / l.extent, y: l.pts[0].y / l.extent })
+    std.f64.abs(x - lng) + std.f64.abs(y - lat) < 1.0e-9
+}
+
+test "data that replaced that of the style is there on another chart, too" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"p":{"type":"geojson","data":{"type":"Point","coordinates":[3,3]}}},"layers":[{"id":"dots","type":"circle","source":"p"}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    assert is_at(e, 3.0, 3.0)
+    e.set_geojson("p", std.bytes.of_str(r#" {"type":"Point","coordinates":[40,80,7]} "#)) catch { _ => fail std.Malformed { at: 0 } }
+    assert is_at(e, 40.0, 80.0) && e.world.style.sources[0].chart == .Mercator
+    e.set_projection(std.json.Value.parse(r#"{"type":"identity"}"#)?)
+    assert is_at(e, 40.0, 80.0) && e.world.style.sources[0].chart == .Plain
+    // What cannot be read changes nothing.
+    assert (try e.set_geojson("p", std.bytes.of_str("{\"type\":"))).is_err() && (try e.set_geojson("q", std.bytes.of_str("{}"))).is_err()
+    assert is_at(e, 40.0, 80.0)
 }
 
 test "a graphics card gets shapes once, and again only what changed" {

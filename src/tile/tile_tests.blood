@@ -68,3 +68,22 @@ test "a place no world has is not endlessly far away" {
     assert place(.Mercator, 1.0e300, 10.0).x < 102.0 && place(.Plain, -1.0e300, 10.0).x > -202.0
     assert place(.Mercator, 540.0, 0.0).x == 2.0
 }
+
+test "GeoJSON in any order, with what nobody expects in it" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"data":{"features":[
+        {"geometry":{"coordinates":[[[0,0,1],[1,0,2],[1,1,3],[0,1,4]],[[0.2,0.2],[0.4,0.2],[0.4,0.4],[0.2,0.2]]],"type":"Polygon"},"properties":{"a":"\u00e9","b":[1,{"c":null}]},"id":"7"},
+        7,null,{"geometry":null},{"type":"Feature","geometry":{"type":"Hexagon","coordinates":[1,2]}},
+        {"id":"x","properties":{"b":true,"d":2e2,"a":null},"geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2,3]},{"type":"Point","coordinates":["1",2]},{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[2,2],"no",[3,3]]]}]}}]},
+        "heightMode":"ground","type":"geojson"}},"layers":[]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let s = style.sources[0]
+    let t = from_source(s, s.data)?
+    let l = t.layers[0]
+    // The outer ring is turned and closed, with its heights.
+    assert l.heights == [1.0, 4.0, 3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0]
+    assert signed_area(l.part(0)) > 0.0 && signed_area(l.part(1)) < 0.0 && l.part(0)[0] == l.part(0)[4]
+    assert [f.parts for f in l.features] == [(0, 2), (2, 3), (3, 3), (3, 5)]
+    assert [(f.has_id, f.id) for f in l.features] == [(true, 7.0), (false, 0.0), (false, 0.0), (false, 0.0)]
+    assert l.keys == ["a", "b", "d"]
+    assert l.prop(0, "a").same(.Str("é")) && l.prop(0, "b").text() == "[1,{\"c\":null}]" && l.prop(1, "b").same(.Bool(true)) && l.prop(3, "d").same(.Num(200.0)) && l.prop(1, "a") is .Null && l.prop(0, "d") is .Null
+    assert (try from_source(s, std.bytes.of_str("{"))).is_err()
+}

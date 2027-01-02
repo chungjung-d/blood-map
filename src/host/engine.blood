@@ -137,6 +137,8 @@ priv fn Opening.new(move need: Need, move ways: Vec<Vec<str>>) -> Opening {
 
 /// Finds out what source number `i` needs before its first tile, and takes in what is already here.
 pub fn Engine.expect(mut e: Engine, i: u64) {
+    // There may be much of it.
+    let data = std.mem.take(mut e.world.style.sources[i].data)
     let s = e.world.style.sources[i].clone()
     let at = absolute(e.base, s.url)
     let need = Need { key: "source/${s.name}", urls: [], what: .Source, source: s.name.clone() }
@@ -153,7 +155,8 @@ pub fn Engine.expect(mut e: Engine, i: u64) {
         .Image => ()
         .GeoJson => {
             need.fresh = .Current
-            if at.is_empty() { if s.data is .Some(j) { e.take_geojson(s, j) } }
+            if at.is_empty() && !data.is_empty() { e.take_geojson(s, data.view_of()) catch { _ => e.notes.push("the data of the source `${s.name}` is not valid JSON") } }
+            e.world.style.sources[i].data = move data
         }
         _ => {
             need.fresh = .Current
@@ -251,10 +254,12 @@ priv fn Engine.hold(mut e: Engine, key: str, size: u64) {
     e.size += now.size
 }
 
-/// Makes `j` the content of the GeoJSON source `s`.
-pub fn Engine.take_geojson(mut e: Engine, s: bloodmap.style.Source, j: std.json.Value) {
+/// Makes the GeoJSON `text` the content of the source `s`.
+pub fn Engine.take_geojson(mut e: Engine, s: bloodmap.style.Source, text: [u8]) fails { std.json.Bad } { e.take_features(s, bloodmap.tile.from_source(s, text)?) }
+
+/// The same for GeoJSON that was read already, with what `s` asks for.
+fn Engine.take_features(mut e: Engine, s: bloodmap.style.Source, move t: bloodmap.tile.Tile) {
     let id = bloodmap.scene.TileId { z: 0, x: 0, y: 0 }
-    let t = bloodmap.tile.from_source(s, j)
     e.world.settle(s.name, id, mut t)
     bloodmap.scene.sort_out(mut t, s.name, e.world.sifts().view_of())
     e.world.put(bloodmap.scene.tile_key(s.name, id), t)
@@ -347,7 +352,7 @@ pub fn Engine.recipe_for(e: Engine, needs: Vec<Need>) -> Recipe {
     if needs.any({ n => n.what is .Source || (n.what is .Tile && !e.world.gentle) }) { e.recipe() } else { e.plain_recipe() }
 }
 
-priv fn Engine.plain_recipe(e: Engine) -> Recipe { Recipe { sifts: [], sources: [s.clone() for s in e.world.style.sources if s.data.is_none()], fonts: e.fonts.clone() } }
+priv fn Engine.plain_recipe(e: Engine) -> Recipe { Recipe { sifts: [], sources: [s.clone() for s in e.world.style.sources if s.data.is_empty()], fonts: e.fonts.clone() } }
 
 /// Font files at hand, unpacked, so that the next letters do not load them again. Whoever calls `fetch` over and
 /// over keeps one.
@@ -584,10 +589,11 @@ priv fn opened(s: bloodmap.style.Source, n: Need, move bytes: Vec<u8>, how: Reci
         }
         _ => ()
     }
-    let j: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
-    let .Some(doc) = move j else { return .Bad("not valid JSON") }
-    if !(s.kind is .GeoJson) { return .Document(move doc) }
-    let t = bloodmap.tile.from_source(s, doc)
+    if !(s.kind is .GeoJson) {
+        let j: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
+        return if move j is .Some(doc) { .Document(move doc) } else { .Bad("not valid JSON") }
+    }
+    let t = bloodmap.tile.from_source(s, bytes) catch { _ => return .Bad("not valid JSON") }
     bloodmap.scene.sort_out(mut t, n.source, how.sifts.view_of())
     .Tile(move t)
 }
