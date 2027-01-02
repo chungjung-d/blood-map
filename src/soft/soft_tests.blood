@@ -210,6 +210,39 @@ test "renderers that are sent a list draw their parts of the same picture" {
     }
 }
 
+test "what was laid over the ground is there for the next picture, also for who draws a part" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let assets = bloodmap.gfx.Assets.new()
+        let l = bloodmap.gfx.List.new(40, 120)
+        let c = bloodmap.gfx.List.new(40, 80)
+        let p = pen(boxed(0.0, 0.0, 40.0, 80.0))
+        c.cmds.push(.Clear(bloodmap.color.from_hex(0xfff0e0)))
+        p.ring(mut c, [at(1.0, 3.0), at(38.5, 20.0), at(4.0, 77.3)])
+        c.fill(0, RED)
+        for y in [2.0f32, 75.0] { for x in [3.0f32, 39.0] { l.knots.push(bloodmap.gfx.Knot { x, y, z: 0.5, u: x, v: y, q: 1.0 }) } }
+        l.folds.push(bloodmap.gfx.Fold { upper: 0, lower: 2, cells: 1, y0: 2.0, y1: 75.0, loose: false })
+        let scene = l.scene(move c)
+        l.cmds.push(.Land { from: 0, to: 1 })
+        l.cmds.push(.Cloth(scene))
+        // What is warm everywhere only shows on the ground.
+        l.inks = Vec.filled(256, 0xff00_ff00)
+        l.fields.push(bloodmap.gfx.Field { w: 2, h: 3, step: 40.0, cells: Vec.filled(6, 1.0) })
+        l.cmds.push(.Heat { field: 0, lut: 0, opacity: 0.1 })
+        let (studio, half) = (Studio.new(), Studio.new())
+        let first = studio.picture(l, assets)
+        assert !studio.is_bare() && first.px[0] == 0 && first.px[30 * 40 + 10] & 255 > 200
+        for px in first.px[76 * 40..120 * 40] { assert px == 0 }
+        let second = Share { part: 1, of: 2 }
+        let part = half.picture(l, assets, bloodmap.gfx.Frame.none(), second)
+        l.scenes.clear()
+        l.again = true
+        assert studio.picture(l, assets).px == first.px && half.picture(l, assets, bloodmap.gfx.Frame.none(), second).px == part.px
+        for i in 0..part.px.len() { assert part.px[i] == first.px[i + (i / 40 / BAND + 1) * BAND * 40] }
+        // Who does not have it leaves it out.
+        for px in picture(l, assets).px { assert px & 255 == 0 }
+    }
+}
+
 test "a mask of any width hands out what was put in, and is empty then" {
     for w in [60u64, 64, 4094, 9000] {
         let m = Mask.new(w, 2)

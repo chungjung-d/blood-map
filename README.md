@@ -278,7 +278,7 @@ threshold that MapLibre uses itself. Of 1869 tests, this many are off by
 
 | | nothing | at most 0.2% | at most 1% | at most 5% |
 |---|--:|--:|--:|--:|
-| on the CPU | 1048 (56.1%) | 1487 (79.6%) | 1758 (94.1%) | 1848 (98.9%) |
+| on the CPU | 1049 (56.1%) | 1488 (79.6%) | 1758 (94.1%) | 1848 (98.9%) |
 | on a graphics card, in Chrome | 1187 | 1614 | 1787 | 1851 |
 
 Of the 645 expression tests of the specification 638 agree. The [website](https://chungjung-d.github.io/blood-map/#tests)

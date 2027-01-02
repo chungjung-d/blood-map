@@ -36,7 +36,7 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     if hilly {
         let (points, tiles) = w.outline(stage, stage.mesh(), width, height)
         if !points.is_empty() {
-            let it = w.weave(cam0, stage, points, shown, before, mut stock)
+            let it = w.weave(cam0, stage, points, shown, before, true, mut stock)
             stock.press.land(w.footing(stage, tiles, it.cloth, mut stock, mut out), mut out)
             seen = bloodmap.tile.Box2.empty()
             for p in points { seen = seen.with(p) }
@@ -122,19 +122,22 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
 
 /// The symbols of `layers` by layer, those that the last picture had if they will do. `before` is the view before.
 fn World.labels_on(w: World, cam: Camera, shot: Shot, layers: Vec<u64>, before: Option<Last>, mut stock: Stock) -> Map<u64, Inked> needs { std.tasks.Tasks } {
-    let have = std.mem.take(mut stock.seats)
+    if move w.labels_kept(cam, shot, layers, before, mut stock) is .Some(out) { return out }
     if layers.is_empty() { return Map.new() }
-    if w.keeps(have, cam, shot.stage, layers, before) {
-        if move have is .Some(s) {
-            let out = w.keep_labels(shot, layers, s)
-            stock.seats = .Some(move s)
-            stock.owes = true
-            return out
-        }
-    }
     let (out, seats) = w.seat_labels(shot, layers, w.now - stock.moved < SETTLES)
     stock.seats = move seats
     out
+}
+
+/// The same, or nothing if those will not do.
+fn World.labels_kept(w: World, cam: Camera, shot: Shot, layers: Vec<u64>, before: Option<Last>, mut stock: Stock) -> Option<Map<u64, Inked>> needs { std.tasks.Tasks } {
+    let have = std.mem.take(mut stock.seats)
+    if layers.is_empty() || !w.keeps(have, cam, shot.stage, layers, before) { return .None }
+    let .Some(s) = move have else { return .None }
+    let out = w.keep_labels(shot, layers, s)
+    stock.seats = .Some(move s)
+    stock.owes = true
+    .Some(out)
 }
 
 /// The pictures that are laid over the ground one after the other, with what stands on it in between.

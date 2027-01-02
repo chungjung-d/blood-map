@@ -7,7 +7,7 @@
 /// there is one that was made for just this view.
 namespace bloodmap.scene
 
-/// A cloth that the card has.
+/// A cloth that the card has, or whoever draws without one.
 struct Cloth {
     /// World positions to its pixels, how many of these there are, and how many there is room for.
     mat: bloodmap.gfx.Mat3
@@ -35,6 +35,8 @@ struct Cloth {
     fading: bool
     /// In how many pictures it was used though something had changed.
     late: u64
+    /// Whether a card has it.
+    card: bool
 }
 
 /// The last picture that the card was asked for.
@@ -65,6 +67,9 @@ const MOVING: f64 = 0.67
 priv fn Stock.allows(s: Stock, screen: f64, moves: bool) -> Allowance {
     Allowance { pixels: std.f64.min(screen * AMPLE, LARGEST) * if moves { MOVING } else { 1.0 }, rows: s.side }
 }
+
+/// Forgets what was laid over the ground, as whoever draws does not have it any more.
+pub fn Stock.unlay(mut s: Stock) { s.cloth = .None }
 
 /// The shortest way from bearing or longitude `a` to `b`, in degrees.
 fn turn(a: f64, b: f64) -> f64 { std.f64.rem_euclid(b - a + 180.0, 360.0) - 180.0 }
@@ -133,14 +138,14 @@ struct Woven {
 }
 
 /// The cloth for the ground that `s` shows `cam`, with `points` for its corners. `shown` are the layers to draw, and `before`
-/// is the view before.
-fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, shown: Vec<u64>, before: Option<Last>, mut stock: Stock) -> Woven needs { std.tasks.Tasks } {
+/// is the view before. Only a card can have `strips` on it.
+fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, shown: Vec<u64>, before: Option<Last>, strips: bool, mut stock: Stock) -> Woven needs { std.tasks.Tasks } {
     let moves = w.now - stock.moved < SETTLES
     let flat: Vec<u64> = [i for i in shown if w.lies_flat(w.style.layers[i])]
     stock.owes = moves
     let have: Option<Cloth> = std.mem.take(mut stock.cloth)
     if move have is .Some(c) {
-        if (moves || (c.exact && c.look == cam)) && c.suits(cam, points) {
+        if c.card == strips && (moves || (c.exact && c.look == cam)) && c.suits(cam, points) {
             let old = w.is_outdated(c, s, flat)
             if old { c.late += 1 }
             if !old || (moves && c.late <= LATE) { return Woven { cloth: c, from: .None } }
@@ -149,7 +154,7 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
     let (wide, tall) = (std.f64.round(s.cam.width.to_f64() * s.cam.scale), std.f64.round(s.cam.height.to_f64() * s.cam.scale))
     let from = s.clone()
     let look = cam
-    let taken = s.framing(points, wide * tall, .Some(stock.allows(wide * tall, moves)))
+    let taken = s.framing(points, wide * tall, if strips { .Some(stock.allows(wide * tall, moves)) } else { .None })
     let exact = true
     if moves {
         let spare = std.f64.round(std.num.min(cam.width, cam.height).to_f64() * SPARE)
@@ -159,7 +164,7 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
             let (x, y) = (far.width.to_f64() * far.scale, far.height.to_f64() * far.scale)
             let (all, _) = w.outline(other, other.mesh(), x, y)
             if all.is_empty() { continue }
-            let larger = other.framing(all, x * y, .Some(stock.allows(wide * tall, true)))
+            let larger = other.framing(all, x * y, if strips { .Some(stock.allows(wide * tall, true)) } else { .None })
             if !holds_all(larger.ground, larger.wide, larger.tall, points) { continue }
             w.lay_out(mut other, shown)
             from = other
@@ -170,8 +175,8 @@ fn World.weave(w: World, cam: Camera, s: Stage, points: Vec<bloodmap.tile.Pt>, s
         }
     }
     let c = Cloth {
-        mat: taken.ground, wide: taken.wide, tall: taken.tall, room: stock.room(taken.wide, taken.rows), strips: taken.strips, seen: taken.seen, cam: taken.cam, look, exact
-        flat: [w.style.layers[i].serial for i in flat], on: [], said: w.said, icons: w.icons_edition(), since: w.newest(), fading: w.is_restless(), late: 0
+        mat: taken.ground, wide: taken.wide, tall: taken.tall, room: if strips { stock.room(taken.wide, taken.rows) } else { (std.f64.ceil(taken.wide), std.f64.ceil(taken.tall)) }, strips: taken.strips, seen: taken.seen, cam: taken.cam, look, exact
+        flat: [w.style.layers[i].serial for i in flat], on: [], said: w.said, icons: w.icons_edition(), since: w.newest(), fading: w.is_restless(), late: 0, card: strips
     }
     Woven { cloth: c, from: .Some(from) }
 }

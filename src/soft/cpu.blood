@@ -119,7 +119,7 @@ priv fn fenced_rows(q: (bloodmap.gfx.V2, bloodmap.gfx.V2, bloodmap.gfx.V2, blood
 }
 
 /// Counts in `px` the pixels that `cmd` paints, an eighth of white each time.
-priv fn tally(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
+priv fn tally(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: [Cloth], cmd: bloodmap.gfx.Cmd, runs: [u32]) {
     // Groups that are blended as a whole only count what is in them.
     if cmd is .Begin { solid, .. } { if !solid { return } }
     if cmd is .End { if !b.solid.open { return } }
@@ -133,9 +133,9 @@ priv fn tally(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: blood
 }
 
 /// Runs a command, or counts it.
-priv fn act(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) { if list.tally { tally(mut b, mut px, list, assets, scenes, cmd, runs) } else { run(mut b, mut px, list, assets, scenes, cmd, runs) } }
+priv fn act(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: [Cloth], cmd: bloodmap.gfx.Cmd, runs: [u32]) { if list.tally { tally(mut b, mut px, list, assets, scenes, cmd, runs) } else { run(mut b, mut px, list, assets, scenes, cmd, runs) } }
 
-priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, cmd: bloodmap.gfx.Cmd, runs: [u32]) {
+priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: [Cloth], cmd: bloodmap.gfx.Cmd, runs: [u32]) {
     let w = b.w
     let top = b.top.to_f64()
     match cmd {
@@ -162,7 +162,7 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             }
         }
         .Land { .. } => land(mut b, list, runs)
-        .Cloth(scene) => lay_cloth(b, mut px, scenes[scene])
+        .Cloth(scene) => if scene < scenes.len() { lay_cloth(b, mut px, scenes[scene]) }
         .Haze(from) => haze(b, mut px, list.tints.view_of()[from..from + 256])
         .Air(i) => {
             let g = list.glows[i]
@@ -216,6 +216,8 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             }
         }
         .Heat { field, lut, opacity } => {
+            // There is ground to be seen, but not here.
+            if b.floor.is_empty() && !list.folds.is_empty() { return }
             let f = list.fields[field]
             let k = weight(opacity.to_f32())
             for y in 0..b.h {
@@ -753,7 +755,7 @@ priv fn touches(list: bloodmap.gfx.List, cmd: bloodmap.gfx.Cmd, r: u32, y0: f32,
 
 /// Paints rows `top..` of a picture `w` wide, `rows` being the pixels, with what `bins` hold for
 /// band `i`, in `room`, and gives that back. `sift` when they also hold shapes of other rows.
-priv fn paint(move room: Room, mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) -> Room {
+priv fn paint(move room: Room, mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: [Cloth], bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) -> Room {
     let h = rows.len() / w
     let y0 = top.to_f32()
     let y1 = (top + h).to_f32()
@@ -790,21 +792,38 @@ priv fn paint(move room: Room, mut rows: [u32], w: u64, top: u64, list: bloodmap
 }
 
 /// The same in one of `rooms`, or in a new one that is there for others afterwards.
-priv fn paint_in(rooms: std.sync.Mutex<Vec<Room>>, mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: Vec<Cloth>, bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) {
+priv fn paint_in(rooms: std.sync.Mutex<Vec<Room>>, mut rows: [u32], w: u64, top: u64, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, scenes: [Cloth], bins: Vec<Vec<Bin>>, i: u64, sift: bool, layered: bool) {
     let free: Option<Room> = rooms.with { mut all => all.try_pop() }
     let room = move free ?? Room.new(w)
     let done = paint(move room, mut rows, w, top, list, assets, scenes, bins, i, sift, layered)
     rooms.with { mut all => all.push(move done) }
 }
 
+/// Draws one list after the other. What one of them laid over the ground is there for the next.
+pub struct Studio { cloths: Vec<Cloth> }
+
+pub fn Studio.new() -> Studio { Studio { cloths: [] } }
+
+/// Whether it has nothing that could be laid over the ground again.
+pub fn Studio.is_bare(s: Studio) -> bool { s.cloths.is_empty() }
+
 /// Draws `list`, for those who have no use for a service, into the memory of `room` if that is large enough. Of a
 /// `share`, its bands are in the picture, one below the other.
 pub fn picture(list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, move room: bloodmap.gfx.Frame = bloodmap.gfx.Frame.none(), share: Share = WHOLE) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
+    let once = Studio.new()
+    once.picture(list, assets, move room, share)
+}
+
+/// The same for lists that follow each other; see `bloodmap.scene.World.recompose_on`.
+pub fn Studio.picture(mut s: Studio, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, move room: bloodmap.gfx.Frame = bloodmap.gfx.Frame.none(), share: Share = WHOLE) -> bloodmap.gfx.Frame needs { std.tasks.Tasks } {
     let w = list.width
     let height = share.rows(list.height)
     let n = (height + BAND - 1) / BAND
-    let scenes: Vec<Cloth> = []
-    for s in list.scenes { scenes.push(cloth_of(picture(s, assets))) }
+    if !list.again {
+        s.cloths.clear()
+        for c in list.scenes { s.cloths.push(cloth_of(picture(c, assets))) }
+    }
+    let scenes = s.cloths.view_of()
     let pieces = cuts(list)
     let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, share, n) })
     let px = bloodmap.gfx.sized(std.mem.take(mut room.px), w * height, 0)

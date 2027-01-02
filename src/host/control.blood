@@ -429,6 +429,28 @@ test "what lies on a ball is laid over it again while the camera moves, and draw
     assert laid_over(told(e.world, 1.1, mut stock)).is_some()
 }
 
+test "without a card, too, what lies on a ball is only drawn once more when the camera rests" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"projection":{"type":"globe"},"sources":{"p":{"type":"geojson","data":{"type":"LineString","coordinates":[[-40,-9],[60,20]]}}},
+        "layers":[{"id":"sea","type":"background","paint":{"background-color":"blue"}},{"id":"way","type":"line","source":"p","paint":{"line-color":"lime","line-width":9}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let (stock, studio, list) = (bloodmap.scene.Stock.new(), bloodmap.soft.Studio.new(), bloodmap.gfx.List.new(1, 1))
+    let drawn: Vec<bool> = []
+    provide { std.tasks.Tasks.Deterministic } {
+        for (now, zoom) in [(1000.0f64, 1.0f64), (1016.0, 0.95), (1032.0, 0.94), (1048.0, 0.94), (1200.0, 0.94), (1216.0, 0.94)] {
+            e.world.now = now
+            let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom, width: 64, height: 64, scale: 1.0 }
+            e.world.recompose_on(cam, mut stock, mut list)
+            drawn.push(!list.again)
+            assert list.again == list.scenes.is_empty()
+            let (f, whole) = (studio.picture(list, e.world.assets), bloodmap.soft.picture(e.world.compose(cam), e.world.assets))
+            // It is the right picture, and at rest exactly that.
+            let off = [i for i in 0..f.px.len() if (f.px[i] >> 8) & 255 > ((whole.px[i] >> 8) & 255) + 90 || (f.px[i] >> 8) & 255 < std.num.max((whole.px[i] >> 8) & 255, 90) - 90]
+            assert off.len() < 40 && (now < 1100.0 || off.is_empty())
+        }
+    }
+    assert drawn == [true, false, false, false, true, false]
+}
+
 /// The size of the picture that is laid over the ground.
 priv fn laid_over(o: bloodmap.card.Orders) -> Option<(u32, u32)> {
     for i in 3..o.words.len() { if o.words[i - 3] == bloodmap.card.ORDER_ASIDE && o.words[i - 2] == bloodmap.card.CLOTH { return .Some((o.words[i - 1], o.words[i])) } }
