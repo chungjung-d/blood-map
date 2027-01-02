@@ -36,8 +36,8 @@ const ASIDE: u32 = 0x8000_0000
 @derive(Copy, Eq)
 struct Reading { changes: u64 = 0, zoom: f64 = 0.0, pitch: f64 = 0.0, bearing: f64 = 0.0, said: u64 = 0, icons: u64 = 0, local: bool = false }
 
-/// The phrases of one tile in one layer, by feature.
-priv struct Page { reading: Reading, of: Map<u32, u32> }
+/// The phrases of one tile in one layer, by feature, and the lines they go along, if they do.
+struct Page { reading: Reading, of: Map<u32, u32>, strands: Option<Strands> }
 
 /// Those of one edition of a tile, by the serial number of the layer.
 priv struct Leaf { edition: u64, pages: Map<u64, Page> }
@@ -95,10 +95,13 @@ priv fn is_wording(key: str) -> bool {
 }
 
 /// What phrases of `l` are worked out for now.
-fn World.reading(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading {
+fn World.reading(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading { w.reading_of(l, cam, { k => is_wording(k) }) }
+
+/// The same for those properties that `counts`.
+fn World.reading_of(w: World, l: bloodmap.style.Layer, cam: Camera, counts: str -> bool) -> Reading {
     let (zoomed, turned, told) = (false, false, false)
     l.props.for_each { k, e =>
-        if is_wording(k) {
+        if counts(k) {
             let (z, t) = e.reads_view()
             zoomed = zoomed || z
             turned = turned || t
@@ -116,8 +119,17 @@ fn World.reading(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading {
     }
 }
 
+/// What is in the book for tile `key` in the layer that `d` is for, if it is still true.
+fn World.page_of(w: World, d: Desk, key: str) -> Option<view Page> from { w } {
+    let .Some(tile) = w.tiles.get_view(key) else { return .None }
+    let .Some(leaf) = w.book.leaves.get_view(key) else { return .None }
+    if leaf.edition != tile.edition { return .None }
+    let .Some(page) = leaf.pages.get_view(d.serial) else { return .None }
+    if page.reading == d.reading { .Some(page) } else { .None }
+}
+
 /// The numbers of the phrases of `wanted`, as far as they are kept and still true; `NO_PHRASE` for the others.
-fn World.known(w: World, l: bloodmap.style.Layer, d: Desk, wanted: Vec<Wish>) -> Vec<u32> {
+fn World.known(w: World, d: Desk, wanted: Vec<Wish>) -> Vec<u32> {
     let out: Vec<u32> = Vec.filled(wanted.len(), NO_PHRASE)
     if w.book.leaves.is_empty() { return out }
     let from: u64 = 0
@@ -126,7 +138,7 @@ fn World.known(w: World, l: bloodmap.style.Layer, d: Desk, wanted: Vec<Wish>) ->
         let to = from
         while to < wanted.len() && wanted[to].place == here { to += 1 }
         let key = d.places[here.to_u64()].key
-        if w.tiles.get_view(key) is .Some(tile) { if w.book.leaves.get_view(key) is .Some(leaf) { if leaf.edition == tile.edition { if leaf.pages.get_view(l.serial) is .Some(page) { if page.reading == d.reading {
+        if w.tiles.get_view(key) is .Some(tile) { if w.page_of(d, key) is .Some(page) {
             for i in from..to {
                 let .Some(n): Option<u32> = page.of.get_cloned(wanted[i].feature) else { continue }
                 let p = w.book.all[n.to_u64() - 1]
@@ -134,7 +146,7 @@ fn World.known(w: World, l: bloodmap.style.Layer, d: Desk, wanted: Vec<Wish>) ->
                 if p.size is .Some(s) { if s != d.print.size_of(d.cam.zoom, wanted[i].feature.to_u64(), tile.layers[wanted[i].layer.to_u64()]) { continue } }
                 out[i] = n
             }
-        } } } } }
+        } }
         from = to
     }
     out
@@ -166,13 +178,25 @@ fn World.phrase(w: World, d: Desk, f: u64, src: bloodmap.tile.Layer) -> Phrase {
     out
 }
 
+/// The text of feature `f`.
+fn text_of(props: Props, f: u64, src: bloodmap.tile.Layer) -> str {
+    let value = props.value("text-field", f, src)
+    let how = props.text("text-transform", "none", f, src)
+    if value is .Some(.Rich(sections)) { return std.text.join([bloodmap.script.joined(cased(s.text, how)) for s in sections if !s.text.is_empty()], "") }
+    if value is .Some(v) { bloodmap.script.joined(cased(v.text().trim(), how)) } else { "" }
+}
+
 fn sound_of(text: str) -> u64 { std.hash.wyhash(std.bytes.of_str(text), 0) }
 
 /// The phrase with number `n`, which is among `aside` if it belongs to this picture only.
 fn World.phrase_at(w: World, n: u32, aside: Vec<Phrase>) -> view Phrase from { w, aside } { if n >= ASIDE { aside[(n - ASIDE).to_u64()] } else { w.book.all[n.to_u64() - 1] } }
 
-/// A phrase that is new: whose it is, and what it says.
-priv struct News { place: u32, feature: u32, phrase: Phrase }
+/// What is new about a feature: what it says, and where that goes on the strand with number `strand`.
+priv struct News { place: u32, feature: u32, phrase: Option<Phrase>, strand: u32, strung: Option<Strung> }
+
+/// What is new about a layer: the strands of its tiles with what these were worked out for, and its features. `keys` are
+/// those of its places, and with `whole` no letters are missing.
+priv struct Lesson { news: Vec<News>, strands: Vec<Option<Strands>>, keys: Vec<str>, reading: Reading, whole: bool }
 
 /// Learns what the labels in view of `cam` say and what colours hills have, so that nobody has to work that out for the
 /// pictures that show them.
@@ -197,35 +221,68 @@ fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) -
     let found = std.tasks.par_map_dynamic(symbols.view_of(), 1, { i => w.learn(w.style.layers[i], stage, air) })
     let complete = true
     for k in 0..symbols.len() {
-        let (news, keys, reading, whole) = std.mem.replace(mut found[k], ([], [], Reading {}, true))
-        complete = complete && whole
+        let lesson = std.mem.replace(mut found[k], Lesson { news: [], strands: [], keys: [], reading: Reading {}, whole: true })
+        complete = complete && lesson.whole
         let serial = w.style.layers[symbols[k]].serial
-        for n in move news {
-            let key = keys[n.place.to_u64()]
-            let edition = if w.tiles.get_view(key) is .Some(t) { t.edition } else { continue }
-            let leaf = w.book.leaves.take_or(key, Leaf { edition, pages: Map.new() })
-            let page = leaf.pages.take_or(serial, Page { reading, of: Map.new() })
-            if page.reading != reading {
-                w.book.drop_page(page)
-                page = Page { reading, of: Map.new() }
+        for p in 0..lesson.strands.len() {
+            // What is near the view of this picture is no good for others.
+            let .Some(s) = std.mem.take(mut lesson.strands[p]) else { continue }
+            if !s.whole { continue }
+            let .Some(page) = w.open_page(lesson.keys[p], serial, lesson.reading) else { continue }
+            if page.strands.is_some() { w.book.edition += 1 }
+            page.strands = .Some(move s)
+            w.close_page(lesson.keys[p], serial, move page)
+        }
+        for n in move lesson.news {
+            let key = lesson.keys[n.place.to_u64()]
+            let .Some(page) = w.open_page(key, serial, lesson.reading) else { continue }
+            if n.phrase is .Some(said) {
+                if page.of.get_cloned(n.feature) is .Some(old) {
+                    w.book.all[old.to_u64() - 1] = said
+                    w.book.edition += 1
+                } else { page.of.insert(n.feature, w.book.take(said)) }
             }
-            if page.of.get_cloned(n.feature) is .Some(old) {
-                w.book.all[old.to_u64() - 1] = n.phrase
-                w.book.edition += 1
-            } else { page.of.insert(n.feature, w.book.take(n.phrase)) }
-            leaf.pages.insert(serial, move page)
-            w.book.leaves.insert(key.clone(), move leaf)
+            if n.strung is .Some(on) {
+                if std.mem.take(mut page.strands) is .Some(s) {
+                    s.all[n.strand.to_u64()].strung = .Some(on)
+                    page.strands = .Some(move s)
+                }
+            }
+            w.close_page(key, serial, move page)
         }
     }
     complete
 }
 
-/// The phrases of layer `l` that are not in the book yet, and whether none at all is lacking letters.
-priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> (Vec<News>, Vec<str>, Reading, bool) needs { std.tasks.Tasks } {
+/// Takes the page of the layer with that serial number out of the book for tile `key`, an empty one if it is not for
+/// `reading`. Nothing if there is no such tile.
+priv fn World.open_page(mut w: World, key: str, serial: u64, reading: Reading) -> Option<Page> {
+    let edition = if w.tiles.get_view(key) is .Some(t) { t.edition } else { return .None }
+    let leaf = w.book.leaves.take_or(key, Leaf { edition, pages: Map.new() })
+    let page = leaf.pages.take_or(serial, Page { reading, of: Map.new(), strands: .None })
+    w.book.leaves.insert(key.clone(), move leaf)
+    if page.reading != reading {
+        w.book.drop_page(page)
+        page = Page { reading, of: Map.new(), strands: .None }
+    }
+    .Some(page)
+}
+
+/// Puts it back.
+priv fn World.close_page(mut w: World, key: str, serial: u64, move page: Page) {
+    let .Some(leaf) = w.book.leaves.remove(key) else { return }
+    leaf.pages.insert(serial, move page)
+    w.book.leaves.insert(key.clone(), move leaf)
+}
+
+/// What is not in the book yet about layer `l`.
+priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Lesson needs { std.tasks.Tasks } {
     let d = w.desk(l, on, air)
-    let wanted = wishes(w, l, d)
-    let known = w.known(l, d, wanted)
-    let left: Vec<u64> = [i for i in 0..wanted.len() if known[i] == NO_PHRASE]
+    let own = w.strands(l, d)
+    let wanted = if d.on_line { w.strand_wishes(l, d, own) } else { wishes(w, l, d) }
+    let known = w.known(d, wanted)
+    let left: Vec<u64> = []
+    for i in 0..wanted.len() { if known[i] == NO_PHRASE || (d.on_line && w.is_bare(d, own, wanted[i])) { left.push(i) } }
     let starts: Vec<u64> = [i * SYMBOLS for i in 0..(left.len() + SYMBOLS - 1) / SYMBOLS]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let out: Vec<News> = []
@@ -235,16 +292,33 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> (
             let .Some(tile) = w.tiles.get_view(place.key) else { continue }
             let src = tile.layers[wish.layer.to_u64()]
             let f = wish.feature.to_u64()
-            // What cannot be seen may say what it likes.
-            if !d.on_line && points_of(w, d, src, f, Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen), d.height.at(d.cam.zoom, f, src)).is_empty() { continue }
-            out.push(News { place: wish.place, feature: wish.feature, phrase: w.phrase(d, f, src) })
+            let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
+            let new = News { place: wish.place, feature: wish.feature, phrase: .None, strand: wish.cell, strung: .None }
+            if !d.on_line {
+                // What cannot be seen may say what it likes.
+                if points_of(w, d, src, f, fit, d.height.at(d.cam.zoom, f, src)).is_empty() { continue }
+                new.phrase = .Some(w.phrase(d, f, src))
+                out.push(move new)
+                continue
+            }
+            let .Some(strands) = w.strands_at(d, own, wish.place.to_u64()) else { continue }
+            let s = strands.all[wish.cell.to_u64()]
+            if known[left[k]] == NO_PHRASE {
+                let said = w.phrase(d, f, src)
+                if w.is_bookish(own, wish) { new.strung = .Some(d.string(said, w.outfit(d, said, f, src).0, s, src, place, fit)) }
+                new.phrase = .Some(move said)
+            } else {
+                let said = w.book.all[known[left[k]].to_u64() - 1]
+                new.strung = .Some(d.string(said, w.outfit(d, said, f, src).0, s, src, place, fit))
+            }
+            out.push(move new)
         }
         out
     })
     let out: Vec<News> = []
     for p in move parts { out.append_move(move p) }
-    let whole = known.all({ n => n == NO_PHRASE || !w.phrase_at(n, []).lacking }) && out.all({ n => !n.phrase.lacking })
-    (out, [p.key.clone() for p in d.places], d.reading, whole)
+    let whole = known.all({ n => n == NO_PHRASE || !w.phrase_at(n, []).lacking }) && out.all({ n => if n.phrase is .Some(p) { !p.lacking } else { true } })
+    Lesson { news: out, strands: own, keys: [p.key.clone() for p in d.places], reading: d.reading, whole }
 }
 
 priv fn cased(text: str, how: str) -> str {
