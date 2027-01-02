@@ -754,6 +754,24 @@ pub fn Expr.reads_state(e: Expr) -> bool {
     }
 }
 
+/// Whether features that are of one kind and have the same values for a few properties are all the same to it. The names of
+/// these are added to `keys`.
+pub fn Expr.reads_only(e: Expr, mut keys: Vec<str>) -> bool {
+    match e {
+        .Lit(_) | .Zoom | .GeometryType | .Invalid => true
+        .Get(k) | .Has(k) => {
+            if !keys.contains(k) { keys.push(k.clone()) }
+            true
+        }
+        .Call { op, .. } if op is .StateOf => false
+        .Call { args, .. } | .Match { args, .. } | .Ramp { args, .. } => {
+            for a in args { if !a.reads_only(mut keys) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
 /// Whether the value depends on what `Expr.Input` or `Expr.Camera` reads.
 pub fn Expr.reads_input(e: Expr) -> bool {
     match e {
