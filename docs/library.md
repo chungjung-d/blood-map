@@ -13,7 +13,7 @@ header and a small example:
 | `macos-arm64` | macOS 15 on Apple silicon |
 | `linux-x64` | glibc 2.28, and a processor with AVX2 |
 | `linux-arm64` | glibc 2.28 |
-| `windows-x64` | Windows 10, and a processor with AVX2 |
+| `windows-x64` | Windows 10, the Visual C++ runtime (`VCRUNTIME140.dll`), and a processor with AVX2 |
 
 With glibc 2.28 or newer come Debian 10, Ubuntu 20.04, RHEL 8 and Amazon Linux 2023. There is none for Alpine, which has
 another C library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends, so

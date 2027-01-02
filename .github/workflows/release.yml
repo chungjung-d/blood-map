@@ -107,7 +107,9 @@ jobs:
       - name: Call it from C, and compare
         shell: bash
         run: |
-          blood build --release bloodmap.render.main -o blood-map.exe
+          # Blood unpacks with the tar that it finds, and only that of Windows opens zip files.
+          if [ "$RUNNER_OS" = Windows ]; then first="$(cygpath "$SYSTEMROOT")/System32:"; else first=; fi
+          PATH="$first$PATH" blood build --release bloodmap.render.main -o blood-map.exe
           bindings/c/try.sh library tried "$PWD/blood-map.exe"
       - name: Pack
         shell: bash
