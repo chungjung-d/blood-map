@@ -31,6 +31,8 @@ const layouts = gl => ({
   11: { stride: 44, each: true, parts: [[4, gl.INT, 0], [4, gl.INT, 16], [3, gl.UNSIGNED_INT, 32]] },
   12: { stride: 20, each: true, parts: [[4, gl.INT, 0], [1, gl.UNSIGNED_INT, 16]] },
   13: { stride: 12, each: true, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8]] },
+  14: { stride: 40, each: true, parts: [[4, gl.INT, 0], [1, gl.UNSIGNED_INT, 16], [3, gl.FLOAT, 20], [2, gl.FLOAT, 32]] },
+  15: { stride: 24, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8], [3, gl.FLOAT, 12]] },
 })
 
 export class Card {

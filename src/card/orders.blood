@@ -104,6 +104,12 @@ pub const LAYOUT_WIDE_LINE: u32 = 11
 pub const LAYOUT_WIDE_WALL: u32 = 12
 /// Points that something round is drawn around, three words each: across, down and the feature.
 pub const LAYOUT_SPOTS: u32 = 13
+/// Walls, ten words each: from and to, across and down, the feature, and five numbers: how far below its top they end at either end,
+/// how far along the ring the second end is, and the tile that pictures on them start in.
+pub const LAYOUT_FACADE: u32 = 14
+/// Triangles of points, six words each: across, down, the feature, and three numbers: how far below its top they are, and how
+/// far to the east and to the south what is there leans.
+pub const LAYOUT_SLOPE: u32 = 15
 
 pub const TABLE_WIDTH: u64 = 1024
 pub const SHEET: u64 = 2048

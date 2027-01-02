@@ -10,9 +10,11 @@ pub fn Fit.per_metre(fit: Fit, b: bloodmap.tile.Box2) -> f64 {
 
 priv fn mid(a: bloodmap.tile.Pt, b: bloodmap.tile.Pt, t: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
 
-/// `ring` with the last `by` units before and after every corner bent into a curve, never more than
-/// a quarter of a side. Corners outside a tile of `extent`, where shapes are cut off, stay. `px` is device
-/// pixels per unit.
+/// Of the shorter side at a corner no more than this is bent. It is what the expected pictures of the reference have.
+const SHARE: f64 = 0.2071
+
+/// `ring` with the last `by` units before and after every corner bent into a part of a circle, as far as the sides are long enough.
+/// Corners outside a tile of `extent`, where shapes are cut off, stay. `px` is device pixels per unit.
 pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<bloodmap.tile.Pt> {
     let n = ring.len()
     if n > 1 && ring[0].x == ring[n - 1].x && ring[0].y == ring[n - 1].y { n -= 1 }
@@ -24,33 +26,43 @@ pub fn rounded(ring: [bloodmap.tile.Pt], by: f64, extent: f64, px: f64) -> Vec<b
         let c = ring[if i + 1 < n { i + 1 } else { 0 }]
         let before = std.f64.hypot(b.x - a.x, b.y - a.y)
         let after = std.f64.hypot(c.x - b.x, c.y - b.y)
-        let r = std.f64.min(by, std.f64.min(before, after) / 4.0)
+        let r = std.f64.min(by, std.f64.min(before, after) * SHARE)
         let turn = if before > 0.0 && after > 0.0 { std.f64.abs((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)) / before / after } else { 0.0 }
         if turn < 0.05 || b.x <= 0.0 || b.y <= 0.0 || b.x >= extent || b.y >= extent {
             out.push(b)
             continue
         }
+        // So much does the corner itself draw a curve to it that is part of a circle: the cosine of half of how far the ring turns.
+        let pull = std.f64.sqrt(std.f64.max(1.0 + ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / before / after, 0.0) / 2.0)
         let from = mid(b, a, r / before)
         let to = mid(b, c, r / after)
         let steps = std.f64.clamp(std.f64.ceil(std.f64.sqrt(r * px * turn)), 2.0, 12.0).to_u64()
         for k in 0..steps + 1 {
             let t = k.to_f64() / steps.to_f64()
-            out.push(mid(mid(from, b, t), mid(b, to, t), t))
+            let (p, q, r) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * pull, t * t)
+            out.push(bloodmap.tile.Pt { x: (from.x * p + b.x * q + to.x * r) / (p + q + r), y: (from.y * p + b.y * q + to.y * r) / (p + q + r) })
         }
     }
     out.push(out[0])
     out
 }
 
+/// The most device pixels that there are to a unit before the next whole zoom level.
+fn finest(fit: Fit, shot: Shot) -> f64 { fit.unit * shot.cam.scale * std.f64.exp2(std.f64.floor(shot.cam.zoom) + 1.0 - shot.cam.zoom) }
+
 /// `src` with the corners of the features `ids` `by` metres round, and no other features. They are round enough for all of the
 /// whole zoom level of `shot`.
 fn bent_layer(src: bloodmap.tile.Layer, ids: Vec<u32>, by: f64, fit: Fit, shot: Shot) -> bloodmap.tile.Layer {
-    let px = fit.unit * shot.cam.scale * std.f64.exp2(std.f64.floor(shot.cam.zoom) + 1.0 - shot.cam.zoom)
+    let px = finest(fit, shot)
     let units: Vec<f64> = Vec.filled(src.parts.len(), -1.0)
     for id in ids {
-        let f = src.features[id.to_u64()]
-        let k = by * fit.per_metre(f.bounds)
-        for p in f.parts.0..f.parts.1 { units[p] = k }
+        for (from, to) in polygons_of(src, id.to_u64()) {
+            // Each of them as large as it is where it is.
+            let bounds = bloodmap.tile.Box2.empty()
+            for q in src.part(from) { bounds = bounds.with(q) }
+            let k = by * fit.per_metre(bounds)
+            for p in from..to { units[p] = k }
+        }
     }
     let out = bloodmap.tile.Layer.new(src.name, src.extent)
     out.features = src.features.clone()
@@ -67,7 +79,7 @@ test "corners are cut back and stay inside" {
         bloodmap.tile.Pt { x: 10.0, y: 50.0 }, bloodmap.tile.Pt { x: 10.0, y: 10.0 }
     ]
     let soft = rounded(square, 10.0, 100.0, 4.0)
-    assert soft.len() > 12 && soft[0].x == 10.0 && soft[0].y == 20.0
+    assert soft.len() > 12 && soft[0].x == 10.0 && std.f64.abs(soft[0].y - 10.0 - 40.0 * SHARE) < 1.0e-9
     let area = std.f64.abs(bloodmap.tile.signed_area(soft.view_of()))
     let whole = std.f64.abs(bloodmap.tile.signed_area(square))
     assert area < whole && area > whole * 0.9

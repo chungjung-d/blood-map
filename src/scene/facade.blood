@@ -1,0 +1,138 @@
+/// Buildings with more to them than a height and a colour: roofs that are not flat, and pictures on roofs and walls.
+namespace bloodmap.scene
+
+/// Room for everything.
+const EVERYWHERE: bloodmap.tile.Box2 = bloodmap.tile.Box2 { x0: -1.0e18, y0: -1.0e18, x1: 1.0e18, y1: 1.0e18 }
+
+/// The same as `town_shapes` for the layers that `how` is about if they are so, on tiles that lie as `fit` says. Of `lots` each has
+/// its place in the table.
+fn facade_shapes(src: bloodmap.tile.Layer, move lots: Vec<Lot>, k: Kept, r: Ruler, how: Build, fit: Fit, shot: Shot, mut ears: bloodmap.gfx.Ears) -> (bloodmap.card.Load, bloodmap.card.Load, Town) {
+    let zoom = shot.cam.zoom
+    let walls = bloodmap.card.Load { id: k.shape, layout: bloodmap.card.LAYOUT_FACADE }
+    let roofs = bloodmap.card.Load { id: k.more, layout: bloodmap.card.LAYOUT_SLOPE }
+    let cell = how.cut ?? src.extent * fit.to_world.a
+    let px = finest(fit, shot)
+    let quarters: Vec<Quarter> = []
+    let ground = bloodmap.tile.Box2.empty()
+    let points: u64 = 0
+    for slot in 0..lots.len() {
+        let (first, end, f) = (lots[slot].from.to_u64(), lots[slot].to.to_u64(), lots[slot].feature.to_u64())
+        let outer = src.part(first)
+        let bounds = bloodmap.tile.Box2.empty()
+        for q in outer { bounds = bounds.with(q) }
+        let units = fit.per_metre(bounds)
+        let roof: Option<Roof> = .None
+        if how.shaped {
+            let room = std.f64.max(how.top.at(zoom, f, src), 0.0) - std.f64.max(how.base.at(zoom, f, src), 0.0)
+            let falls: Option<f64> = if how.roof_falls is .Some(d) { d.maybe(zoom, f, src) } else { .None }
+            let rise: Option<f64> = if how.roof_rise is .Some(d) { d.maybe(zoom, f, src) } else { .None }
+            roof = roof_over(how.shape.at(zoom, f, src), outer, units, falls, rise, room)
+        }
+        for p in first..end {
+            let bent: Vec<bloodmap.tile.Pt> = if how.bend > 0.0 && roof.is_none() { rounded(src.part(p), how.bend * units, src.extent, px) } else { [] }
+            let ring = if bent.is_empty() { src.part(p) } else { bent.view_of() }
+            points += ring.len()
+            for q in ring { ground = ground.with(q) }
+            if how.patterned && how.cut.is_some() {
+                for c in cut_rings(ring, bounds, fit.to_world, cell, how.margin * cell / fit.to_world.a) {
+                    for t in sides_of(c.ring.view_of(), ring, c.own, c.box, how.margin > 0.0) { put_wall(t, roof, slot, r, tile_at(c.home, fit, cell), mut walls.words) }
+                }
+            } else {
+                for t in sides_of(ring, ring, EVERYWHERE, EVERYWHERE, false) {
+                    // Where a tile was cut there is no wall.
+                    if how.cut.is_none() && (t.a.x == t.b.x && (t.a.x < 0.0 || t.a.x > src.extent) || t.a.y == t.b.y && (t.a.y < 0.0 || t.a.y > src.extent)) { continue }
+                    put_wall(t, roof, slot, r, tile_at(src_middle(src), fit, cell), mut walls.words)
+                }
+            }
+            if roof.is_none() { put_slope(ring, Slope { x: 0.0, y: 0.0, c: 0.0 }, units, slot, r, mut ears, mut roofs) }
+        }
+        if roof is .Some(above) {
+            for i in 0..above.slopes.len() {
+                let s = above.slopes[i]
+                for p in first..end {
+                    let piece = above.part(i, src.part(p))
+                    if piece.len() > 3 { put_slope(piece.view_of(), Slope { x: -s.x, y: -s.y, c: above.rise - s.c }, units, slot, r, mut ears, mut roofs) }
+                }
+                ears.cut(mut roofs.index)
+            }
+        } else { ears.cut(mut roofs.index) }
+        if points < QUARTER_POINTS && slot + 1 < lots.len() { continue }
+        quarters.push(Quarter { ground, walls: (walls.words.len() / FACADE).to_u32(), roofs: roofs.index.len().to_u32() })
+        ground = bloodmap.tile.Box2.empty()
+        points = 0
+    }
+    (walls, roofs, Town { lots, quarters, top: 0.0 })
+}
+
+/// How many words there are to a wall.
+const FACADE: u64 = 10
+
+priv fn src_middle(src: bloodmap.tile.Layer) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x: src.extent / 2.0, y: src.extent / 2.0 } }
+
+/// Which tile `p` is in, if they are `side` of the world wide: how many there are to the left and above.
+priv fn tile_at(p: bloodmap.tile.Pt, fit: Fit, side: f64) -> (f64, f64) {
+    let (x, y) = fit.to_world.apply(p.x, p.y)
+    (std.f64.floor(x / side), std.f64.floor(y / side))
+}
+
+priv fn put_number(mut words: Vec<u32>, x: f64) { words.push(std.f32.to_bits(x.to_f32())) }
+
+/// Adds the wall on `t`, in parts where the edge of the roof has a bend: from where to where, whose it is, how far below the top of
+/// the building it ends at either end, how far along the ring the second is, and the tile that pictures on it start in.
+priv fn put_wall(t: Spell, roof: Option<Roof>, slot: u64, r: Ruler, tile: (f64, f64), mut words: Vec<u32>) {
+    let (dx, dy) = (t.b.x - t.a.x, t.b.y - t.a.y)
+    let len = bloodmap.gfx.length(dx, dy)
+    if len <= 0.0 { return }
+    let rise = if roof is .Some(above) { above.rise } else { 0.0 }
+    let line: Vec<(f64, f64)> = if roof is .Some(above) { above.edge(t.a, t.b) } else { [(0.0, 0.0), (1.0, 0.0)] }
+    for i in 1..line.len() {
+        let ((t0, h0), (t1, h1)) = (line[i - 1], line[i])
+        if t1 <= t0 { continue }
+        r.put(r.at(bloodmap.tile.Pt { x: t.a.x + dx * t0, y: t.a.y + dy * t0 }), mut words)
+        r.put(r.at(bloodmap.tile.Pt { x: t.a.x + dx * t1, y: t.a.y + dy * t1 }), mut words)
+        words.push(slot.to_u32())
+        put_number(mut words, rise - h0)
+        put_number(mut words, rise - h1)
+        put_number(mut words, (t.at - len * t1) * r.way())
+        put_number(mut words, tile.0)
+        put_number(mut words, tile.1)
+    }
+}
+
+/// Adds the corners of `ring`, where the roof is `down` metres below the top of the building: where they are, whose, how far down, and
+/// which way the roof leans. `ears` cuts it into triangles later.
+priv fn put_slope(ring: [bloodmap.tile.Pt], down: Slope, units: f64, slot: u64, r: Ruler, mut ears: bloodmap.gfx.Ears, mut out: bloodmap.card.Load) {
+    let n = ring.len()
+    let all = if n > 1 && ring[0].x == ring[n - 1].x && ring[0].y == ring[n - 1].y { ring[..n - 1] } else { ring }
+    ears.ring(all, (out.words.len() / 6).to_u32())
+    let len = std.f64.sqrt((down.x * down.x + down.y * down.y) * units * units + 1.0)
+    for q in all {
+        r.put(r.at(q), mut out.words)
+        out.words.push(slot.to_u32())
+        put_number(mut out.words, down.at(q))
+        put_number(mut out.words, down.x * units / len)
+        put_number(mut out.words, down.y * units / len)
+    }
+}
+
+test "walls end where the roof begins" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"fill-extrusion","source":"g","paint":{"fill-extrusion-height":20,"fill-extrusion-roof-shape":"gabled","fill-extrusion-roof-height":5}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(move style)
+    // About 89 metres wide, and half as deep, so that the ridge runs to the east.
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[0.0008,0],[0.0008,0.0004],[0,0.0004],[0,0]]]}}"#)?))
+    let (stock, out) = (Stock.new(), bloodmap.card.Orders.new())
+    provide { std.tasks.Tasks.Deterministic } { w.order(Camera { lng: 0.0004, lat: 0.0002, zoom: 16.0, pitch: 50.0, width: 200, height: 200 }, bloodmap.color.CLEAR, mut stock, mut out) }
+    let walls: Vec<(f64, f64)> = []
+    let roofs: Vec<(f64, f64)> = []
+    for l in out.loads {
+        let number: fn(u32) -> f64 = { x => std.f32.from_bits(x).to_f64() }
+        if l.layout == bloodmap.card.LAYOUT_FACADE { for i in 0..l.words.len() / FACADE { walls.push((number(l.words[i * FACADE + 5]), number(l.words[i * FACADE + 6]))) } }
+        if l.layout == bloodmap.card.LAYOUT_SLOPE { for i in 0..l.words.len() / 6 { roofs.push((number(l.words[i * 6 + 3]), number(l.words[i * 6 + 5]))) } }
+    }
+    let near: fn(f64, f64) -> bool = { a, b => std.f64.abs(a - b) < 0.01 }
+    // Two long sides up to the eaves, 5 metres below the top, and two gables of two parts that meet there.
+    assert walls.len() == 6 && walls.count({ t => near(t.0, 5.0) && near(t.1, 5.0) }) == 2 && walls.count({ t => near(t.0, 5.0) && near(t.1, 0.0) }) == 2 && walls.count({ t => near(t.0, 0.0) && near(t.1, 5.0) }) == 2
+    // One side of the roof leans to the north, and the other to the south.
+    assert roofs.len() == 8 && roofs.count({ c => near(c.0, 0.0) }) == 4 && roofs.count({ c => near(c.0, 5.0) }) == 4
+    assert roofs.count({ c => c.1 > 0.1 }) == 4 && roofs.count({ c => c.1 < -0.1 }) == 4
+}

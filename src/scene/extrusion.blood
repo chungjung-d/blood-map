@@ -414,7 +414,7 @@ pub fn darkens(w: World, props: Props, shot: Shot) -> bool {
 }
 
 /// How much of their effect on the ground buildings have that can be seen through.
-priv fn Build.strength(b: Build) -> f64 { if b.opacity.is_fixed() { std.f64.clamp(b.opacity.fixed, 0.0, 1.0) } else { 1.0 } }
+fn Build.strength(b: Build) -> f64 { if b.opacity.is_fixed() { std.f64.clamp(b.opacity.fixed, 0.0, 1.0) } else { 1.0 } }
 
 /// How dark the ground gets at the feet of buildings, and how many metres from them that ends.
 fn gloom_of(w: World, props: Props, how: Build) -> (f64, f64) {

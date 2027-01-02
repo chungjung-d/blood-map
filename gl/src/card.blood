@@ -33,6 +33,8 @@ fn layout_of(layout: u32) -> Option<Layout> {
         bloodmap.card.LAYOUT_WIDE_LINE => Layout { stride: 44, each: true, parts: [ints(4, 0), ints(4, 16), words(3, 32)] }
         bloodmap.card.LAYOUT_WIDE_WALL => Layout { stride: 20, each: true, parts: [ints(4, 0), words(1, 16)] }
         bloodmap.card.LAYOUT_SPOTS => Layout { stride: 12, each: true, parts: [ints(2, 0), words(1, 8)] }
+        bloodmap.card.LAYOUT_FACADE => Layout { stride: 40, each: true, parts: [ints(4, 0), words(1, 16), floats(3, 20), floats(2, 32)] }
+        bloodmap.card.LAYOUT_SLOPE => Layout { stride: 24, each: false, parts: [ints(2, 0), words(1, 8), floats(3, 12)] }
         _ => return .None
     })
 }
