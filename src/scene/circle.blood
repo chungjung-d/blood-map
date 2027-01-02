@@ -128,3 +128,93 @@ priv fn circles(
         }
     }
 }
+
+/// Data of which a smaller share than this is near the view has its circles worked out one by one.
+const RARE: f64 = 0.06
+
+/// Orders the circles of `l` from a card that keeps where they are.
+fn order_circle(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    let look = Look.of(props, w.nowhere)
+    // Each of them has the ground at another height, or is stretched on it.
+    if shot.is_hilly() || (look.flat && shot.cam.pitch > 0.0) { return false }
+    let whole = w.is_whole(l)
+    let sheets = w.plots(l, props, "circle", shot)
+    if whole { for s in sheets { if w.on(s).share(s.fit.view.grow(64.0 / s.fit.unit), shot.cam.zoom) < RARE { return false } } }
+    let fixed = look.radius.is_fixed() && look.blur.is_fixed() && look.color.is_fixed() && look.opacity.is_fixed() && look.rim.is_fixed() && look.rim_color.is_fixed() && look.rim_opacity.is_fixed()
+    let looks = w.looks_of(l, "circle", !fixed, ["circle-radius", "circle-blur", "circle-color", "circle-opacity", "circle-stroke-width", "circle-stroke-color", "circle-stroke-opacity"], shot)
+    let pieces: Vec<Piece> = []
+    for s in sheets {
+        let r = Ruler { wide: if whole { STEPS / w.on(s).extent } else { 8.0 } }
+        let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
+            let made = spot_shape(src, ids, stock.again(k.shape), r)
+            if made.words.is_empty() && k.shape > 0 { out.tell([bloodmap.card.ORDER_DROP, k.shape]) }
+            k.shape = give(move made, mut out)
+        }, { src, ids, _, _, mut t => for f in ids { put_look(look, looks.zoom, f.to_u64(), src, mut t) } })
+        if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
+    }
+    if pieces.is_empty() { return true }
+    let set = out.here()
+    out.four(if fixed { 0.0 } else { 1.0 }, shot.cam.scale, if look.shrink { 1.0 } else { 0.0 }, 0.0)
+    let same: Vec<f32> = []
+    if fixed { put_look(look, looks.zoom, 0, w.nowhere, mut same) }
+    for i in 0..8u64 { out.floats.push(if fixed { same[i] } else { 0.0 }) }
+    out.four(2.0 / shot.width, 2.0 / shot.height, 0.0, 0.0)
+    order_air(shot.air, shot.above, set, mut out)
+    out.tell([bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_SPOT, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
+    for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
+    true
+}
+
+/// How the circles of feature `f` look, as the program for them wants it.
+priv fn put_look(look: Look, zoom: f64, f: u64, src: bloodmap.tile.Layer, mut floats: Vec<f32>) {
+    let (r, rim) = (look.radius.at(zoom, f, src), look.rim.at(zoom, f, src))
+    let ink = bloodmap.gfx.packed(faded(look.color.at(zoom, f, src), look.opacity.at(zoom, f, src)))
+    let edge = if rim > 0.0 { bloodmap.gfx.packed(faded(look.rim_color.at(zoom, f, src), look.rim_opacity.at(zoom, f, src))) } else { ink }
+    put_four(mut floats, r, rim, look.blur.at(zoom, f, src), 0.0)
+    for v in [ink & 0xffff, ink >> 16, edge & 0xffff, edge >> 16] { floats.push(v.to_f32()) }
+}
+
+/// The points of the features `ids`.
+priv fn spot_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
+    let words: Vec<u32> = Vec.with_capacity(ids.len() * 3)
+    for slot in 0..ids.len() {
+        let f = src.features[ids[slot].to_u64()]
+        for q in src.pts[src.parts[f.parts.0]..src.parts[f.parts.1]] {
+            r.put(r.at(q), mut words)
+            words.push(slot.to_u32())
+        }
+    }
+    bloodmap.card.Load { id, layout: bloodmap.card.LAYOUT_SPOTS, words }
+}
+
+/// What the card is told of 2,000 circles in rows of 50, 0.001 degrees from one to the next, at `cam`.
+priv fn told(w: World, cam: Camera, mut stock: Stock) -> bloodmap.card.Orders {
+    let out = bloodmap.card.Orders.new()
+    provide { std.tasks.Tasks.Deterministic } { w.order(cam, bloodmap.color.CLEAR, mut stock, mut out) }
+    out
+}
+
+test "the card keeps circles unless each of them has to be worked out" {
+    let points: Vec<str> = []
+    for i in 0..2000 { points.push("{\"type\":\"Feature\",\"properties\":{\"n\":$i},\"geometry\":{\"type\":\"Point\",\"coordinates\":[${(i % 50).to_f64() * 0.001},${(i / 50).to_f64() * 0.001}]}}") }
+    for (flat, same) in [(false, true), (false, false), (true, true)] {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+            {"id":"c","type":"circle","source":"g","paint":{"circle-radius":RADIUS,"circle-pitch-alignment":"ALIGNED"}}]}"##.replace("RADIUS", if same { "5" } else { "[\"%\",[\"get\",\"n\"],7]" }).replace("ALIGNED", if flat { "map" } else { "viewport" }))) catch { _ => fail std.Malformed { at: 0 } }
+        let w = World.new(move style)
+        w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(points, ",")}]}")?))
+        let stock = Stock.new()
+        let cam = Camera { lng: 0.025, lat: 0.02, zoom: 14.0, width: 600, height: 400 }
+        let first = told(w, cam, mut stock)
+        assert first.loads.any({ l => l.layout == bloodmap.card.LAYOUT_SPOTS && l.words.len() == 2000 * 3 })
+        assert first.loads.any({ l => l.layout == bloodmap.card.LAYOUT_TABLE }) == !same
+        assert first.words.contains(bloodmap.card.ORDER_PLAIN)
+        // Another view takes nothing new.
+        let next = told(w, Camera { lng: 0.026, zoom: 14.3, bearing: 10.0, ..cam }, mut stock)
+        assert next.loads.is_empty()
+        // On ground that is tilted those that lie on it are stretched, and for a few of many there is no need to have all drawn.
+        let tilted = told(w, Camera { pitch: 50.0, ..cam }, mut stock)
+        assert tilted.loads.any({ l => l.layout == bloodmap.card.LAYOUT_DOTS || l.layout == bloodmap.card.LAYOUT_POINTS }) == flat
+        let near = told(w, Camera { zoom: 18.0, ..cam }, mut stock)
+        assert near.loads.any({ l => l.layout == bloodmap.card.LAYOUT_DOTS })
+    }
+}

@@ -103,6 +103,14 @@ fn Now.put_down(mut n: Now, waste: [u32] -> ()) needs { Gl } {
     Gl.blit(0, s.height - rows, s.width, s.height, 0, first, s.width, first + rows, COLOR_BIT, NEAREST)
 }
 
+/// Puts the samples of `main` together, and draws on what comes of it from here on.
+fn Now.show(mut n: Now, main: Surface, waste: [u32] -> ()) needs { Gl } {
+    copy(main.frame, main.drawn.frame, main.width, main.height)
+    waste(WASTE)
+    n.on = Surface { frame: main.drawn.frame, ..main }
+    Gl.bind_frame(FRAME, main.drawn.frame)
+}
+
 /// The numbers a shape has of its own begin at `at`.
 fn Card.own(c: Card, n: Now, o: bloodmap.card.Orders, at: u32) needs { Gl } {
     if at == bloodmap.card.NOTHING { return }
@@ -260,6 +268,10 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
                 Gl.view_port(0, 0, before.width, before.height)
                 i += 1
             }
+            bloodmap.card.ORDER_PLAIN => {
+                n.show(main, waste)
+                i += 1
+            }
             bloodmap.card.ORDER_DROP => {
                 c.drop(a)
                 i += 2
@@ -268,8 +280,7 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
         }
     }
     n.settle(0)
-    copy(main.frame, main.drawn.frame, main.width, main.height)
-    waste(WASTE)
+    if n.on.frame == main.frame { n.show(main, waste) }
     let idle: Vec<u64> = [k for (k, s) in c.surfaces.entries() if c.turns - s.last > IDLE]
     for k in idle { c.forget(k) }
     let old: Vec<u32> = [id for (id, a) in c.asides.entries() if c.turns - a.last > IDLE]

@@ -344,3 +344,39 @@ fn shapes() -> Vec<Program> {
         Program { vertex: "${VERTEX_HEAD}${SOLID}${LID_VERTEX}", fragment: "${FRAGMENT_HEAD}${SOLID_FRAGMENT}" }
     ]
 }
+
+// Dots around points: `S[0]` says whether there is a table, how many pixels of the screen go to one of a page, and whether
+// what is farther away is smaller. A dot is two fours of the table, or `S[1]` and `S[2]`: the radius, how wide the rim is and
+// how soft the edge, and the colours of both, each in two halves. `S[3]` is how much of the picture a pixel is.
+priv const SPOT_VERTEX: str = r#"
+layout(location = 0) in ivec2 place;
+layout(location = 1) in uint number;
+out vec2 at;
+flat out vec4 size;
+flat out vec4 tint;
+flat out vec4 edge;
+vec4 color(vec2 halves) { uvec2 h = uvec2(halves); return vec4(h.x & 255u, h.x >> 8, h.y & 255u, h.y >> 8) / 255.0; }
+void main() {
+    vec2 p = local(place);
+    float i = float(number) * 2.0;
+    vec4 how = S[0].x > 0.0 ? row(i) : S[1];
+    vec4 inks = S[0].x > 0.0 ? row(i + 1.0) : S[2];
+    vec3 q = ground(p);
+    float all = how.x + how.y, k = S[0].y / (S[0].z > 0.0 ? q.z : 1.0);
+    size = vec4(how.xy * k, 1.0 / max(how.z * all * k, 1.0), 0.0);
+    tint = color(inks.xy);
+    edge = color(inks.zw);
+    if (S[10].w > 0.0 && S[9].w < 1.0) {
+        float depth = clamp((1.0 - S[10].y / max(q.z, 0.1)) * S[10].z, 0.0, 1.0), x = clamp((depth - S[9].w) / (1.0 - S[9].w), 0.0, 1.0);
+        tint.a *= 1.0 - x * x * S[8].w;
+        edge.a *= 1.0 - x * x * S[8].w;
+    }
+    on_tile = p;
+    at = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * (size.x + size.y);
+    // Every point belongs to one tile.
+    bool here = p.x >= O[3].x && p.y >= O[3].y && p.x < O[3].z && p.y < O[3].w && q.z >= 0.1 && all > 0.0;
+    gl_Position = here ? vec4(q.xy / q.z + at * vec2(S[3].x, -S[3].y), 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}
+"#
+
+fn spot() -> Program { Program { vertex: "${VERTEX_HEAD}${SPOT_VERTEX}", fragment: "${FRAGMENT_HEAD}${DOT_FRAGMENT}" } }

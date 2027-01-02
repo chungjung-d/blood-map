@@ -1,7 +1,7 @@
 // Carries out the orders of a map (src/card/orders.blood) with WebGL 2. It knows shapes, tables, pictures and programs,
 // and nothing of maps.
 
-const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13, STRIP = 14
+const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13, STRIP = 14, PLAIN = 15
 const BLEND = 1, NEAREST = 2, DEEP = 4, UNSEEN = 8, ONCE = 16, FRONT = 32, COUNT = 64, COUNTED = 128, BEHIND = 256, LIGHT = 512
 const TABLE = 3, PICTURE = 8, LETTERS = 9
 const TABLE_WIDTH = 1024, SHEET = 2048, OWN = 24, NOTHING = 0xffffffff
@@ -30,6 +30,7 @@ const layouts = gl => ({
   10: { stride: 12, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8]] },
   11: { stride: 44, each: true, parts: [[4, gl.INT, 0], [4, gl.INT, 16], [3, gl.UNSIGNED_INT, 32]] },
   12: { stride: 20, each: true, parts: [[4, gl.INT, 0], [1, gl.UNSIGNED_INT, 16]] },
+  13: { stride: 12, each: true, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8]] },
 })
 
 export class Card {
@@ -366,7 +367,15 @@ export class Card {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       this.draws++
     }
-    const screen = this.#screen(width, height)
+    /** Puts the samples of what is on the screen together. */
+    const show = () => {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, screen)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+      gl.blitFramebuffer(0, 0, wide, high, 0, 0, wide, high, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT])
+      screen = null
+    }
+    let screen = words[0] === PLAIN ? null : this.#screen(width, height)
     gl.bindFramebuffer(gl.FRAMEBUFFER, screen)
     gl.viewport(0, 0, width, height)
     for (const what of [gl.BLEND, gl.DEPTH_TEST, gl.CULL_FACE, gl.STENCIL_TEST, gl.SCISSOR_TEST]) gl.disable(what)
@@ -500,6 +509,13 @@ export class Card {
           i += 1
           break
         }
+        case PLAIN:
+          if (screen) {
+            show()
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          }
+          i += 1
+          break
         case DROP:
           this.drop(a)
           i += 2
@@ -508,12 +524,7 @@ export class Card {
           throw new Error(`order ${words[i]}`)
       }
     }
-    if (screen) {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, screen)
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
-      gl.blitFramebuffer(0, 0, wide, high, 0, 0, wide, high, gl.COLOR_BUFFER_BIT, gl.NEAREST)
-      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT])
-    }
+    if (screen) show()
     const idle = it => this.turns - it.last > IDLE
     this.targets.forEach((t, i) => { if (idle(t)) { this.#forget(t); delete this.targets[i] } })
     for (const [id, t] of this.asides) if (idle(t)) { this.#tear(t); this.asides.delete(id) }

@@ -144,7 +144,7 @@ priv fn Stock.has(s: Stock, key: str, serial: u64) -> bool { if s.tiles.get_view
 
 /// Has `stock` keep the shapes that `l` shows at `zoom` of what is laid out on `stage`.
 priv fn World.keep(w: World, l: bloodmap.style.Layer, zoom: f64, stage: Stage, air: Air, mut stock: Stock) needs { std.tasks.Tasks } {
-    if !(l.kind is .Fill || l.kind is .Line || l.kind is .Extrusion) { return }
+    if !(l.kind is .Fill || l.kind is .Line || l.kind is .Extrusion || l.kind is .Circle) { return }
     let (width, height) = (stage.cam.width.to_f64() * stage.cam.scale, stage.cam.height.to_f64() * stage.cam.scale)
     let shot = Shot { cam: Camera { zoom, ..stage.cam }, ground: stage.ground, seen: stage.seen, stage: stage.clone(), width, height, air, above: false }
     let out = std.mem.replace(mut stock.early, bloodmap.card.Orders.new())
