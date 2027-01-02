@@ -149,6 +149,7 @@ dialog .main:hover { background: color-mix(in srgb, var(--on) 88%, #fff); }
   #race .by { justify-content: center; }
   #race .by dd { margin: 2px 0; }
   #race dt, #race dd { font-size: .72rem; }
+  #race dl div { flex-wrap: wrap; gap: 0 10px; }
 }
 @media (max-height: 560px) { .tools { grid-auto-flow: column; align-items: start; } .tools .panel { grid-auto-flow: column; width: auto; } .tools button { width: 46px; } .tools button + button { border-top: 0; } #styles { display: none; } }
 @media (prefers-reduced-motion: reduce) { #load, .panel, #say { transition: none; } #spin svg { animation: none !important; } }
