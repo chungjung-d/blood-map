@@ -1,8 +1,9 @@
 // Takes what `bloodmap.conform` lists with `--limit -1` and holds it against site/tests.json. Ends with an error when a test
-// is further from its picture than it is there. What is nearer only needs the file made anew, by tests.mjs.
+// is further from its picture than it is there. What is nearer only needs the file made anew, by tests.mjs. With `card` the
+// pictures are those that the programs for graphics cards drew.
 import fs from 'node:fs'
 
-const was = new Map(JSON.parse(fs.readFileSync(new URL('../../site/tests.json', import.meta.url), 'utf8')).tests)
+const was = new Map(JSON.parse(fs.readFileSync(new URL('../../site/tests.json', import.meta.url), 'utf8')).tests.map(([name, mine, card]) => [name, process.argv[2] === 'card' ? card : mine]))
 // Here letters come from the fonts of the system, which are not the same everywhere.
 const OWN = /^(icon-text-fit\/image-in-text$|is-supported-script\/|regressions\/mapbox-gl-native#11729$|text-local-)/
 const text = fs.readFileSync(0, 'utf8')
