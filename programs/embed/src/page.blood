@@ -23,6 +23,8 @@ pub struct Page {
     todo: Vec<bloodmap.host.Need>
     /// The view that `todo` is for, and when that was worked out. Nothing once the map has changed since.
     sure: Option<(bloodmap.scene.Camera, f64)>
+    /// What time the host said it was.
+    clock: f64
     /// When to ask again for what the network did not deliver, and how long to wait the time after that.
     again: Option<f64>
     pause: f64
@@ -94,6 +96,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         asked: Set.new()
         todo: []
         sure: .None
+        clock: 0.0
         again: .None
         pause: FIRST_PAUSE
         last: bloodmap.gfx.Frame.none()
@@ -178,6 +181,7 @@ priv fn Page.is_time(mut p: Page, lacks: bool, now: f64) -> bool {
 
 /// Works out what the view is lacking, and names the addresses among it that are new, one a line.
 pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
+    p.clock = now
     let fresh: Vec<str> = []
     if std.mem.take(mut p.engine) is .Some(e) {
         if p.is_time(e.is_lacking(), now) {
@@ -373,7 +377,7 @@ pub fn Page.state(p: Page) -> State {
         s.round = e.world.roundness(c)
         s.deep = e.world.is_deep(c)
         let owing = if p.cards.is_empty() { p.stock.owing() } else { p.cards[0].owing() }
-        if owing is .Some(at) { s.due = std.f64.max(at - e.world.now, 0.0) }
+        if owing is .Some(at) { s.due = std.f64.max(at - p.clock, 0.0) }
         s.moving = e.world.is_restless() || e.next_picture().is_some() || (owing.is_some() && s.due == 0.0)
         s.credit = e.world.style.credits()
         s.notes = e.notes.clone()
@@ -524,6 +528,24 @@ test "a map asks for what it needs, and draws what it gets" {
         assert p.change(std.json.Value.parse(r##"{"do":"set_property","layer":"a","key":"fill-color","value":"#0000ff"}"##)?) == ""
         assert p.change(std.json.Value.parse(r#"{"do":"set_property","layer":"z","key":"fill-color","value":"red"}"#)?).contains("z")
         assert p.change(std.json.Value.parse(r#"{"do":"set_cross_source_collisions","value":false}"#)?) == "" && p.change(std.json.Value.parse(r#"{"do":"set_nothing"}"#)?).contains("set_nothing")
+    }
+}
+
+test "once a globe rests there is a better picture, though nothing else is new" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[0,0],"zoom":1}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 200, height: 100, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        assert p.asks(0.0) == "https://m.org/style.json"
+        p.give("https://m.org/style.json", std.bytes.of_str(r#"{"version":8,"projection":{"type":"globe"},"sources":{},"layers":[{"id":"sea","type":"background"}]}"#), 200)
+        // What the host does at each time: it asks, looks whether there is anything to do, and draws if so.
+        let next: Vec<(bool, f64)> = []
+        for (now, lng, draws) in [(1000.0f64, 0.0f64, true), (1016.0, 1.0, true), (1017.0, 1.0, false), (1077.0, 1.0, false), (1137.0, 1.0, true), (1138.0, 1.0, false)] {
+            p.cam.lng = lng
+            assert p.asks(now) == ""
+            next.push((p.state().moving, p.state().due))
+            if draws { p.order(now, 0) }
+        }
+        assert next == [(false, 0.0), (false, 0.0), (false, 120.0), (false, 60.0), (true, 0.0), (false, 0.0)]
     }
 }
 
