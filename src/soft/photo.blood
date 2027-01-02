@@ -1,0 +1,153 @@
+/// Pictures on the map: tiles of a raster source, and single ones, smaller, larger, turned or bent.
+namespace bloodmap.soft
+
+/// The texels that `t` lies on, one at least, and how far from their corner it begins: pieces of a picture that is bent
+/// need not begin where a texel does.
+priv fn spot_of(t: bloodmap.gfx.Texels) -> (bloodmap.gfx.Spot, f64, f64) {
+    let (x, y) = (std.f64.floor(t.x), std.f64.floor(t.y))
+    let w = std.f64.max(std.f64.ceil(t.x + t.w) - x, 1.0)
+    let h = std.f64.max(std.f64.ceil(t.y + t.h) - y, 1.0)
+    (bloodmap.gfx.Spot { x: x.to_u32(), y: y.to_u32(), w: w.to_u32(), h: h.to_u32(), inset: 0 }, t.x - x, t.y - y)
+}
+
+/// Which pixels of a row show a picture of `w` by `h` texels that `inv` takes them to.
+@derive(Copy)
+priv struct Row { inv: bloodmap.gfx.Mat3, y: f64, w: f64, h: f64, rim: f64 }
+
+/// Where in the picture pixel `x` is, unless that is beside it, or behind the camera.
+@inline
+priv fn Row.at(r: Row, x: u64) -> Option<(f64, f64)> {
+    let fx = x.to_f64() + 0.5
+    if r.inv.w(fx, r.y) <= 0.0 { return .None }
+    let (u, v) = r.inv.apply(fx, r.y)
+    if u < -r.rim || v < -r.rim || u >= r.w + r.rim || v >= r.h + r.rim { .None } else { .Some((u, v)) }
+}
+
+/// Those from `x0` to `x1` that do. They are next to each other.
+priv fn Row.span(r: Row, x0: u64, x1: u64) -> (u64, u64) {
+    let m = r.inv
+    let (from, to) = (x0.to_f64(), x1.to_f64())
+    // Each side of the picture is a line on the screen, and all of it is on one side of that.
+    let sides: [(f64, f64); 5] = [
+        (m.g, m.h * r.y + m.i)
+        (m.a + r.rim * m.g, m.b * r.y + m.c + r.rim * (m.h * r.y + m.i))
+        (m.d + r.rim * m.g, m.e * r.y + m.f + r.rim * (m.h * r.y + m.i))
+        ((r.w + r.rim) * m.g - m.a, (r.w + r.rim) * (m.h * r.y + m.i) - m.b * r.y - m.c)
+        ((r.h + r.rim) * m.g - m.d, (r.h + r.rim) * (m.h * r.y + m.i) - m.e * r.y - m.f)
+    ]
+    for (k, n) in sides {
+        // Where `k * x + n` is not below 0.
+        if k > 0.0 { from = std.f64.max(from, -n / k - 0.5) } else if k < 0.0 { to = std.f64.min(to, -n / k + 0.5) } else if n < 0.0 { return (x0, x0) }
+    }
+    if to <= from - 2.0 { return (x0, x0) }
+    let a = std.num.clamp(std.f64.floor(std.f64.max(from, 0.0)).to_u64(), x0, x1)
+    let b = std.num.clamp(std.f64.ceil(std.f64.max(to, 0.0)).to_u64(), a, x1)
+    // Neighbours agree on whose pixel it is only if both reckon alike.
+    while a > x0 && r.at(a - 1).is_some() { a -= 1 }
+    while a < b && r.at(a).is_none() { a += 1 }
+    while b < x1 && b > a && r.at(b).is_some() { b += 1 }
+    while b > a && r.at(b - 1).is_none() { b -= 1 }
+    (a, b)
+}
+
+/// So many pixels are looked up at once, unless one end of them is nearer than the other by more than this. In between, a
+/// picture is as good as not bent.
+const STRIDE: u64 = 8
+const BENT: f64 = 0.01
+
+/// Paints the texels `src` of `t` where `inv` takes the pixels within `bounds` to them, with weight `k` of 256. What is `tiled`
+/// goes on beyond its border, and others fade out there.
+fn photo(b: Band, mut px: [u32], t: bloodmap.gfx.Texture, src: bloodmap.gfx.Texels, inv: bloodmap.gfx.Mat3, bounds: bloodmap.gfx.Bounds, tiled: bool, sharp: bool, tone: Option<bloodmap.gfx.Tone>, k: u32) {
+    let (x0, y0, x1, y1) = rows(b, bounds)
+    let (spot, in_x, in_y) = spot_of(src)
+    let smaller = !sharp && !t.halves.is_empty()
+    let simple = tiled && !sharp && spot.w > 1 && spot.h > 1 && (spot.x + spot.w).to_u64() <= t.w && ((spot.y + spot.h).to_u64() * t.w) <= t.px.len()
+    for y in y0..y1 {
+        let row = Row { inv, y: y.to_f64() + 0.5 + b.top.to_f64(), w: src.w, h: src.h, rim: if tiled { 0.0 } else { 0.5 } }
+        let (from, to) = row.span(x0, x1)
+        let x = from
+        while x < to {
+            // Everybody takes the same steps, wherever their part begins.
+            let (begin, stride) = (x / STRIDE * STRIDE, STRIDE)
+            let (z0, z1) = (inv.w(begin.to_f64() + 0.5, row.y), inv.w((begin + stride).to_f64() + 0.5, row.y))
+            if sharp || std.f64.min(z0, z1) <= 0.0 || std.f64.abs(z1 - z0) > std.f64.min(z0, z1) * BENT {
+                begin = x
+                stride = 1
+                z0 = inv.w(x.to_f64() + 0.5, row.y)
+                if row.at(x).is_none() {
+                    x += 1
+                    continue
+                }
+            }
+            let end = std.num.min(begin + stride, to)
+            let at = y * b.w + x
+            let n = end - x
+            let (u0, v0) = inv.apply(begin.to_f64() + 0.5, row.y)
+            let (du, dv): (f64, f64) = (0.0, 0.0)
+            if stride > 1 {
+                let (u1, v1) = inv.apply((begin + stride).to_f64() + 0.5, row.y)
+                du = (u1 - u0) / stride.to_f64()
+                dv = (v1 - v0) / stride.to_f64()
+            }
+            let skip = (x - begin).to_f64()
+            let (u, v) = (u0 + du * skip, v0 + dv * skip)
+            if sharp {
+                u = std.f64.floor(u) + 0.5
+                v = std.f64.floor(v) + 0.5
+            }
+            // What a pixel covers changes slowly.
+            let grain = if smaller { grain_of(((inv.a - u0 * inv.g) / z0).to_f32(), ((inv.d - v0 * inv.g) / z0).to_f32(), ((inv.b - u0 * inv.h) / z0).to_f32(), ((inv.e - v0 * inv.h) / z0).to_f32()) } else { FINEST }
+            if grain.is_fine() && simple {
+                steps(mut px[at..at + n], t, spot, u + in_x, v + in_y, du, dv, tone, k)
+            } else {
+                for i in 0..n {
+                    let (q, r) = (u + du * i.to_f64(), v + dv * i.to_f64())
+                    let c = if grain.is_fine() { sample(t, spot, (q + in_x).to_f32(), (r + in_y).to_f32(), tiled) } else { read(t, (src.x + q).to_f32(), (src.y + r).to_f32(), grain) }
+                    lay_toned(mut px[at + i], c, tone, k)
+                }
+            }
+            x = end
+        }
+    }
+}
+
+priv fn lay_toned(mut px: u32, c: u32, tone: Option<bloodmap.gfx.Tone>, k: u32) {
+    px = lay(px, if tone is .Some(t) { toned(c, t) } else { c }, k)
+}
+
+/// Parts of a texel in whole numbers.
+const FINE: f64 = 65536.0
+
+/// Paints neighbouring pixels with what is `(du, dv)` texels apart in `s`, from `(u, v)` on.
+@overflow(wrap)
+priv fn steps(mut px: [u32], t: bloodmap.gfx.Texture, s: bloodmap.gfx.Spot, u: f64, v: f64, du: f64, dv: f64, tone: Option<bloodmap.gfx.Tone>, k: u32) {
+    let (right, low) = ((s.w - 1).to_i64() * 65536 - 1, (s.h - 1).to_i64() * 65536 - 1)
+    let (x, y) = (((u - 0.5) * FINE).to_i64(), ((v - 0.5) * FINE).to_i64())
+    let (dx, dy) = ((du * FINE).to_i64(), (dv * FINE).to_i64())
+    let first = s.y.to_u64() * t.w + s.x.to_u64()
+    for i in 0..px.len() {
+        let (p, q) = (std.num.clamp(x, 0, right).to_u64(), std.num.clamp(y, 0, low).to_u64())
+        let at = first + (q >> 16) * t.w + (p >> 16)
+        let c = amid(t.px[at], t.px[at + 1], t.px[at + t.w], t.px[at + t.w + 1], ((p >> 8) & 255).to_u32(), ((q >> 8) & 255).to_u32())
+        if tone is .Some(hue) { c = toned(c, hue) }
+        px[i] = lay(px[i], c, k)
+        x += dx
+        y += dy
+    }
+}
+
+/// The same for a picture that only says how far from its edge each texel is, `steps` pixels for each step, in the colour `ink`.
+fn stencil(b: Band, mut px: [u32], t: bloodmap.gfx.Texture, src: bloodmap.gfx.Texels, inv: bloodmap.gfx.Mat3, bounds: bloodmap.gfx.Bounds, tiled: bool, ink: u32, opacity: f32, steps: f32, shade: Rim) {
+    let (x0, y0, x1, y1) = rows(b, bounds)
+    let (spot, in_x, in_y) = spot_of(src)
+    let strong = opacity * (ink >> 24).to_f32() / 255.0
+    for y in y0..y1 {
+        let row = Row { inv, y: y.to_f64() + 0.5 + b.top.to_f64(), w: src.w, h: src.h, rim: if tiled { 0.0 } else { 0.5 } }
+        let (from, to) = row.span(x0, x1)
+        for x in from..to {
+            let .Some((u, v)) = row.at(x) else { continue }
+            let c = sample(t, spot, (u + in_x).to_f32(), (v + in_y).to_f32(), tiled)
+            if c != 0 { px[y * b.w + x] = over(px[y * b.w + x], ink | (255 << 24), weight(shade.at(((c >> 24).to_f32() - 191.25) * steps) * strong)) }
+        }
+    }
+}

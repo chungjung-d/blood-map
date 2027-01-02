@@ -17,7 +17,7 @@ priv fn over(dst: u32, src: u32, a: u32) -> u32 {
     (rb & 0xff00ff) | (ga & 0xff00ff00)
 }
 
-priv fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
+fn weight(x: f32) -> u32 { (x * 256.0 + 0.5).to_u32() }
 
 /// One band's working state: rows `top..top + h` of a picture `w` wide. When it is `layered` there
 /// are several solid groups, and `past` says how near those painted so far come.
@@ -52,22 +52,13 @@ priv fn outline(mut b: Band, list: bloodmap.gfx.List, i: u64) {
 }
 
 /// The band-local pixel rectangle covered by `r`: x0, y0, x1, y1.
-priv fn rows(b: Band, r: bloodmap.gfx.Bounds) -> (u64, u64, u64, u64) {
+fn rows(b: Band, r: bloodmap.gfx.Bounds) -> (u64, u64, u64, u64) {
     let top = b.top.to_f64()
     let x0 = std.f64.floor(std.f64.max(r.x0, 0.0)).to_u64()
     let y0 = std.f64.floor(std.f64.max(r.y0 - top, 0.0)).to_u64()
     let x1 = std.num.min(std.f64.ceil(std.f64.max(r.x1, 0.0)).to_u64(), b.w)
     let y1 = std.num.min(std.f64.ceil(std.f64.max(r.y1 - top, 0.0)).to_u64(), b.h)
     (x0, y0, std.num.max(x0, x1), std.num.max(y0, y1))
-}
-
-/// The texels that `t` lies on, one at least, and how far from their corner it begins: pieces of a picture that is bent
-/// need not begin where a texel does.
-priv fn spot_of(t: bloodmap.gfx.Texels) -> (bloodmap.gfx.Spot, f64, f64) {
-    let (x, y) = (std.f64.floor(t.x), std.f64.floor(t.y))
-    let w = std.f64.max(std.f64.ceil(t.x + t.w) - x, 1.0)
-    let h = std.f64.max(std.f64.ceil(t.y + t.h) - y, 1.0)
-    (bloodmap.gfx.Spot { x: x.to_u32(), y: y.to_u32(), w: w.to_u32(), h: h.to_u32(), inset: 0 }, t.x - x, t.y - y)
 }
 
 priv fn wrap(x: f64, n: f64) -> f64 { x - std.f64.floor(x / n) * n }
@@ -232,38 +223,11 @@ priv fn run(mut b: Band, mut px: [u32], list: bloodmap.gfx.List, assets: bloodma
             }
         }
         .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => {
-            let (x0, y0, x1, y1) = rows(b, bounds)
-            let k = weight(opacity.to_f32())
-            let (spot, in_x, in_y) = spot_of(src)
-            let rim = if tiled { 0.0 } else { 0.5 }
-            let steps = (8.0 / 255.0 * edge.scale).to_f32()
-            let shade = Rim.new(edge.grow, edge.blur, edge.hollow)
-            let smaller = !sharp && ink == 0 && !assets.textures[texture].halves.is_empty()
-            let grain = grain_of(1.0, 0.0, 0.0, 1.0)
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let fx = x.to_f64() + 0.5
-                    let fy = y.to_f64() + 0.5 + top
-                    let z = inv.w(fx, fy)
-                    if z <= 0.0 { continue }
-                    let (u, v) = inv.apply(fx, fy)
-                    if smaller && (x - x0) % 8 == 0 {
-                        // What a pixel covers changes slowly.
-                        grain = grain_of(((inv.a - u * inv.g) / z).to_f32(), ((inv.d - v * inv.g) / z).to_f32(), ((inv.b - u * inv.h) / z).to_f32(), ((inv.e - v * inv.h) / z).to_f32())
-                    }
-                    if u < -rim || v < -rim || u >= src.w + rim || v >= src.h + rim { continue }
-                    let at = y * w + x
-                    let q = if sharp { std.f64.floor(u) + 0.5 } else { u }
-                    let r = if sharp { std.f64.floor(v) + 0.5 } else { v }
-                    let texel = if smaller && !grain.is_fine() { read(assets.textures[texture], (src.x + u).to_f32(), (src.y + v).to_f32(), grain) } else { sample(assets.textures[texture], spot, (q + in_x).to_f32(), (r + in_y).to_f32(), tiled) }
-                    if ink != 0 {
-                        let c = shade.at(((texel >> 24).to_f32() - 191.25) * steps)
-                        if texel != 0 { px[at] = over(px[at], ink | (255 << 24), weight(c * opacity.to_f32() * (ink >> 24).to_f32() / 255.0)) }
-                        continue
-                    }
-                    px[at] = lay(px[at], if tone == 0 { texel } else { toned(texel, list.tones[tone.to_u64() - 1]) }, k)
-                }
-            }
+            let t = assets.textures[texture]
+            let hue: Option<bloodmap.gfx.Tone> = if tone == 0 { .None } else { .Some(list.tones[tone.to_u64() - 1]) }
+            if ink != 0 {
+                stencil(b, mut px, t, src, inv, bounds, tiled, ink, opacity.to_f32(), (8.0 / 255.0 * edge.scale).to_f32(), Rim.new(edge.grow, edge.blur, edge.hollow))
+            } else { photo(b, mut px, t, src, inv, bounds, tiled, sharp, hue, weight(opacity.to_f32())) }
         }
         .Dots { .. } => dots(mut px, w, b.h, top.to_f32(), list, runs)
         .Stamps { texture, .. } => stamps(mut px, w, b.h, top.to_f32(), list, assets.textures[texture], runs)
@@ -534,7 +498,7 @@ priv fn settle(mut px: [u32], mut top: [u32], a: u32) {
 priv fn back(mut px: [u32], under: [u32], a: u32) { for i in 0..std.num.min(px.len(), under.len()) { px[i] = layer(under[i], px[i], a) } }
 
 /// `texel` with its colours changed by `t`.
-priv fn toned(texel: u32, t: bloodmap.gfx.Tone) -> u32 {
+fn toned(texel: u32, t: bloodmap.gfx.Tone) -> u32 {
     let a = texel >> 24
     if a == 0 { return 0 }
     let k = 1.0 / a.to_f32()
@@ -586,15 +550,24 @@ priv fn grid_at(f: bloodmap.gfx.Field, u: f64, v: f64) -> f32 {
 /// Rows per band. Small enough to balance threads, large enough to keep per-band work low.
 const BAND: u64 = 32
 
-/// The bands of a picture that one of several renderers draws: every `of`th, from number `part` on.
+/// The bands of a picture that one of several renderers draws: every `of`th, from number `part` on, and before `end`.
 @derive(Copy)
-pub struct Share { pub part: u64, pub of: u64 }
+pub struct Share { pub part: u64, pub of: u64, pub end: u64 = std.u64.MAX }
 
 pub const WHOLE: Share = Share { part: 0, of: 1 }
 
 /// How many of the first `n` bands are its.
 @overflow(wrap)
-priv fn Share.before(s: Share, n: u64) -> u64 { if s.of == 1 { n } else { (n + s.of - 1 - s.part) / s.of } }
+priv fn Share.before(s: Share, n: u64) -> u64 {
+    let m = std.num.min(n, s.end)
+    if m <= s.part { 0 } else if s.of == 1 { m - s.part } else { (m + s.of - 1 - s.part) / s.of }
+}
+
+/// Its rows in a picture of `height`, if there is only one piece of them, and others have the rest.
+priv fn Share.piece(s: Share, height: u64) -> Option<(u64, u64)> {
+    let (from, to) = (std.num.min(s.part * BAND, height), std.num.min(std.num.min(s.end, height / BAND + 1) * BAND, height))
+    if s.of > 1 || (from == 0 && to == height) { .None } else { .Some((from, to)) }
+}
 
 /// How many rows of a picture with `height` of them that are.
 pub fn Share.rows(s: Share, height: u64) -> u64 {
@@ -800,12 +773,58 @@ priv fn paint_in(rooms: std.sync.Mutex<Vec<Room>>, mut rows: [u32], w: u64, top:
 }
 
 /// Draws one list after the other. What one of them laid over the ground is there for the next.
-pub struct Studio { cloths: Vec<Cloth> }
+pub struct Studio {
+    cloths: Vec<Cloth>
+    /// What these are drawn from. Who only draws one piece of a picture needs some rows of them, and others later.
+    lists: Vec<bloodmap.gfx.List>
+}
 
-pub fn Studio.new() -> Studio { Studio { cloths: [] } }
+pub fn Studio.new() -> Studio { Studio { cloths: [], lists: [] } }
 
 /// Whether it has nothing that could be laid over the ground again.
 pub fn Studio.is_bare(s: Studio) -> bool { s.cloths.is_empty() }
+
+/// So many rows more than the ground shows are read, where a pixel covers several of them.
+const CLOSE: f32 = 32.0
+
+/// As many rows more than are needed are drawn on each side, as the next pictures show others: about as far as a cloth reaches
+/// beyond the view that it was made for.
+const SPARE: f32 = 0.1
+
+/// Bands `a..b` of what `l` draws, to lay over the ground.
+priv fn woven(l: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, a: u64, b: u64) -> Cloth needs { std.tasks.Tasks } { cloth_of(picture(l, assets, bloodmap.gfx.Frame.none(), Share { part: a, of: 1, end: b }), a * BAND, l.height) }
+
+/// Has the cloths for `list` ready, as far as they are seen in the rows of `share`.
+priv fn Studio.hang(mut s: Studio, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, share: Share) needs { std.tasks.Tasks } {
+    let piece = share.piece(list.height)
+    if !list.again {
+        s.cloths.clear()
+        s.lists.clear()
+        for c in list.scenes { if piece.is_some() { s.cloths.push(Cloth { sizes: [], from: 0 }) } else { s.cloths.push(woven(c, assets, 0, std.u64.MAX)) } }
+        if piece.is_some() { s.lists = list.scenes.clone() }
+    }
+    if s.lists.is_empty() { return }
+    let need = (0.0f32, 1.0e9f32)
+    if piece is .Some((y0, y1)) {
+        let .Some(some) = hems(list, y0.to_f32(), y1.to_f32()) else { return }
+        need = some
+    }
+    for i in 0..s.lists.len() {
+        let l = s.lists[i]
+        let all = (l.height + BAND - 1) / BAND
+        let from = (std.f32.clamp(need.0 - CLOSE, 0.0, (l.height - 1).to_f32())).to_u64() / BAND
+        let to = (std.f32.clamp(need.1 + CLOSE, 0.0, (l.height - 1).to_f32())).to_u64() / BAND + 1
+        let spare = (l.height.to_f32() * SPARE).to_u64() / BAND
+        let (least, most) = (if from > spare { from - spare } else { 0 }, std.num.min(to + spare, all))
+        if s.cloths[i].sizes.is_empty() {
+            s.cloths[i] = woven(l, assets, least, most)
+            continue
+        }
+        let (first, last) = (s.cloths[i].from / BAND, (s.cloths[i].to() + BAND - 1) / BAND)
+        if from < first { s.cloths[i].sew(woven(l, assets, least, first)) }
+        if to > last { s.cloths[i].sew(woven(l, assets, last, most)) }
+    }
+}
 
 /// Draws `list`, for those who have no use for a service, into the memory of `room` if that is large enough. Of a
 /// `share`, its bands are in the picture, one below the other.
@@ -819,10 +838,7 @@ pub fn Studio.picture(mut s: Studio, list: bloodmap.gfx.List, assets: bloodmap.g
     let w = list.width
     let height = share.rows(list.height)
     let n = (height + BAND - 1) / BAND
-    if !list.again {
-        s.cloths.clear()
-        for c in list.scenes { s.cloths.push(cloth_of(picture(c, assets))) }
-    }
+    s.hang(list, assets, share)
     let scenes = s.cloths.view_of()
     let pieces = cuts(list)
     let bins = std.tasks.par_map_dynamic(pieces.view_of(), 1, { p => sorted(list, p, share, n) })

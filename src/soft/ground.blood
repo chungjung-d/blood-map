@@ -36,19 +36,21 @@ pub fn grain_of(ax: f32, ay: f32, bx: f32, by: f32) -> Grain {
     if a > b { Grain { level: whole.to_u32(), count, u: ax, v: ay } } else { Grain { level: whole.to_u32(), count, u: bx, v: by } }
 }
 
-/// A picture to lay over the ground, and ever smaller copies of it.
-pub struct Cloth { sizes: Vec<bloodmap.gfx.Texture> }
+/// A picture to lay over the ground, or its rows from number `from` on, and ever smaller copies of it.
+pub struct Cloth { sizes: Vec<bloodmap.gfx.Texture>, from: u64 }
 
-/// How many smaller copies there are.
+/// How many smaller copies there are, at most.
 const LEVELS: u64 = 4
 
-pub fn cloth_of(move f: bloodmap.gfx.Frame) -> Cloth needs { std.tasks.Tasks } {
+/// The same of rows `from..` of a picture with `height` of them, which are as many as `f` has. Only the last ones may be less
+/// than a whole band.
+pub fn cloth_of(move f: bloodmap.gfx.Frame, from: u64, height: u64) -> Cloth needs { std.tasks.Tasks } {
     let out: Vec<bloodmap.gfx.Texture> = [bloodmap.gfx.Texture { w: f.width, h: f.height, px: f.px }]
     for k in 0..LEVELS {
         let up = out[k]
         let w = up.w / 2
         let h = up.h / 2
-        if w < 8 || h < 8 { break }
+        if w < 8 || height >> (k + 1) < 8 { break }
         let px: Vec<u32> = Vec.filled(w * h, 0)
         std.tasks.par_for_chunks_mut(mut px.view_of_mut(), w * 32, { i, mut part =>
             for y in 0..part.len() / w {
@@ -58,7 +60,51 @@ pub fn cloth_of(move f: bloodmap.gfx.Frame) -> Cloth needs { std.tasks.Tasks } {
         })
         out.push(bloodmap.gfx.Texture { w, h, px })
     }
-    Cloth { sizes: out }
+    Cloth { sizes: out, from }
+}
+
+/// The row after its last.
+fn Cloth.to(c: Cloth) -> u64 { c.from + if c.sizes.is_empty() { 0 } else { c.sizes[0].h } }
+
+/// Adds `more`, which are the rows right above or right below these.
+fn Cloth.sew(mut c: Cloth, move more: Cloth) {
+    let above = more.from < c.from
+    for k in 0..c.sizes.len() {
+        let px = std.mem.take(mut more.sizes[k].px)
+        c.sizes[k].h += more.sizes[k].h
+        if above { std.mem.swap(mut px, mut c.sizes[k].px) }
+        c.sizes[k].px.append_move(move px)
+    }
+    if above { c.from = more.from }
+}
+
+/// Which rows of the picture laid over it the ground shows in rows `y0..y1`, if there is any there.
+fn hems(list: bloodmap.gfx.List, y0: f32, y1: f32) -> Option<(f32, f32)> {
+    let (low, high) = (1.0e9f32, -1.0e9f32)
+    let w = list.width.to_f32()
+    for f in list.folds {
+        if f.y1 <= y0 || f.y0 >= y1 { continue }
+        for c in 0..f.cells {
+            let (top, bottom) = (1.0e9f32, -1.0e9f32)
+            let (left, right) = (1.0e9f32, -1.0e9f32)
+            let (from, to) = (1.0e9f32, -1.0e9f32)
+            for i in [f.upper + c, f.upper + c + 1, f.lower + c, f.lower + c + 1] {
+                let k = list.knots[i.to_u64()]
+                if k.z <= 0.0 { continue }
+                top = std.f32.min(top, k.y)
+                bottom = std.f32.max(bottom, k.y)
+                left = std.f32.min(left, k.x)
+                right = std.f32.max(right, k.x)
+                let v = k.v / k.q
+                from = std.f32.min(from, v)
+                to = std.f32.max(to, v)
+            }
+            if bottom <= y0 || top >= y1 || right <= 0.0 || left >= w { continue }
+            low = std.f32.min(low, from)
+            high = std.f32.max(high, to)
+        }
+    }
+    if low > high { .None } else { .Some((low, high)) }
 }
 
 /// The colour at `(u, v)` between the texels around it, as `between_all` has it; beyond the border it goes on as it is there.
@@ -108,15 +154,14 @@ priv fn slant(p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, r: bloodmap.gfx.Knot, 
     Slant { x: ((b - a) * (r.y - p.y) - (c - a) * (q.y - p.y)) * k, y: ((c - a) * (q.x - p.x) - (b - a) * (r.x - p.x)) * k }
 }
 
-/// How everything changes over a triangle of the ground, and the grain it has.
+/// How what lies on a triangle of the ground changes over it, and the grain it has.
 @derive(Copy)
-priv struct Slants { dz: Slant, du: Slant, dv: Slant, dq: Slant, grain: u32 }
+priv struct Slants { du: Slant, dv: Slant, dq: Slant, grain: u32 }
 
-const LEVEL: Slants = Slants { dz: Slant { x: 0.0, y: 0.0 }, du: Slant { x: 0.0, y: 0.0 }, dv: Slant { x: 0.0, y: 0.0 }, dq: Slant { x: 0.0, y: 0.0 }, grain: 0 }
+const LEVEL: Slants = Slants { du: Slant { x: 0.0, y: 0.0 }, dv: Slant { x: 0.0, y: 0.0 }, dq: Slant { x: 0.0, y: 0.0 }, grain: 0 }
 
 priv fn Slants.new(p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, r: bloodmap.gfx.Knot, area: f32, mut grains: Vec<Grain>) -> Slants {
     let k = 1.0 / area
-    let dz = slant(p, q, r, p.z, q.z, r.z, k)
     let du = slant(p, q, r, p.u, q.u, r.u, k)
     let dv = slant(p, q, r, p.v, q.v, r.v, k)
     let dq = slant(p, q, r, p.q, q.q, r.q, k)
@@ -127,7 +172,7 @@ priv fn Slants.new(p: bloodmap.gfx.Knot, q: bloodmap.gfx.Knot, r: bloodmap.gfx.K
     let mv = (p.v + q.v + r.v) * third * iq
     let grain = grains.len().to_u32()
     grains.push(grain_of((du.x - mu * dq.x) * iq, (dv.x - mv * dq.x) * iq, (du.y - mu * dq.y) * iq, (dv.y - mv * dq.y) * iq))
-    Slants { dz, du, dv, dq, grain }
+    Slants { du, dv, dq, grain }
 }
 
 /// Where the edge from `p` down to `q` crosses the line `y`.
@@ -149,7 +194,8 @@ priv fn corner(mut floor: Vec<Floor>, mut grains: Vec<Grain>, w: u64, lo: f32, h
     let y1 = std.f32.ceil(std.f32.min(c.y, hi) - 0.5)
     if y1 <= y0 { return }
     let width = w.to_f32()
-    // Most triangles of hills far away have no pixel at all, so what they look like is only worked out for those that have.
+    let dz = slant(p, q, r, p.z, q.z, r.z, 1.0 / area)
+    // Most triangles of hills far away have no pixel, or something nearer hides them. What is on the others is worked out once.
     let slants: Option<Slants> = .None
     let y = y0
     while y < y1 {
@@ -159,24 +205,31 @@ priv fn corner(mut floor: Vec<Floor>, mut grains: Vec<Grain>, w: u64, lo: f32, h
         let x0 = std.f32.max(std.f32.ceil(std.f32.min(s, t) - 0.5), 0.0)
         let x1 = std.f32.min(std.f32.ceil(std.f32.max(s, t) - 0.5), width)
         if x1 > x0 {
-            if slants.is_none() { slants = .Some(Slants.new(p, q, r, area, mut grains)) }
-            let Slants { dz, du, dv, dq, grain } = slants ?? LEVEL
             let row = (y - lo).to_u64() * w
-            let dx = x0 + 0.5 - p.x
             let dy = mid - p.y
-            let z = p.z + dz.x * dx + dz.y * dy
-            let u = p.u + du.x * dx + du.y * dy
-            let v = p.v + dv.x * dx + dv.y * dy
-            let g = p.q + dq.x * dx + dq.y * dy
-            for x in x0.to_u64()..x1.to_u64() {
-                if z > floor[row + x].z {
-                    let one = 1.0 / g
-                    floor[row + x] = Floor { z, u: u * one, v: v * one, grain }
-                }
+            let z = p.z + dz.x * (x0 + 0.5 - p.x) + dz.y * dy
+            let (from, to) = (row + x0.to_u64(), row + x1.to_u64())
+            while from < to && z <= floor[from].z {
                 z += dz.x
-                u += du.x
-                v += dv.x
-                g += dq.x
+                from += 1
+            }
+            if from < to {
+                if slants.is_none() { slants = .Some(Slants.new(p, q, r, area, mut grains)) }
+                let Slants { du, dv, dq, grain } = slants ?? LEVEL
+                let dx = (from - row).to_f32() + 0.5 - p.x
+                let u = p.u + du.x * dx + du.y * dy
+                let v = p.v + dv.x * dx + dv.y * dy
+                let g = p.q + dq.x * dx + dq.y * dy
+                for i in from..to {
+                    if z > floor[i].z {
+                        let one = 1.0 / g
+                        floor[i] = Floor { z, u: u * one, v: v * one, grain }
+                    }
+                    z += dz.x
+                    u += du.x
+                    v += dv.x
+                    g += dq.x
+                }
             }
         }
         y += 1.0
@@ -219,6 +272,7 @@ pub fn lay_cloth(b: Band, mut px: [u32], c: Cloth) {
     // Neighbours mostly have the same grain.
     let of = std.u32.MAX
     let (g, k, s): (Grain, u64, f32) = (FINEST, 0, 1.0)
+    let above = c.from.to_f32()
     for i in 0..px.len() {
         let f = b.floor[i]
         if f.z <= 0.0 { continue }
@@ -227,8 +281,10 @@ pub fn lay_cloth(b: Band, mut px: [u32], c: Cloth) {
             g = b.grains[of.to_u64()]
             k = std.num.min(g.level.to_u64(), c.sizes.len() - 1)
             s = 1.0 / (1u32 << k.to_u32()).to_f32()
+            above = c.from.to_f32() * s
         }
-        let texel = if g.count == 1 { texel_at(c.sizes[k], f.u * s, f.v * s) } else { averaged(c.sizes[k], f.u * s, f.v * s, g.u * s, g.v * s, g.count) }
+        let (u, v) = (f.u * s, f.v * s - above)
+        let texel = if g.count == 1 { texel_at(c.sizes[k], u, v) } else { averaged(c.sizes[k], u, v, g.u * s, g.v * s, g.count) }
         px[i] = if texel >> 24 == 255 { texel } else { lay(px[i], texel, 256) }
     }
 }

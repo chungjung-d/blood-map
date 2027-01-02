@@ -402,8 +402,11 @@ priv fn lay_clear(f: bloodmap.gfx.Frame, mut out: [u8]) needs { std.tasks.Tasks 
     })
 }
 
+/// Corners of cells of the ground, from which on these are what takes longest.
+const STEEP: u64 = 250_000
+
 /// The same for a crew of `Drawer`s, as words in `mail` that each of them needs all of. `anew` if it is another crew than
-/// the last time.
+/// the last time. The first word is the colour behind the map, and 1 in its highest byte if each should draw one piece.
 pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tasks.Tasks } {
     p.mail.clear()
     let .Some(e) = std.mem.take(mut p.engine) else { return }
@@ -424,7 +427,10 @@ pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tas
     e.world.rehearse_on(cam, p.stock)
     e.world.recompose_on(cam, mut p.stock, mut p.list)
     let (r, g, b) = beyond(e.world.roundness(cam))
-    p.mail.push(r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16))
+    // Ground that is not level is best drawn in pieces of neighbouring bands, each of which shows little of what lies on it. Only
+    // where the ground itself takes longest, most of that is in a few bands near the horizon.
+    let pieces = !p.list.folds.is_empty() && p.list.knots.len() < STEEP
+    p.mail.push(r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16) | if pieces { 1 << 24 } else { 0 })
     bloodmap.gfx.send(p.list, e.world.assets, mut p.sent, mut p.mail)
     p.engine = .Some(move e)
 }
