@@ -26,12 +26,16 @@
       <div class="shade"></div>
       <header>
         <a href="./"><img src="logo-dark.svg" alt="blood-map" width="172" height="37"></a>
-        <nav aria-label="Main"><a href="map/">Map</a><a href="examples/">Examples</a><a href="#race">Speed</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="#use">Install</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
+        <nav aria-label="Main"><a href="map/">Map</a><a href="examples/">Examples</a><a href="#next">Compared</a><a href="#styles">Styles</a><a href="#tests">Tests</a><a href="#use">Install</a><a href="https://github.com/chungjung-d/blood-map">GitHub</a></nav>
       </header>
       <div class="lead">
         <h1>Maps, with or without a&nbsp;GPU</h1>
         <p>blood-map reads MapLibre styles and draws them on the graphics card, or on the processor where there is none. It is written from scratch in <a href="https://blood-lang.org">Blood</a>.</p>
-        <p class="live"><span id="live">This picture of Seoul was drawn by it.</span></p>
+        <div class="by" id="by" hidden>
+          <div role="group" aria-label="Drawn by"><button type="button" id="gpu" aria-pressed="true">With the GPU</button><button type="button" id="cpu" aria-pressed="false">Without it</button></div>
+          <p class="count"><b id="count"></b> <span id="of"></span></p>
+        </div>
+        <p class="live" id="live" role="status">This picture of Seoul was drawn by it.</p>
         <p class="do"><a class="button" href="map/">Open the map</a><a class="button quiet" href="https://github.com/chungjung-d/blood-map">Source on GitHub</a></p>
       </div>
       <div class="foot">
@@ -41,6 +45,26 @@
     </section>
 
     <main>
+      <section id="next">
+        <div class="say">
+          <h2>Next to MapLibre GL JS</h2>
+          <p>Both read the same styles and tiles. This is where they part, and GL JS is ahead in some of it.</p>
+        </div>
+        <table>
+          <thead><tr><td></td><th scope="col">blood-map</th><th scope="col">MapLibre GL JS</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Draws with</th><td class="good">The GPU, or several threads of the processor</td><td>The GPU, through WebGL</td></tr>
+            <tr><th scope="row">With a GPU</th><td>Smooth on most maps, but slower</td><td class="good">Quicker</td></tr>
+            <tr><th scope="row">Without one</th><td class="good">17 to 56 ms a picture on a server with four CPUs, for three maps of Seoul</td><td>182 to 327 ms, with the processor playing the GPU. Without WebGL it does not start</td></tr>
+            <tr><th scope="row">In a page</th><td class="good">Draws on a thread of its own</td><td>Draws on the thread of the page</td></tr>
+            <tr><th scope="row">Elsewhere</th><td class="good">The same engine in windows, apps, the command line, Python and Go</td><td>Web pages. MapLibre Native, another engine, does the rest</td></tr>
+            <tr><th scope="row">To download</th><td>About 0.9 MB, as on this page</td><td class="good">About 0.4 MB</td></tr>
+            <tr><th scope="row">Age</th><td>Days. Not for production yet</td><td class="good">Years, with plugins, guides and many users</td></tr>
+          </tbody>
+        </table>
+        <p class="note">The dot is on the one that is ahead. The times are those of the program for servers; in a page blood-map takes longer without a GPU, as the switch above shows. <a href="map/?compare">See both draw the same map</a> on your own computer.</p>
+      </section>
+
       <section id="race">
         <div class="say">
           <h2>Fast without a GPU, too</h2>
