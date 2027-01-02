@@ -38,6 +38,9 @@ pub struct Pen {
     priv left: Vec<bloodmap.tile.Pt>
     priv right: Vec<bloodmap.tile.Pt>
     priv head: Vec<bloodmap.tile.Pt>
+    /// The sine and the cosine of the angles between the points of the last half circle: the next one most likely has as many.
+    priv arc: Vec<(f64, f64)>
+    priv slice: Vec<bloodmap.tile.Pt>
 }
 
 /// Points nearer to the camera plane than this are cut away.
@@ -48,7 +51,7 @@ pub fn Pen.new(mat: Mat3, clip: bloodmap.tile.Box2, view: bloodmap.tile.Box2, sc
         std.f64.min(mat.w(clip.x0, clip.y0), mat.w(clip.x1, clip.y0)),
         std.f64.min(mat.w(clip.x0, clip.y1), mat.w(clip.x1, clip.y1)),
     )
-    Pen { mat, clip, view, scale, device: scale, swell: 0.0, safe: lowest > NEAR, a: [], b: [], left: [], right: [], head: [] }
+    Pen { mat, clip, view, scale, device: scale, swell: 0.0, safe: lowest > NEAR, a: [], b: [], left: [], right: [], head: [], arc: [], slice: [] }
 }
 
 /// Signed distance to clip plane `side`, positive inside.
@@ -85,6 +88,7 @@ priv fn cut(mut p: Pen) {
     }
 }
 
+@inline
 priv fn contains(b: bloodmap.tile.Box2, q: bloodmap.tile.Pt) -> bool {
     q.x >= b.x0 && q.x <= b.x1 && q.y >= b.y0 && q.y <= b.y1
 }
@@ -95,23 +99,19 @@ const FAR_OFF: f64 = 30000.0
 
 /// Appends one closed ring to `out`, clipped and projected.
 pub fn Pen.ring(mut p: Pen, mut out: List, ring: [bloodmap.tile.Pt]) {
-    let whole = p.safe
-    if whole {
-        for q in ring { if !contains(p.clip, q) { whole = false } }
-    }
-    if whole {
-        for q in ring {
-            let (x, y) = p.mat.apply(q.x, q.y)
-            if std.f64.abs(x) + std.f64.abs(y) > FAR_OFF {
-                p.near_part(mut out, ring)
-                return
-            }
-            out.point(x, y)
-        }
-        p.done(mut out)
+    if !p.safe {
+        p.near_part(mut out, ring)
         return
     }
-    p.near_part(mut out, ring)
+    for q in ring {
+        let (x, y) = p.mat.apply(q.x, q.y)
+        if !contains(p.clip, q) || std.f64.abs(x) + std.f64.abs(y) > FAR_OFF {
+            p.near_part(mut out, ring)
+            return
+        }
+        out.point(x, y)
+    }
+    p.done(mut out)
 }
 
 /// Appends what is left of a ring once everything far away is cut off.
@@ -179,6 +179,7 @@ priv fn Pen.is_cut(p: Pen, a: bloodmap.tile.Pt, b: bloodmap.tile.Pt) -> bool {
     false
 }
 
+@inline
 priv fn pt(x: f64, y: f64) -> bloodmap.tile.Pt { bloodmap.tile.Pt { x, y } }
 
 /// A triangle, always wound like the segment quads so their coverages add instead of cancel.
@@ -190,19 +191,26 @@ priv fn triangle(mut p: Pen, mut out: List, a: bloodmap.tile.Pt, b: bloodmap.til
 /// The angle between points on a circle of `px` pixels that looks round, 1.5 or more. Larger than any screen it is no finer.
 priv fn round_step(px: f64) -> f64 { std.f64.acos(1.0 - 0.1 / std.f64.min(px, 1.0e6)) * 2.0 }
 
-/// A slice of a disc around `c` from direction `from` through `sweep` radians, wound like `triangle`.
-priv fn fan(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, r: f64, from: f64, sweep: f64) {
+/// A slice of a disc around `c`, against the clock from `first` on its edge through `sweep` radians, which winds it like
+/// `triangle`.
+priv fn fan(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, r: f64, first: bloodmap.tile.Pt, sweep: f64) {
     let px = r * p.scale
     let step = if px < 1.5 { 1.05 } else { round_step(px) }
-    let n = std.f64.max(std.f64.ceil(std.f64.abs(sweep) / step), 1.0)
-    let ring: Vec<bloodmap.tile.Pt> = [c]
-    let i = 0.0
-    while i <= n {
-        let a = if sweep > 0.0 { from + sweep * (n - i) / n } else { from + sweep * i / n }
-        ring.push(pt(c.x + std.f64.cos(a) * r, c.y + std.f64.sin(a) * r))
-        i += 1.0
+    let n = std.f64.max(std.f64.ceil(sweep / step), 1.0)
+    let (sin, cos) = std.f64.sin_cos(sweep / n)
+    let ring = std.mem.take(mut p.slice)
+    ring.clear()
+    ring.push(c)
+    ring.push(first)
+    let (x, y) = (first.x - c.x, first.y - c.y)
+    for _ in 0..n.to_u64() {
+        let was = x
+        x = x * cos + y * sin
+        y = y * cos - was * sin
+        ring.push(pt(c.x + x, c.y + y))
     }
     p.ring(mut out, ring.view_of())
+    p.slice = move ring
 }
 
 /// Fills the outer wedge where direction `(ax, ay)` turns into `(bx, by)` at `c`.
@@ -220,12 +228,7 @@ priv fn corner(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, ax: f64, ay: f64,
     // A round corner this shallow looks the same as a mitred one.
     let shallow = s.join is .Round && cos_half * s.round_limit >= 1.0
     if s.join is .Round && !shallow && s.half * p.scale > 1.0 {
-        let from = std.f64.atan2(p0.y - c.y, p0.x - c.x)
-        let to = std.f64.atan2(p1.y - c.y, p1.x - c.x)
-        let sweep = to - from
-        if sweep > std.f64.PI { sweep -= std.f64.TAU }
-        if sweep < -std.f64.PI { sweep += std.f64.TAU }
-        fan(mut p, mut out, c, s.half, from, sweep)
+        fan(mut p, mut out, c, s.half, if cross > 0.0 { p1 } else { p0 }, std.f64.atan2(std.f64.abs(cross), dot))
         return
     }
     triangle(mut p, mut out, c, p0, p1)
@@ -243,18 +246,17 @@ priv fn corner(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, ax: f64, ay: f64,
 /// Lines thinner than this many device pixels are drawn without corners: nobody can tell.
 const THIN: f64 = 1.6
 
+@inline
 priv fn Pen.edge(mut p: Pen, at: bloodmap.tile.Pt, nx: f64, ny: f64) {
     p.left.push(pt(at.x + nx, at.y + ny))
     p.right.push(pt(at.x - nx, at.y - ny))
 }
 
 /// The points of a half circle around `c`, from its left to its right as seen going along `(ux, uy)`.
-priv fn half_circle(mut out: Vec<bloodmap.tile.Pt>, c: bloodmap.tile.Pt, ux: f64, uy: f64, r: f64, px: f64) {
+priv fn half_circle(mut out: Vec<bloodmap.tile.Pt>, mut arc: Vec<(f64, f64)>, c: bloodmap.tile.Pt, ux: f64, uy: f64, r: f64, px: f64) {
     let n: u64 = if px < 1.0 { 2 } else if px < 3.0 { 4 } else { std.f64.ceil(std.f64.PI / round_step(px)).to_u64() }
-    for i in 1..n {
-        let (s, k) = std.f64.sin_cos(std.f64.PI * i.to_f64() / n.to_f64())
-        out.push(pt(c.x + (ux * s - uy * k) * r, c.y + (uy * s + ux * k) * r))
-    }
+    if arc.len() + 1 != n { arc = [std.f64.sin_cos(std.f64.PI * i.to_f64() / n.to_f64()) for i in 1..n] }
+    for (s, k) in arc { out.push(pt(c.x + (ux * s - uy * k) * r, c.y + (uy * s + ux * k) * r)) }
 }
 
 /// Paints the stretch gathered so far and starts over.
@@ -333,7 +335,7 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
         } else {
             first = (ux, uy)
             // This end is walked last, coming back.
-            if seen && !closed && round { half_circle(mut p.head, a, -ux, -uy, s.half, half_px) }
+            if seen && !closed && round { half_circle(mut p.head, mut p.arc, a, -ux, -uy, s.half, half_px) }
         }
         if seen {
             if p.left.is_empty() {
@@ -350,10 +352,23 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     if !have { return }
     if !p.left.is_empty() {
         p.edge(pt(a.x + dir.0 * ends, a.y + dir.1 * ends), -dir.1 * s.half, dir.0 * s.half)
-        if round && !closed { half_circle(mut p.left, a, dir.0, dir.1, s.half, half_px) }
+        if round && !closed { half_circle(mut p.left, mut p.arc, a, dir.0, dir.1, s.half, half_px) }
         p.finish(mut out)
     }
     if closed { corner(mut p, mut out, line[0], dir.0, dir.1, first.0, first.1, s) }
+}
+
+test "where a line turns right back its round corner is on the outside" {
+    let box = bloodmap.tile.Box2 { x0: -100.0, y0: -100.0, x1: 100.0, y1: 100.0 }
+    for (x, y) in [(10.0f64, 0.0f64), (-10.0, 0.0), (0.0, 10.0), (0.0, -10.0), (6.0, 8.0)] {
+        let pen = Pen.new(IDENTITY, box, box, 1.0)
+        let out = List.new(1000, 1000)
+        pen.stroke(mut out, [pt(50.0, 50.0), pt(50.0 + x, 50.0 + y), pt(50.0, 50.0)], Stroke { half: 5.0, cap: .Butt, join: .Round })
+        // How far it reaches the way that it goes.
+        let most = -1.0e9
+        for p in out.pts { most = std.f64.max(most, ((p.x.to_f64() - 50.0) * x + (p.y.to_f64() - 50.0) * y) / 10.0) }
+        assert most > 14.8 && most < 15.01
+    }
 }
 
 /// The line `by` units to the right of `line`, corners mitred unless they are sharp. With `ring` it still ends where it

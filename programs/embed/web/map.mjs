@@ -118,15 +118,36 @@ class Maps extends Core {
 /** Rows of a picture that are drawn together: one band of them after the other goes to the next drawer. */
 const BAND = 32
 
-/** Puts the parts of a picture together that `Drawer`s have drawn. */
-export function whole(parts, width, height) {
+/** Calls `put` with each band of a picture that `Drawer`s have drawn the `parts` of: its bytes, and its first row. */
+function bands(parts, width, height, put) {
   const row = width * 4
-  const out = new Uint8ClampedArray(row * height)
   for (let y = 0, band = 0; y < height; y += BAND, band++) {
     const from = Math.floor(band / parts.length) * BAND * row
-    out.set(parts[band % parts.length].subarray(from, from + Math.min(BAND, height - y) * row), y * row)
+    put(parts[band % parts.length].subarray(from, from + Math.min(BAND, height - y) * row), y)
   }
+}
+
+/** Puts the parts of a picture together. */
+export function whole(parts, width, height) {
+  const out = new Uint8ClampedArray(width * 4 * height)
+  bands(parts, width, height, (bytes, y) => out.set(bytes, y * width * 4))
   return out
+}
+
+let easel // a canvas to do so on
+
+/** The same as a picture for the page, or a promise of it. By way of a canvas that takes less than half of the time, as
+ * `createImageBitmap` goes through all pixels once more. */
+export function joined(parts, width, height) {
+  easel ??= globalThis.OffscreenCanvas && new OffscreenCanvas(width, height).getContext('2d', { alpha: false, willReadFrequently: true })
+  if (!easel) return createImageBitmap(new ImageData(whole(parts, width, height), width, height))
+  const { canvas } = easel
+  if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+  bands(parts, width, height, (bytes, y) => {
+    const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.length)
+    easel.putImageData(new ImageData(pixels, width, bytes.length / 4 / width), 0, y)
+  })
+  return canvas.transferToImageBitmap()
 }
 
 class Drawer {
@@ -224,10 +245,14 @@ class Map_ {
     return [width, height].map(n => Math.round((n + margin * 2) * this.scale))
   }
 
-  /** What `Drawer`s need to draw the same. `anew` if they have not had anything yet. */
-  post(now, margin, anew) {
+  /** What `of` `Drawer`s need to draw the same, as many times. `anew` if they have not had anything yet. */
+  post(now, margin, anew, of) {
     const n = this.x.map_post(this.h, now, margin, anew ? 1 : 0)
-    return this.core.lend([n * 4], p => (this.x.map_mail(this.h, p, n), new Uint32Array(this.x.memory.buffer, p, n).slice()))
+    return this.core.lend([n * 4], p => {
+      this.x.map_mail(this.h, p, n)
+      const words = new Uint32Array(this.x.memory.buffer, p, n)
+      return Array.from({ length: of }, () => words.slice())
+    })
   }
 
   /** The programs for a `Card` whose pictures can have `side` pixels to a side. */

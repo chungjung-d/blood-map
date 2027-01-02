@@ -36,8 +36,8 @@ assert.ok(map.memory >= width * height * 4)
 // Several who share nothing draw the same together, also when they are only told what is new.
 const crew = [0, 1, 2].map(i => core.drawer(i, 3))
 for (const anew of [true, false]) {
-  const words = map.post(0, 0, anew)
-  assert.deepEqual(whole(crew.map(d => d.draw(words, width, height)), width, height), data)
+  const words = map.post(0, 0, anew, crew.length)
+  assert.deepEqual(whole(crew.map((d, i) => d.draw(words[i], width, height)), width, height), data)
 }
 crew.forEach(d => d.free())
 

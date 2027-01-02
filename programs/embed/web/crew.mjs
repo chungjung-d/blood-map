@@ -1,16 +1,18 @@
 // Several threads that draw one map. They share no memory, as few pages are allowed to: all of them are told the same,
 // and each draws some bands of the picture.
-import { whole } from './map.mjs'
+import { joined } from './map.mjs'
 import { thread } from './thread.mjs'
 
-/** More do not help: the map itself is worked out by one thread. */
-const MOST = 4
+/** More do not help: the map itself is worked out by one thread. With fewer than ten cores a fifth one might get a slow core,
+ * and all others would wait for it. */
+const MOST = cores => (cores < 10 ? 4 : 5)
 /** Cores that are left alone, for that thread and for the page. */
 const SPARE = 2
 
 /** A crew as large as there is use for, or nothing. `lost` is called if one of them breaks down later. */
 export function crew(module, lost) {
-  const size = Math.min((globalThis.navigator?.hardwareConcurrency ?? 1) - SPARE, MOST)
+  const cores = globalThis.navigator?.hardwareConcurrency ?? 1
+  const size = Math.min(cores - SPARE, MOST(cores))
   if (typeof Worker === 'undefined' || size < 2) return
   return new Crew(module, size, lost)
 }
@@ -61,16 +63,14 @@ class Crew {
     picture.parts[part] = rows
     if (--picture.missing) return
     this.under.shift()
-    picture.done(whole(picture.parts, picture.width, picture.height))
+    picture.done(joined(picture.parts, picture.width, picture.height))
   }
 
-  /** The pixels of the picture that `words` tell of, in time. Nothing comes if the crew breaks down. */
+  /** The picture that `words` tell of, in time. Everybody gets their own, of as many as there are `threads`. Nothing comes
+   * if the crew breaks down. */
   draw(words, width, height) {
     this.fresh = false
-    for (const t of this.threads) {
-      const copy = words.slice()
-      t.postMessage({ words: copy, width, height }, [copy.buffer])
-    }
+    this.threads.forEach((t, i) => t.postMessage({ words: words[i], width, height }, [words[i].buffer]))
     return new Promise(done => this.under.push({ parts: [], missing: this.threads.length, width, height, done }))
   }
 

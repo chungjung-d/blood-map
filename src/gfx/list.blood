@@ -209,6 +209,7 @@ pub fn List.another(mut l: List, width: u64, height: u64) -> List {
 /// Takes `s`, which nobody needs any more, for `another` to use.
 pub fn List.spare(mut l: List, move s: List) { l.spares.push(move s) }
 
+@inline
 pub fn List.point(mut l: List, x: f64, y: f64) { l.pts.push(V2 { x: x.to_f32(), y: y.to_f32() }) }
 
 /// The same, but `by` pixels larger all around: outlines that share an edge then leave no gap where
