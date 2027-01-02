@@ -936,6 +936,20 @@ test "a source that is missing leaves the others alone, and news replaces what a
     }
 }
 
+test "a name of which every letter comes as part of a shape is written" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"font-faces":{"F":"f.ttf"},
+        "sources":{"p":{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}}},
+        "layers":[{"id":"t","type":"symbol","source":"p","layout":{"text-field":"हिन्दी","text-font":["F"]}}]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("https://m.org/style.json", move style)
+    let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 0.0, width: 100, height: 100, scale: 1.0 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let needs = e.wants(cam)
+        assert needs.len() == 2 && needs.all({ n => n.what is .Group(_) }) && e.world.compose(cam).cmds.is_empty()
+        for n in needs { e.accept(n, .Group(.Some(bloodmap.font.Drawn { w: 2, h: 2, left: 0, top: -7, advance: 3.0, dist: Vec.filled(64, 255) }))) }
+        assert e.wants(cam).is_empty() && !e.world.compose(cam).cmds.is_empty()
+    }
+}
+
 test "zooming far out and back leaves no holes, and asks for nothing twice" {
     let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"],"maxzoom":14}},
         "layers":[{"id":"a","type":"fill","source":"v","source-layer":"x"}]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
