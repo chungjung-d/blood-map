@@ -293,6 +293,8 @@ pub struct Stage {
     pub metre: f64
     /// Metres above sea level at the centre.
     pub base: f64
+    /// The centre is not on the ground but somewhere above it, or in it.
+    priv aloft: bool = false
     /// The lowest ground around the centre, where it is below sea level.
     pub low: f64
     /// What a metre of height adds to the last column of a map to device pixels.
@@ -383,8 +385,10 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
     if !terrain { return out }
     let .Some((source, lift)) = w.style.terrain else { return out }
     let land = Land { found: Map.new(), levels: [], lift }
-    // Until more is known the ground is as high as at the centre.
+    // Until more is known the ground is as high as at the centre, unless that is in the air.
     out.land = .Some(Land { found: Map.new(), levels: [], lift })
+    out.aloft = cam.altitude != 0.0
+    if out.aloft { out.base = cam.altitude }
     let .Some(s) = w.source(source) else { return out }
     for p in w.found(s, covered_land(s, out)) {
         let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
@@ -392,19 +396,27 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
         if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
     }
     land.levels.sort_by { a, b => b.cmp(a) }
-    out.base = if cam.altitude != 0.0 { cam.altitude } else { land.height(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)) ?? 0.0 }
+    if !out.aloft { out.base = land.height(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)) ?? 0.0 }
     out.low = std.f64.min(land.lowest(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)), 0.0)
     // From inside a mountain there is nothing to see.
-    let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.base)
+    let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.unknown())
     if up is .Some(higher) {
-        let (from, base, low) = (out.ball, out.base, out.low)
+        let (from, base, low, aloft) = (out.ball, out.base, out.low, out.aloft)
         out = Stage.flat(higher)
         out.base = base
         out.low = low
+        out.aloft = aloft
         if from.is_some() { out.ball = .Some(Ball.new(out.cam, round)) }
     }
     out.land = .Some(move land)
-    if out.ball.is_none() { out.edge = out.around(w) }
+    if out.ball.is_none() {
+        out.edge = out.around(w)
+        if out.aloft && out.cam.pitch > MAX_PITCH {
+            // Hills below the camera come into view sooner than the sea would.
+            out.edge.push(out.cam.foot())
+            out.seen = out.surveyor().view_box().with(out.cam.foot())
+        }
+    }
     out
 }
 
@@ -458,7 +470,10 @@ priv fn Stage.down_to(s: Stage, height: f64) -> f64 {
 pub fn Stage.is_flat(s: Stage) -> bool { s.land.is_none() && s.ball.is_none() }
 
 /// Metres from sea level up to the ground at world position `p`.
-pub fn Stage.height(s: Stage, w: World, p: bloodmap.tile.Pt) -> f64 { if s.land is .Some(l) { l.height(w, p) ?? s.base } else { 0.0 } }
+pub fn Stage.height(s: Stage, w: World, p: bloodmap.tile.Pt) -> f64 { if s.land is .Some(l) { l.height(w, p) ?? s.unknown() } else { 0.0 } }
+
+/// The same where nothing is known of it.
+priv fn Stage.unknown(s: Stage) -> f64 { if s.aloft { 0.0 } else { s.base } }
 
 /// World positions around `p` to device pixels at the height of the ground there, and what every
 /// metre above it adds to the last column.
@@ -744,8 +759,12 @@ pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, use: 
         let ideal = s.cam.zoom + std.f64.log2(512.0 / tile_size) + if use == .Pictures { 0.5 } else { 0.0 }
         return if ideal.to_u64() < min_zoom && ideal < min_zoom.to_f64() { [] } else { s.cover_ball(b, tile_size, min_zoom, max_zoom, use, false) }
     }
-    s.cam.cover_with(if s.land.is_some() { HILLS } else { 0.0 }, s.edge, s.haze(), tile_size, min_zoom, max_zoom, use)
+    s.surveyor().cover_with(if s.land.is_some() { HILLS } else { 0.0 }, s.edge, s.haze(), tile_size, min_zoom, max_zoom, use)
 }
+
+/// The camera that sees what there is of the ground. Looking up at a place in the air, no ground that is as high as that
+/// is in view, and what is there is lower.
+priv fn Stage.surveyor(s: Stage) -> Camera { if s.aloft && s.cam.pitch > MAX_PITCH { Camera { altitude: s.base, ..s.cam } } else { s.cam } }
 
 /// How many times as far away as the centre flat ground is still seen: the higher the camera, the farther.
 priv fn Stage.haze(s: Stage) -> f64 { std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * s.cam.reach() * 1.1, 150.0)) }
@@ -887,4 +906,14 @@ test "a globe takes the tiles that are on screen, and hardly any others" {
             }
         }
     }
+}
+
+test "looking up at a place in the air there is ground to see below it" {
+    let cam = Camera { lng: 11.5, lat: 47.3, zoom: 13.0, pitch: 95.0, width: 512, height: 512 }
+    let s = Stage { base: 1500.0, land: .Some(Land { found: Map.new(), levels: [], lift: 1.0 }), ..Stage.flat(cam) }
+    assert s.cover(512.0, 0, 14, .Ground).is_empty()
+    s.aloft = true
+    let all = s.cover(512.0, 0, 14, .Ground)
+    // Nothing is known about it yet, so it is as high as the sea.
+    assert all.len() > 4 && s.unknown() == 0.0
 }
