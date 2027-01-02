@@ -187,7 +187,7 @@ class Map_ {
     this.core.lend([url, bytes], (u, n, b, m) => this.x.map_give(this.h, u, n, b, m, status))
   }
 
-  /** Works one thing that was fetched into the map. */
+  /** Works some of what was fetched into the map, for a few milliseconds at most. False if there is nothing to do. */
   take() {
     return this.x.map_take(this.h) === 1
   }
@@ -218,12 +218,13 @@ class Map_ {
   }
 
   /**
-   * What to tell a `Card` to draw the same: `words` with their `floats`. `keep` is called with everything that the card
-   * has to keep before; the arrays in that are only good until it returns.
+   * What to tell a `Card` to draw the same: `words` with their `floats`, and how much the picture `lacks` that is here but
+   * would have made it late. `keep` is called with everything that the card has to keep before; the arrays in that are only
+   * good until it returns.
    */
   order(now, margin, keep) {
     const view = (type, p, n) => new type(this.x.memory.buffer, p, n)
-    const [words, floats, count] = this.core.lend([12], (p, n) => (this.x.map_order(this.h, now, margin, p, 3), view(Uint32Array, p, 3).slice()))
+    const [words, floats, count, lacks] = this.core.lend([16], p => (this.x.map_order(this.h, now, margin, p, 4), view(Uint32Array, p, 4).slice()))
     for (let i = 0; i < count; i++) {
       const [id, layout, w, c, f, x, y, wide, tall, brief] = this.core.lend([40], p => (this.x.map_shape(this.h, i, p, 10), view(Uint32Array, p, 10).slice()))
       this.core.lend([w * 4, c * 4, f * 4], (a, _a, b, _b, d) => {
@@ -233,7 +234,7 @@ class Map_ {
     }
     return this.core.lend([words * 4, floats * 4], (a, _a, b) => {
       this.x.map_orders(this.h, a, words, b, floats)
-      return { words: view(Uint32Array, a, words).slice(), floats: view(Float32Array, b, floats).slice() }
+      return { words: view(Uint32Array, a, words).slice(), floats: view(Float32Array, b, floats).slice(), lacks }
     })
   }
 

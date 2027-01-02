@@ -36,6 +36,12 @@ pub fn Painter.draw(mut p: Painter, w: bloodmap.scene.World, cam: bloodmap.scene
     p.card.draw(p.orders, pixels(cam.width, cam.scale), pixels(cam.height, cam.scale), waste)?
 }
 
+/// Goes on with what it takes to show tiles that were held back; see `bloodmap.scene.World.ripen`.
+pub fn Painter.ripen(mut p: Painter, mut w: bloodmap.scene.World, cam: bloodmap.scene.Camera) -> bool needs { std.tasks.Tasks } { w.ripen(cam, mut p.stock) }
+
+/// How many shapes the last picture had to do without, as there are many new ones; `ripen` makes them.
+pub fn Painter.lacking(p: Painter) -> u64 { p.stock.lacking() }
+
 fn pixels(n: u64, scale: f64) -> u64 { std.f64.max(std.f64.round(n.to_f64() * scale), 1.0).to_u64() }
 
 /// When there should be another picture even if nothing changes, by the clock of the world, as the last one is not as good

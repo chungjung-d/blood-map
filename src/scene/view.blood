@@ -9,7 +9,7 @@ pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool 
     match kind {
         .Raster => w.rasters.contains_str(key)
         .Dem => w.reliefs.contains_str(key)
-        _ => w.tiles.contains_str(key)
+        _ => w.tiles.contains_str(key) && !w.is_green(key)
     }
 }
 
@@ -202,12 +202,16 @@ pub fn Sift.is_for(s: Sift, serial: u64) -> bool { s.serial == serial }
 /// The sifts of every layer whose choice never changes from frame to frame.
 pub fn World.sifts(w: World) -> Vec<Sift> {
     let out: Vec<Sift> = []
-    for l in w.style.layers {
-        if l.source.is_empty() || l.kind is .Raster || l.kind is .Hillshade || l.kind is .ColorRelief { continue }
-        let filter: bloodmap.style.Expr = if l.filter is .Some(e) { e.clone() } else { .Lit(.Bool(true)) }
-        if filter.is_settled() { out.push(Sift { serial: l.serial, kind: l.kind, source: l.source.clone(), source_layer: l.source_layer.clone(), filter }) }
-    }
+    for l in w.style.layers { if sift_of(l) is .Some(s) { out.push(move s) } }
     out
+}
+
+/// The sift of `l`, unless what it shows can change from frame to frame.
+fn sift_of(l: bloodmap.style.Layer) -> Option<Sift> {
+    if l.source.is_empty() || l.kind is .Raster || l.kind is .Hillshade || l.kind is .ColorRelief { return .None }
+    let filter: bloodmap.style.Expr = if l.filter is .Some(e) { e.clone() } else { .Lit(.Bool(true)) }
+    if !filter.is_settled() { return .None }
+    .Some(Sift { serial: l.serial, kind: l.kind, source: l.source.clone(), source_layer: l.source_layer.clone(), filter })
 }
 
 /// Whether a layer of `kind` can draw a feature of `shape`.
@@ -224,18 +228,21 @@ priv fn draws(kind: bloodmap.style.LayerKind, shape: bloodmap.tile.Kind) -> bool
 /// Notes in `t`, a tile of `source`, which features each layer of `sifts` shows.
 pub fn sort_out(mut t: bloodmap.tile.Tile, source: str, sifts: [Sift]) {
     let known: Vec<Likes> = []
-    for s in sifts {
-        if s.source != source { continue }
-        let .Some(at) = source_layer(t, s.source_layer) else { continue }
-        // An index finds what is near faster than a list of all.
-        if !t.layers[at].levels.is_empty() || !t.layers[at].spans.is_empty() { continue }
-        t.picks.insert(s.serial, chosen(s.kind, s.filter, at, t.layers[at], mut known))
-    }
+    for s in sifts { if s.source == source { s.sort(mut t, mut known) } }
+}
+
+/// The same for one layer, unless that is noted already.
+fn Sift.sort(s: Sift, mut t: bloodmap.tile.Tile, mut known: Vec<Likes>) {
+    if t.picks.contains(s.serial) { return }
+    let .Some(at) = source_layer(t, s.source_layer) else { return }
+    // An index finds what is near faster than a list of all.
+    if !t.layers[at].levels.is_empty() || !t.layers[at].spans.is_empty() { return }
+    t.picks.insert(s.serial, chosen(s.kind, s.filter, at, t.layers[at], mut known))
 }
 
 /// The features of source layer `at` by all that filters which read nothing but the properties `keys` can know of them:
 /// which group each is in, and the first of every group.
-priv struct Likes { at: u64, keys: Vec<str>, group: Vec<u32>, first: Vec<u32> }
+struct Likes { at: u64, keys: Vec<str>, group: Vec<u32>, first: Vec<u32> }
 
 /// Filters that read more properties than this are asked about every feature.
 const TELLING: u64 = 8

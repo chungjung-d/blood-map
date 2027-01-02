@@ -8,8 +8,10 @@ import { Pen } from './pen.mjs'
 const MARGIN = 64
 /** Requests in flight at once. */
 const AT_ONCE = 16
-/** Milliseconds of work on what was fetched before anything else gets a turn. */
+/** Milliseconds of work on what was fetched before anything else gets a turn, and how many while a card draws a map that
+ * moves: some screens show 120 pictures a second, which leaves 8 for each. */
 const TURN = 12
+const GLANCE = 1
 /** A picture that takes longer than this is drawn with fewer pixels while the map moves. */
 const SLOW = 60
 /** If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to where
@@ -49,6 +51,9 @@ let news = false // something arrived since the last picture
 let drawn = 0 // when that was done
 let later
 let shown // the camera and the scale of the last picture, and the view it was asked for
+let waited = false // whether what arrived had to wait for the last picture
+let without = 0 // how much that is here already the last picture lacks
+let again // when to look whether the network is back
 let paced = false // whether what is on screen has not changed since the last picture was drawn
 let cost = 0 // what a picture with every pixel takes
 let costs = [] // the same for the last few
@@ -296,22 +301,29 @@ const same = (a, b) => a && b && a.every((x, i) => x === b[i])
 function turn() {
   if (!card && chances <= 0 && !crews && !alone) gather()
   if (view.cam) map.look(view.cam)
-  // Work what came into the map, but let the page be heard now and then.
+  // Work what came into the map, but let the page be heard now and then. While the map moves a picture for the new view
+  // comes first, unless that was so the last time.
   const start = performance.now()
-  let more = false
-  while (map.take()) {
+  const hurries = moving && !!card && opened
+  const due = hurries && !same(shown?.asked, [...view.cam.slice(0, 6), view.width, view.height])
+  const most = hurries ? GLANCE : TURN
+  waited = due && !waited
+  let more = waited
+  while (!waited && map.take()) {
     news = true
-    if (performance.now() - start > TURN) {
+    if (performance.now() - start > most) {
       more = true
       break
     }
   }
+  // The next view is on its way already, and whatever else there is to do comes with that.
+  if (hurries && more && !due && performance.now() < heard + FRAME) return soon()
   const lacks = map.asks(now())
   // What the newest view needs comes first.
   waiting = lacks.filter(url => !WRITING.test(url)).concat(waiting)
   fetchMore()
   letters.push(...lacks.filter(url => WRITING.test(url)))
-  while (letters.length && performance.now() - start < TURN * 2) {
+  while (!waited && letters.length && performance.now() - start < most * 2) {
     const url = letters.shift()
     map.give(url, pen.draw(url), 200)
     more = true
@@ -327,7 +339,7 @@ function turn() {
       dirty = true
     } else {
       if (state.trouble && state.trouble !== said) postMessage({ kind: 'trouble', what: (said = state.trouble) })
-      if (state.waiting && !flying) setTimeout(soon, 1000)
+      if (state.waiting && !flying) retry()
       return
     }
   }
@@ -352,7 +364,13 @@ function turn() {
   if (wanted) draw(cam, still, state)
   else if (!more && (next > 0 || rest > 0 || state.due)) later = setTimeout(soon, next > 0 ? next : Math.min((news && rest) || Infinity, state.due || Infinity))
   if (more) soon()
-  else if (state.waiting && !flying) setTimeout(soon, 1000) // The network failed; the map knows when to ask again.
+  else if (state.waiting && !flying) retry()
+}
+
+/** Takes a turn in a while: the network failed, and the map knows when to ask again. */
+function retry() {
+  clearTimeout(again)
+  again = setTimeout(soon, 1000)
 }
 
 /** MARGIN or a little more, so that it is a whole number of pixels on screen, too. Else the picture would be blurred. */
@@ -427,7 +445,7 @@ function draw(cam0, still, state) {
       if (scale === view.scale) spend(took)
       soon()
     }
-    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting, notes: state.notes, spots: spots(cam) }, picture ? [picture] : [])
+    postMessage({ kind: 'picture', picture, cam, when, plain, margin, took, round: state.round, credit: state.credit, waiting: state.waiting + without, notes: state.notes, spots: spots(cam) }, picture ? [picture] : [])
   })
 }
 
@@ -443,13 +461,15 @@ const samples = () => (view.scale >= 2 ? 2 : 4)
 /** The picture of the map as it is now, of nothing if it is on the canvas of the page already. No promise at all if the
  * card went away over it. */
 function paint(margin) {
+  without = 0
   if (card) {
     try {
       const width = Math.round((view.width + margin * 2) * map.scale)
       const height = Math.round((view.height + margin * 2) * map.scale)
       if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
       if (card.gl.drawingBufferWidth !== width || card.gl.drawingBufferHeight !== height) throw new Error('the picture is too large')
-      const { words, floats } = map.order(now(), margin, shape => card.keep(shape))
+      const { words, floats, lacks } = map.order(now(), margin, shape => card.keep(shape))
+      without = lacks
       card.samples = samples()
       card.draw(words, floats, width, height)
       if (card.gl.isContextLost()) return

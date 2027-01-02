@@ -69,8 +69,10 @@ final class Painter {
     /** While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
      * for more than pictures of half a map. */
     private static final long PATIENCE = 3;
-    /** Milliseconds of work on what came in, and as long again on letters, before anything else gets a turn. */
+    /** Milliseconds of work on what came in, and as long again on letters, before anything else gets a turn; and how many
+     * while the graphics card draws a map that moves, of which some screens show 120 pictures a second. */
     private static final long TURN = 12;
+    private static final long GLANCE = 2;
     /** What changes by itself is drawn anew after this many milliseconds, as long as most screens show a picture. */
     private static final long FRAME = 16;
 
@@ -335,10 +337,11 @@ final class Painter {
         if (cam != null) Core.look(map, cam);
         // Work what came into the map, but let others be heard now and then.
         long start = SystemClock.uptimeMillis();
+        long most = moving && card != null ? GLANCE : TURN;
         boolean more = false;
         while (Core.take(map)) {
             news = true;
-            if (SystemClock.uptimeMillis() - start > TURN) {
+            if (SystemClock.uptimeMillis() - start > most) {
                 more = true;
                 break;
             }
@@ -351,7 +354,7 @@ final class Painter {
             for (String url : urls) if (Pen.draws(url)) letters.add(url);
         }
         fetch();
-        while (!letters.isEmpty() && SystemClock.uptimeMillis() - start < TURN * 2) {
+        while (!letters.isEmpty() && SystemClock.uptimeMillis() - start < most * 2) {
             String letter = letters.remove();
             Core.give(map, bytes(letter), pen.draw(letter), 200);
             more = true;
@@ -389,7 +392,8 @@ final class Painter {
         // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
         boolean due = dirty || animated || (news && rest <= 0);
         boolean draws = !same || (still && !full) || (due && SystemClock.uptimeMillis() >= began + FRAME);
-        if (draws) draw(view, still, state);
+        // What it lacks may be here already, and only have taken too long.
+        if (draws && draw(view, still, state) > 0) more = true;
         if (more) soon();
         else if (animated || (due && !draws)) work.postDelayed(turn, Math.max(began + FRAME - SystemClock.uptimeMillis(), 0));
         else if (news) work.postDelayed(turn, rest);
@@ -411,7 +415,8 @@ final class Painter {
         quick = all[all.length / 2] < (quick ? QUICK * 3 / 2 : QUICK);
     }
 
-    private void draw(double[] view, boolean still, JSONObject state) {
+    /** Draws the map, and says how much the picture lacks. */
+    private int draw(double[] view, boolean still, JSONObject state) {
         // For a card, pictures of another size are more work than the pixels that nobody sees.
         double margin = still && card == null ? 0 : MARGIN;
         boolean pans = last == null || (last.cam[2] == view[2] && last.cam[3] == view[3] && last.cam[4] == view[4]);
@@ -454,10 +459,15 @@ final class Painter {
         shot.plain = quick && state.optBoolean("deep");
         shot.when = when;
         shot.credit = state.optString("credit");
-        shot.waiting = state.optInt("waiting");
+        try {
+            shot.waiting = new JSONObject(text(Core.state(map))).optInt("waiting");
+        } catch (JSONException e) {
+            shot.waiting = 0;
+        }
         shot.pins = pins;
         shot.spots = pins.length > 0 ? Core.spots(map, view, places) : places;
         last = shot;
         main.post(() -> listener.drew(shot));
+        return shot.waiting;
     }
 }

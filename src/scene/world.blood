@@ -70,7 +70,10 @@ pub struct World {
     /// Glyph ranges that there has been an answer for, whatever it was.
     answered: Set<GlyphRange>
     /// How many tiles there have been, and how often the application said something about features or global state.
-    priv editions: u64
+    editions: u64
+    /// Whether tiles that come are held back until `ripen` has worked out what it takes to show them, and which are.
+    pub gentle: bool
+    green: Vec<Green>
     pub said: u64
     /// How often letters have arrived.
     letters_edition: u64
@@ -107,6 +110,8 @@ pub fn World.new(move style: bloodmap.style.Style) -> World {
         own: Map.new(),
         marks: Marks {},
         editions: 0,
+        gentle: false,
+        green: [],
         said: 0,
         letters_edition: 0,
         book: Book.new(),
@@ -147,6 +152,7 @@ pub fn World.settle(w: World, s: str, id: TileId, mut t: bloodmap.tile.Tile) {
 pub fn World.put(mut w: World, move key: str, move t: bloodmap.tile.Tile) {
     w.editions += 1
     t.edition = w.editions
+    t.news = w.editions
     w.tiles.insert(key, t)
 }
 
@@ -234,7 +240,7 @@ fn World.newest(w: World) -> (u64, u64) { (w.editions, w.assets.newest()) }
 fn World.has_news(w: World, s: str, all: Vec<Place>, since: (u64, u64)) -> bool {
     if w.pictures.get_cloned(s) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
     for p in all {
-        if w.tiles.get_view(p.key) is .Some(t) { if t.edition > since.0 { return true } }
+        if w.tiles.get_view(p.key) is .Some(t) { if t.news > since.0 { return true } }
         if w.rasters.get_cloned(p.key) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
         if w.reliefs.get_cloned(p.key) is .Some(at) { if w.assets.reliefs[at].edition > since.1 { return true } }
     }

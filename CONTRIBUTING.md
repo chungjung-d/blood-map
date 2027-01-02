@@ -161,6 +161,9 @@ Changes to how things are drawn should not make it slower: `blood run --release 
   drawing commands into the same orders. `programs/embed/web/gl.mjs` carries them out in web pages and the package in `gl`
   elsewhere, so a new order belongs in both. What the card cannot draw yet `soft` paints for it, so new things work there
   without being known to it.
+- A picture on a screen that shows 120 a second has 8 ms. So what takes longer is done a millisecond at a time between
+  pictures (`scene/ripen.blood`): a tile that comes is not seen before all that the card keeps of it is there, and shapes that
+  a picture would be late for come with one of the next.
 - In shaders nothing is asked about neighbouring pixels (`dFdx`, `texture` with smaller copies) after a `discard`. What
   comes of that differs from card to card.
 - On a globe and on hills the card draws what is flat aside, as one picture from above, and `card/ground.blood` shows that

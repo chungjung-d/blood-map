@@ -390,7 +390,7 @@ pub struct Stage {
     /// Places on the edge of what is seen, when there are hills.
     priv edge: Vec<bloodmap.tile.Pt>
     /// The tiles to draw of each source, once that is settled.
-    priv laid: Map<str, Vec<Place>>
+    laid: Map<str, Vec<Place>>
 }
 
 /// A flat world, straight from the camera.
