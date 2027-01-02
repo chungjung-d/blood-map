@@ -8,7 +8,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { crc32, deflateSync } from 'node:zlib'
+import { crc32, deflateSync, gzipSync } from 'node:zlib'
 import * as browsers from 'playwright-core'
 
 /** A PNG of `width` times `height` pixels, with what `at` says for each, and other parts before these. */
@@ -67,6 +67,23 @@ const FILES = {
   '/icons.json': JSON.stringify({ blue: { x: 0, y: 0, width: 40, height: 40, pixelRatio: 1 } }),
   '/icons.png': png(40, 40, () => [0, 0, 255, 255]),
 }
+/** A vector tile that is full of one polygon, in a layer named `x`, with as many bytes that say nothing behind it. */
+const full = more => {
+  const field = (number, bytes) => Buffer.concat([varint(number * 8 + 2), varint(bytes.length), Buffer.from(bytes)])
+  const varint = n => Buffer.from(n < 128 ? [n] : [(n % 128) + 128, ...varint(Math.floor(n / 128))])
+  // From one corner 4096 to the right, down and back. What is counted from the last point is written as twice as much.
+  const feature = [24, 3, ...field(4, Buffer.concat([9, 0, 0, 26, 8192, 0, 0, 8192, 8191, 0, 15].map(varint)))]
+  const layer = Buffer.concat([Buffer.from([120, 2]), field(1, Buffer.from('x')), field(2, feature), Buffer.from([40]), varint(4096)])
+  return Buffer.concat([field(3, layer), more ? field(20, Buffer.alloc(more)) : Buffer.alloc(0)])
+}
+Object.assign(FILES, {
+  '/plain.pbf': full(0),
+  '/packed.pbf': gzipSync(full(0)),
+  '/cut.pbf': gzipSync(full(0)).subarray(0, -12),
+  '/wrong.pbf': Buffer.concat([Buffer.from([31, 139]), Buffer.alloc(40, 7)]),
+  // A little file that would take all the memory there is if somebody made it a bit larger.
+  '/huge.pbf': gzipSync(full(2 ** 26)),
+})
 const TESTS = await readFile(new URL('../../../src/font/font_tests.blood', import.meta.url), 'utf8')
 /** One of the small fonts that the tests of the library have. */
 const font = name => Buffer.from(TESTS.match(new RegExp(`const ${name}: .*?= \\[(.*?)\\]`, 's'))[1].replace(/[^\w+/=]/g, ''), 'base64')
@@ -543,6 +560,32 @@ const lie = most => `{
   }
 }`
 
+/** Tiles that a server hands out as they lie there, packed by gzip, without saying so. What is broken, or too large once it is
+ * unpacked, is left out, and the map goes on. */
+async function packed(page) {
+  await page.goto(home)
+  const names = ['plain', 'packed', 'cut', 'wrong', 'huge']
+  await page.evaluate(async names => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    for (const [i, name] of names.entries()) {
+      const box = document.body.appendChild(Object.assign(document.createElement('div'), { style: `width:60px;height:60px;position:absolute;top:0;left:${i * 60}px` }))
+      const map = new BloodMap(box, { gpu: false, style: {
+        version: 8, center: [0, 0], zoom: 1,
+        sources: { x: { type: 'vector', tiles: [`${name}/{z}/{x}/{y}.pbf`], maxzoom: 0 } },
+        layers: [
+          { id: 'sea', type: 'background', paint: { 'background-color': '#0000ff' } },
+          { id: 'x', type: 'fill', source: 'x', 'source-layer': 'x', paint: { 'fill-color': '#00ff00' } },
+        ],
+      } })
+      const whole = () => new Promise(done => map.addEventListener('picture', e => e.detail.waiting || setTimeout(done, 400)))
+      await whole()
+      map.change({ do: 'set_property', layer: 'sea', key: 'background-color', value: '#ff0000' })
+      await whole()
+    }
+  }, names)
+  for (const i of names.keys()) close(await colourOf(page, i * 60 + 30, 30), i < 2 ? [0, 255, 0] : [255, 0, 0], 40)
+}
+
 /** Letters that the browser draws, unless it does not say what they look like. Then they come from the server. */
 async function letters(page) {
   for (const [most, files] of [[0, []], [1, []], [255, ['49408-49663.pbf', '50688-50943.pbf']]]) {
@@ -746,6 +789,7 @@ for (const name of process.argv.slice(2)) {
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await packed(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await judges(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await letters(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await fonts(await browser.newPage({ viewport: { width: 400, height: 300 } }))

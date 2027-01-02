@@ -339,7 +339,30 @@ async function loaded(url) {
   const bytes = new Uint8Array(await r.arrayBuffer())
   used.bytes += bytes.length
   used.files++
-  return { bytes, ok: r.ok, status: r.status }
+  return { bytes: await unpacked(bytes), ok: r.ok, status: r.status }
+}
+
+/** No tile is larger than this, whatever somebody packed into it. */
+const LARGEST = 2 ** 26
+
+/** What is in `bytes`. Some servers hand out tiles that are packed by gzip and do not say so, and then the browser has not
+ * unpacked them. What cannot be unpacked stays as it is, and is then left out like every other broken tile. */
+async function unpacked(bytes) {
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes
+  const parts = []
+  let size = 0
+  try {
+    const all = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader()
+    for (let next; !(next = await all.read()).done; parts.push(next.value)) {
+      size += next.value.length
+      if (size <= LARGEST) continue
+      all.cancel().catch(() => {})
+      return bytes
+    }
+  } catch {
+    return bytes
+  }
+  return new Uint8Array(await new Blob(parts).arrayBuffer())
 }
 
 async function bring(url) {
