@@ -63,3 +63,8 @@ test "GeoJSON polygons get opposite winding for holes" {
     assert signed_area(l.part(0)) > 0.0 && signed_area(l.part(1)) < 0.0
     assert l.prop(0, "a").same(.Num(1.0))
 }
+
+test "a place no world has is not endlessly far away" {
+    assert place(.Mercator, 1.0e300, 10.0).x < 102.0 && place(.Plain, -1.0e300, 10.0).x > -202.0
+    assert place(.Mercator, 540.0, 0.0).x == 2.0
+}

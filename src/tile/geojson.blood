@@ -10,8 +10,14 @@ pub fn mercator(lng: f64, lat: f64) -> Pt {
     Pt { x: lng / 360.0 + 0.5, y: 0.5 - std.f64.ln((1.0 + s) / (1.0 - s)) / (4.0 * std.f64.PI) }
 }
 
+/// As many worlds away from its own is anything at most, so that what is done along lines and in every world comes to an end.
+const FAR: f64 = 100.0
+
 /// Where `chart` puts a place.
-pub fn place(chart: bloodmap.style.Chart, lng: f64, lat: f64) -> Pt { if chart == .Plain { Pt { x: lng / 180.0 + 0.5, y: 0.5 - std.f64.clamp(lat, -90.0, 90.0) / 180.0 } } else { mercator(lng, lat) } }
+pub fn place(chart: bloodmap.style.Chart, lng0: f64, lat: f64) -> Pt {
+    let lng = std.f64.clamp(lng0, -360.0 * FAR, 360.0 * FAR)
+    if chart == .Plain { Pt { x: lng / 180.0 + 0.5, y: 0.5 - std.f64.clamp(lat, -90.0, 90.0) / 180.0 } } else { mercator(lng, lat) }
+}
 
 /// Undoes `place`.
 pub fn degrees_at(chart: bloodmap.style.Chart, p: Pt) -> (f64, f64) { if chart == .Plain { ((p.x - 0.5) * 180.0, (0.5 - p.y) * 180.0) } else { unmercator(p) } }

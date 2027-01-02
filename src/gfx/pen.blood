@@ -187,10 +187,13 @@ priv fn triangle(mut p: Pen, mut out: List, a: bloodmap.tile.Pt, b: bloodmap.til
     if turn > 0.0 { p.ring(mut out, [a, c, b]) } else { p.ring(mut out, [a, b, c]) }
 }
 
+/// The angle between points on a circle of `px` pixels that looks round, 1.5 or more. Larger than any screen it is no finer.
+priv fn round_step(px: f64) -> f64 { std.f64.acos(1.0 - 0.1 / std.f64.min(px, 1.0e6)) * 2.0 }
+
 /// A slice of a disc around `c` from direction `from` through `sweep` radians, wound like `triangle`.
 priv fn fan(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, r: f64, from: f64, sweep: f64) {
     let px = r * p.scale
-    let step = if px < 1.5 { 1.05 } else { std.f64.acos(1.0 - 0.1 / px) * 2.0 }
+    let step = if px < 1.5 { 1.05 } else { round_step(px) }
     let n = std.f64.max(std.f64.ceil(std.f64.abs(sweep) / step), 1.0)
     let ring: Vec<bloodmap.tile.Pt> = [c]
     let i = 0.0
@@ -247,7 +250,7 @@ priv fn Pen.edge(mut p: Pen, at: bloodmap.tile.Pt, nx: f64, ny: f64) {
 
 /// The points of a half circle around `c`, from its left to its right as seen going along `(ux, uy)`.
 priv fn half_circle(mut out: Vec<bloodmap.tile.Pt>, c: bloodmap.tile.Pt, ux: f64, uy: f64, r: f64, px: f64) {
-    let n: u64 = if px < 1.0 { 2 } else if px < 3.0 { 4 } else { std.f64.ceil(std.f64.PI / (std.f64.acos(1.0 - 0.1 / px) * 2.0)).to_u64() }
+    let n: u64 = if px < 1.0 { 2 } else if px < 3.0 { 4 } else { std.f64.ceil(std.f64.PI / round_step(px)).to_u64() }
     for i in 1..n {
         let (s, k) = std.f64.sin_cos(std.f64.PI * i.to_f64() / n.to_f64())
         out.push(pt(c.x + (ux * s - uy * k) * r, c.y + (uy * s + ux * k) * r))
@@ -452,4 +455,8 @@ priv fn Pen.dash(mut p: Pen, mut out: List, piece: Vec<bloodmap.tile.Pt>, s: Str
         }
     }
     p.stroke(mut out, piece.view_of(), s)
+}
+
+test "circles larger than any screen have no more points than that takes" {
+    assert round_step(1.0e300) == round_step(1.0e6) && round_step(1.0e6) > 1.0e-4 && round_step(20.0) > 0.1
 }

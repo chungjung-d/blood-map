@@ -183,7 +183,7 @@ priv fn Source.read_geojson(mut s: Source, j: std.json.Value) fails { Unsupporte
         }
     }
     s.clustering = .Some(Clustering {
-        radius: number_of(j, "clusterRadius", 50.0),
+        radius: std.f64.clamp(number_of(j, "clusterRadius", 50.0), 0.0, 8192.0),
         max_zoom: std.f64.clamp(deepest, 0.0, 24.0).to_u64(),
         min_points: std.f64.max(number_of(j, "clusterMinPoints", 2.0), 2.0).to_u64(),
         sums,
@@ -198,9 +198,13 @@ pub fn Source.read_tilejson(mut s: Source, j: std.json.Value) {
             for i in 0..list.len() { if list.at_view(i) is .Some(t) { if t.as_str() is .Some(url) { s.tiles.push(url) } } }
         }
     }
-    if s.takes(j, "minzoom") { s.min_zoom = std.f64.max(number_of(j, "minzoom", 0.0), 0.0).to_u64() }
+    if s.takes(j, "minzoom") { s.min_zoom = std.f64.clamp(number_of(j, "minzoom", 0.0), 0.0, 30.0).to_u64() }
     if s.takes(j, "maxzoom") { s.max_zoom = std.f64.clamp(number_of(j, "maxzoom", 22.0), 0.0, 30.0).to_u64() }
-    if s.takes(j, "tileSize") { s.tile_size = std.f64.max(number_of(j, "tileSize", 512.0), 1.0) }
+    if s.takes(j, "tileSize") {
+        // Of smaller ones a screen would take thousands.
+        let size = number_of(j, "tileSize", 512.0)
+        s.tile_size = if size >= 16.0 && size <= 65536.0 { size } else { 512.0 }
+    }
     if s.takes(j, "scheme") { s.tms = text_of(j, "scheme") == "tms" }
     if s.takes(j, "attribution") { s.attribution = text_of(j, "attribution") }
     if s.takes(j, "bounds") {
@@ -239,6 +243,12 @@ test "what the style says about a source outranks its TileJSON" {
     assert s.max_zoom == 9 && s.min_zoom == 2 && s.tiles == ["a/{z}"] && s.tms
     assert s.bounds is .Some((_, _, _, n)) && n == 4.0
     assert s.promoted("roads") == "osm" && s.promoted("water") == ""
+}
+
+test "numbers that no source can have are left aside" {
+    let s = Source.from_json("v", std.json.Value.parse(r#"{"type":"raster","url":"u"}"#)?)?
+    s.read_tilejson(std.json.Value.parse(r#"{"tileSize":0.001,"minzoom":1e300,"maxzoom":-4}"#)?)
+    assert s.tile_size == 512.0 && s.min_zoom == 30 && s.max_zoom == 0
 }
 
 test "elevation encodings" {

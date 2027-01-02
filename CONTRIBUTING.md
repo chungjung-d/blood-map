@@ -18,7 +18,7 @@ blood run --release bloodmap.demo.main    # three pictures without any network
 Changes to what is drawn should not make the comparison with the reference worse:
 
 ```sh
-git clone --depth 1 --branch v6.23.1 https://github.com/maplibre/maplibre-gl-js ../maplibre-gl-js
+node .github/scripts/reference.mjs ../maplibre-gl-js
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit 0 > after.txt
 ```
 
@@ -29,6 +29,16 @@ every test:
 ```sh
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit -1 | node .github/scripts/tests.mjs
 ```
+
+Broken files must not end or stop a map. With `--harm` the same tests are drawn with their files damaged, another way for
+every number above 0, and nothing is compared. When it ends early, the last name it wrote is the one to look at, with
+`--only`; `--out DIR` keeps the damaged files:
+
+```sh
+blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --harm 1
+```
+
+Pull requests have both done, and fail when a test is further from its picture than `site/tests.json` says.
 
 Changes to the view for web pages can be tried in browsers, after building `programs/embed/web/blood-map.wasm` as the
 README says. Pull requests have that done in Chrome, Firefox and WebKit, and run both apps:

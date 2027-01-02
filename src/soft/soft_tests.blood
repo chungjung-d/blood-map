@@ -210,3 +210,10 @@ test "a pattern goes on over its own edges" {
     paper(mut m, mut px.view_of_mut(), texels, p, 0.0)
     for x in 0..600u64 { assert px[x] == texels[x % 4] }
 }
+
+test "a piece of a picture lies on whole texels, one at least" {
+    let (spot, x, y) = spot_of(bloodmap.gfx.Texels { x: 3.5, y: 2.25, w: 0.25, h: 1.0 })
+    assert (spot.x, spot.y, spot.w, spot.h) == (3, 2, 1, 2) && (x, y) == (0.5, 0.25)
+    let (whole, in_x, in_y) = spot_of(bloodmap.gfx.Texels { x: 3.0, y: 2.0, w: 4.0, h: 5.0 })
+    assert (whole.x, whole.y, whole.w, whole.h) == (3, 2, 4, 5) && (in_x, in_y) == (0.0, 0.0)
+}
