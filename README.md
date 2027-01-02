@@ -25,7 +25,9 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 
 </div>
 
-<a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="Manhattan in six styles, one next to the other" width="100%"></a>
+<a href="https://chungjung-d.github.io/blood-map/"><img src="docs/intro.webp" alt="Seoul turns, first with the GPU and then without, then New York, the Matterhorn and 100,000 buildings" width="100%"></a>
+
+Recorded as it ran, in Chrome on an Apple M5 Pro.
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
 - **On the GPU or the CPU.** Web pages, the apps and the window draw with the graphics card where there is one.
@@ -37,6 +39,8 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 > [!WARNING]
 > This is young, and so is the language: Blood is pre-alpha and changes without backward compatibility. The
 > compiler version is pinned in `workspace.blood` (0.0.30).
+
+<a href="https://chungjung-d.github.io/blood-map/map/"><img src="docs/styles.jpg" alt="Manhattan in six styles, one next to the other" width="100%"></a>
 
 <table>
   <tr>
