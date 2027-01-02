@@ -173,9 +173,18 @@ fn World.phrase(w: World, d: Desk, f: u64, src: bloodmap.tile.Layer) -> Phrase {
 fn text_of(props: Props, f: u64, src: bloodmap.tile.Layer) -> str {
     let value = props.value("text-field", f, src)
     let how = props.text("text-transform", "none", f, src)
-    if value is .Some(.Rich(sections)) { return std.text.join([bloodmap.script.joined(cased(s.text, how)) for s in sections if !s.text.is_empty()], "") }
-    if value is .Some(v) { bloodmap.script.joined(cased(v.text().trim(), how)) } else { "" }
+    if value is .Some(.Rich(sections)) { return std.text.join([worded(s.text, how) for s in sections if !s.text.is_empty()], "") }
+    if value is .Some(v) && !is_empty_handed(v.text()) { worded(v.text(), how) } else { "" }
 }
+
+/// `text` as it is written on the map. Nothing of it is lost when there are breaks at its ends: a label that is made of two
+/// names, the first of which a place does not have, still has the room of both lines.
+priv fn worded(text: str, how: str) -> str {
+    bloodmap.script.joined(cased(if text.contains("\r") { text.replace("\r\n", "\n").replace("\r", "\n") } else { text.clone() }, how))
+}
+
+/// Is there nothing to see in `text`?
+priv fn is_empty_handed(text: str) -> bool { !code_points(text).any({ c => !is_gap(c) }) }
 
 fn sound_of(text: str) -> u64 { std.hash.wyhash(std.bytes.of_str(text), 0) }
 
@@ -341,11 +350,11 @@ fn says(props: Props, f: u64, src: bloodmap.tile.Layer) -> Option<Words> {
     let how = props.text("text-transform", "none", f, src)
     let parts: Vec<bloodmap.Section> = []
     if value is .Some(.Rich(sections)) {
-        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: bloodmap.script.joined(cased(s.text, how)), ..s.clone() }) } }
+        for s in sections { if !s.text.is_empty() || !s.image.is_empty() { parts.push(bloodmap.Section { text: worded(s.text, how), ..s.clone() }) } }
         keep_marks(mut parts)
     } else if value is .Some(v) {
-        let text = bloodmap.script.joined(cased(v.text().trim(), how))
-        if !text.is_empty() { parts.push(bloodmap.Section { text, image: [], scale: 1.0, stack: "", color: .None, align: 1.0 }) }
+        let text = worded(v.text(), how)
+        if !is_empty_handed(text) { parts.push(bloodmap.Section { text, image: [], scale: 1.0, stack: "", color: .None, align: 1.0 }) }
     }
     if parts.is_empty() && icon.is_empty() { return .None }
     let stack = if parts.any({ p => p.stack.is_empty() }) { std.text.join(props.texts("text-font", f, src), ",") } else { "" }

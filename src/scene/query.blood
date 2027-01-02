@@ -224,15 +224,17 @@ pub fn World.cluster(w: World, source: str, id: u64, limit: u64, offset: u64) ->
 priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64, only: Vec<str>, wide: bool) -> Vec<Hit> needs { std.tasks.Tasks } {
     let stage = w.stage(cam0)
     let cam = stage.cam
-    let shown = [i for i in w.shown(cam) if only.is_empty() || only.contains(w.style.layers[i].id)]
-    w.lay_out(mut stage, shown)
+    let all = w.shown(cam)
+    let shown = [i for i in all if only.is_empty() || only.contains(w.style.layers[i].id)]
+    // Labels of any layer may be in the way of the labels that are asked for.
+    let symbols = if shown.any({ i => w.style.layers[i].kind is .Symbol }) { [i for i in all if w.style.layers[i].kind is .Symbol] } else { [] }
+    w.lay_out(mut stage, [i for i in all if shown.contains(i) || symbols.contains(i)])
     let x = area.x0 * cam.scale
     let y = area.y0 * cam.scale
     let ground: Option<bloodmap.tile.Pt> = if wide { .None } else { stage.pick(w, x, y) }
     let box = bloodmap.gfx.Bounds { x0: x, y0: y, x1: area.x1 * cam.scale, y1: area.y1 * cam.scale }
     let air = w.air(stage)
     let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: cam.width.to_f64() * cam.scale, height: cam.height.to_f64() * cam.scale, air, above: false }
-    let symbols = [i for i in shown if w.style.layers[i].kind is .Symbol]
     let notes = if symbols.is_empty() { Map.new() } else { w.trace_labels(shot, symbols) }
     let flat: Vec<Vec<Hit>> = []
     // Of buildings the nearest is on top, whichever layer it is in: how near they are, and how far down their layer is.
@@ -656,5 +658,25 @@ test "a label is looked up in the tile it came from" {
                 }
             }
         }
+    }
+}
+
+test "a label that another layer leaves no room for is not there, whichever layers are asked about" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"under","type":"symbol","source":"g","layout":{"icon-image":"pin"}},
+        {"id":"over","type":"symbol","source":"g","filter":["has","big"],"layout":{"icon-image":"pin"}}]}"##).view_of())?
+    let w = World.new(move style)
+    let white: Vec<u8> = Vec.filled(256, 255)
+    w.add_sprite("", std.json.Value.parse(r#"{"pin":{"x":0,"y":0,"width":8,"height":8,"pixelRatio":1}}"#)?, bloodmap.gfx.Texture.from_rgba(8, 8, white))
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"big":1},"geometry":{"type":"Point","coordinates":[0,0]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[40,0]}}]}"#)?))
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 1.0, width: 400, height: 400 }
+    provide { std.tasks.Tasks.Deterministic } {
+        let all = box(0.0, 0.0, 400.0, 400.0)
+        assert names(w.features_in(cam, all, [])) == "over under" && names(w.features_in(cam, all, ["over"])) == "over"
+        // The one at 40 degrees, and not the one under the other pin.
+        let under = w.features_in(cam, all, ["under"])
+        assert names(under) == "under" && under[0].tags.is_empty() && w.features_at(cam, 200.0, 200.0, 2.0, ["under"]).is_empty()
     }
 }

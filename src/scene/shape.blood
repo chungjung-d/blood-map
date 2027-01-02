@@ -164,6 +164,9 @@ priv fn break_after(text: Vec<Item>, i: u64, spaced: bool) -> Option<f64> {
 
 priv fn is_blank(c: u32) -> bool { c == ' ' || (c >= 9 && c <= 13) }
 
+/// Is `c` left out where a line begins or ends?
+fn is_gap(c: u32) -> bool { is_blank(c) || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff }
+
 /// Scripts whose characters stand upright one below the other in vertical text.
 pub fn stands_upright(c: u32) -> bool {
     if c < 0x1100 { return c == 0xa7 || c == 0xa9 || c == 0xae || c == 0xb1 || (c >= 0xbc && c <= 0xbe) || c == 0xd7 || c == 0xf7 }
@@ -276,8 +279,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
     let i: u64 = 0
     for end in ends {
         let stop = end
-        while i < stop && text[i].cp == ' ' { i += 1 }
-        while stop > i && (text[stop - 1].cp == ' ' || text[stop - 1].cp == '\n') { stop -= 1 }
+        while i < stop && is_gap(text[i].cp) { i += 1 }
+        while stop > i && is_gap(text[stop - 1].cp) { stop -= 1 }
         // The largest part of the line sets its height, and pictures that are higher add to that.
         let most = if i < stop { 0.0 } else { 1.0 }
         let high = 0.0
@@ -287,7 +290,8 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
         }
         let over = std.f64.max(high - EM * most, 0.0)
         let height = s.line_height * most + over
-        most_high = std.f64.max(most_high, height)
+        // A line without anything in it has no say in how large the text is.
+        if i < stop { most_high = std.f64.max(most_high, height) }
         // Where the em box of the line begins.
         let top = tall + over + s.line_height / 2.0 - 17.0
         // In text that runs down everything is in the middle of the line, which what is large pushes aside by half.
@@ -352,8 +356,9 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
     let v = if s.down { 1.0 - s.h } else { s.v }
     let (right, below) = if s.down { (s.by.1, -s.by.0) } else { s.by }
     let dy = below - v * tall
-    // Lines of different heights are lined up by their em boxes rather than by their middles.
-    let drop = if most_high != s.line_height { 17.0 - s.line_height / 2.0 } else { 0.0 }
+    // Lines of different heights are lined up by their em boxes rather than by their middles. Where none is higher than
+    // usual, all are taken to be as high as that, whatever room they have.
+    let drop = if most_high != s.line_height { 17.0 - s.line_height / 2.0 } else { v * (tall - s.line_height * lines.len().to_f64()) }
     for n in 0..lines.len() {
         let (first, width) = lines[n]
         let stop = if n + 1 < lines.len() { lines[n + 1].0 } else { spots.len() }
@@ -416,4 +421,31 @@ test "larger parts make their line taller, and pictures take the room they need"
     // Both sit on one baseline. The bitmap begins 5 below the top of the em box.
     assert std.f64.abs((s.spots[0].y - 5.0 + EM) - (s.spots[1].y - 5.0 * 2.0 + EM * 2.0)) < 1.0e-9
     assert s.spots[2].picture == 1
+}
+
+test "an empty line has its room, and blanks at the ends of lines have none" {
+    let font = mono("ab \u{a0}")
+    let .Some(one) = shape(items_of("ab", font), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    for text in ["ab\n", " ab", "ab\u{a0}", "\u{a0} ab \u{a0}"] {
+        let .Some(s) = shape(items_of(text, font), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 1 } }
+        assert s.y1 - s.y0 == 28.8 && s.x0 == one.x0 && s.spots[0].x == one.spots[0].x && s.spots[0].y == one.spots[0].y
+    }
+    // A break at the beginning moves the rest down by half a line, and what follows a break at the end moves it up.
+    for (text, by) in [("\nab", 14.4f64), ("\n ab", 14.4), ("ab\n\n", -14.4), ("ab\n ", -14.4)] {
+        let .Some(s) = shape(items_of(text, font), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 2 } }
+        assert s.y1 - s.y0 == 57.6 && std.f64.abs(s.spots[0].y - one.spots[0].y - by) < 1.0e-9
+    }
+    assert shape(items_of(" \n\u{a0}", font), Setting { by: (0.0, 0.0) }) is .None
+}
+
+test "lines of less than the usual height have less room, but stay where usual lines are" {
+    let text = items_of("a\nb", mono("ab"))
+    let .Some(usual) = shape(text, Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    text[2].scale = 0.5
+    let .Some(s) = shape(text, Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 1 } }
+    assert std.f64.abs(s.y1 - s.y0 - 43.2) < 1.0e-9 && std.f64.abs(s.spots[0].y - usual.spots[0].y) < 1.0e-9
+    // All of them smaller: by their middles.
+    text[0].scale = 0.5
+    let .Some(small) = shape(text, Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 2 } }
+    assert std.f64.abs(small.y1 - small.y0 - 28.8) < 1.0e-9 && small.spots[0].y > usual.spots[0].y
 }
