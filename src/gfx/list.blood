@@ -23,6 +23,10 @@ pub struct Edge { pub scale: f64, pub grow: f64, pub blur: f64, pub hollow: bool
 
 pub const SHARP: Edge = Edge { scale: 1.0, grow: 0.0, blur: 0.0 }
 
+/// Over how many device pixels to either side such an edge fades. What is not blurred is a little softer than a pixel, as letters
+/// are in the reference.
+pub fn softness(blur: f64) -> f64 { blur * 1.19 + 0.84 }
+
 /// How a line fades to its sides: from `past` beyond its edge, over `over` inwards. With 0 for both it does not.
 @derive(Copy, Plain)
 pub struct Fade { pub past: f64, pub over: f64 }

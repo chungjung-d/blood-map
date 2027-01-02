@@ -133,6 +133,7 @@ priv fn line(
         },
         miter_limit: look.miter.at(zoom, f, src),
         round_limit: look.round.at(zoom, f, src),
+        ring: feature.kind is .Polygon,
     }
     let blur = std.f64.max(look.blur.at(zoom, f, src), 0.0)
     // Whether the line is one flat colour, or close enough to it.

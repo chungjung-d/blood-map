@@ -92,7 +92,7 @@ priv fn World.behind(w: World, source: str, p: Place) -> Vec<Place> {
 }
 
 /// Where every texel covers a whole number of pixels, moves them onto the pixels: half a pixel off they would all blur.
-priv fn on_grid(m: bloodmap.gfx.Mat3) -> bloodmap.gfx.Mat3 {
+fn on_grid(m: bloodmap.gfx.Mat3) -> bloodmap.gfx.Mat3 {
     if m.g != 0.0 || m.h != 0.0 { return m }
     let (p, q) = if std.f64.abs(m.a) > std.f64.abs(m.b) { (m.b, m.d) } else { (m.a, m.e) }
     if std.f64.abs(p) + std.f64.abs(q) > 1.0e-9 { return m }

@@ -171,7 +171,8 @@ priv fn Inked.letter(mut k: Inked, g: Spot, at: bloodmap.gfx.Mat3, x: f64, y: f6
     }
     if g.picture > 0 { return k.letters.push(bloodmap.gfx.Letter { glyph: bloodmap.gfx.NO_GLYPH, mat, bounds, scale: grain, soft: 1.0 }) }
     let soft = if b.round { lean_of(mat, g.w / 2.0, g.h / 2.0, grain) } else { b.level }
-    k.letters.push(bloodmap.gfx.Letter { glyph: g.sdf.to_u32(), mat, bounds, scale: grain * soft, soft })
+    // Characters that are larger than others of their label have softer edges and wider halos, by as much.
+    k.letters.push(bloodmap.gfx.Letter { glyph: g.sdf.to_u32(), mat, bounds, scale: b.grain * soft, soft })
 }
 
 const QUARTER: f64 = 1.570_796_326_794_896_6

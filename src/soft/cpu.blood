@@ -693,14 +693,12 @@ priv fn sorted(list: bloodmap.gfx.List, p: Piece, s: Share, n: u64) -> Vec<Bin> 
 @derive(Copy)
 priv struct Rim { grow: f32, half: f32, hollow: bool }
 
-priv fn Rim.new(grow: f64, blur: f64, hollow: bool) -> Rim { Rim { grow: grow.to_f32(), half: if blur > 0.0 { (blur * 1.19 + 0.8).to_f32() } else { 0.0 }, hollow } }
+priv fn Rim.new(grow: f64, blur: f64, hollow: bool) -> Rim { Rim { grow: grow.to_f32(), half: bloodmap.gfx.softness(blur).to_f32(), hollow } }
 
 /// How much of a pixel `d` pixels inside the edge is covered.
 fn Rim.at(r: Rim, d: f32) -> f32 {
-    let c = if r.half > 0.0 {
-        let t = std.f32.clamp((d + r.grow + r.half) / (2.0 * r.half), 0.0, 1.0)
-        t * t * (3.0 - 2.0 * t)
-    } else { std.f32.clamp(d + r.grow + 0.5, 0.0, 1.0) }
+    let t = std.f32.clamp((d + r.grow + r.half) / (2.0 * r.half), 0.0, 1.0)
+    let c = t * t * (3.0 - 2.0 * t)
     // The hole starts a little inside, so that nothing shines through at the edge.
     if r.hollow { std.f32.min(c, 1.0 - std.f32.clamp(d - 0.35, 0.0, 1.0)) } else { c }
 }

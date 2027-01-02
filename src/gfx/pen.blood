@@ -13,7 +13,7 @@ pub fn length(x: f64, y: f64) -> f64 { std.f64.sqrt(x * x + y * y) }
 
 /// Lengths are in the units of the line being stroked.
 @derive(Copy)
-pub struct Stroke { pub half: f64, pub cap: Cap, pub join: Join, pub miter_limit: f64 = 2.0, pub round_limit: f64 = 1.05 }
+pub struct Stroke { pub half: f64, pub cap: Cap, pub join: Join, pub miter_limit: f64 = 2.0, pub round_limit: f64 = 1.05, pub ring: bool = true }
 
 /// Projects tile-unit shapes to device pixels, cutting them at `clip`.
 ///
@@ -213,6 +213,9 @@ priv fn fan(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, r: f64, first: blood
     p.slice = move ring
 }
 
+/// Whether a corner is cut off straight, `half_cos` being the cosine of half the turn.
+priv fn Stroke.is_blunt(s: Stroke, half_cos: f64) -> bool { s.join is .Bevel || (s.join is .Miter && half_cos * s.miter_limit < 1.0) }
+
 /// Fills the outer wedge where direction `(ax, ay)` turns into `(bx, by)` at `c`.
 priv fn corner(mut p: Pen, mut out: List, c: bloodmap.tile.Pt, ax: f64, ay: f64, bx: f64, by: f64, s: Stroke) {
     let cross = ax * by - ay * bx
@@ -277,7 +280,7 @@ priv fn Pen.finish(mut p: Pen, mut out: List) {
     p.head.clear()
 }
 
-/// Strokes `line` as polygons that together cover it once. A line that ends where it starts is closed.
+/// Strokes `line` as polygons that together cover it once. A line that ends where it starts is closed, if it may be a `ring`.
 pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke) {
     let n = line.len()
     if n < 2 || s.half <= 0.0 { return }
@@ -285,7 +288,7 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     let thin = half_px * 2.0 < THIN
     // The caps of a hairline are smaller than a pixel.
     let round = s.cap is .Round && half_px > 0.6
-    let closed = n > 3 && line[0].x == line[n - 1].x && line[0].y == line[n - 1].y
+    let closed = s.ring && n > 3 && line[0].x == line[n - 1].x && line[0].y == line[n - 1].y
     let ends = if closed || !(s.cap is .Square) { 0.0 } else { s.half }
     let fine = if thin { FINE * 1.5 } else { FINE }
     let near = fine / p.scale
@@ -294,6 +297,8 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     p.right.clear()
     p.head.clear()
     let have = false
+    // How much the next stretch begins at an angle.
+    let lean: (f64, f64) = (0.0, 0.0)
     let first: (f64, f64) = (0.0, 0.0)
     let dir: (f64, f64) = (0.0, 0.0)
     let before = 0.0
@@ -327,6 +332,12 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
             } else if seen && soft {
                 let k = s.half / std.f64.max(half_cos, 0.6) / std.f64.max(half_cos * 2.0, 0.2)
                 p.edge(a, -(dir.1 + uy) * k, (dir.0 + ux) * k)
+            } else if half_cos < 0.5 && s.is_blunt(half_cos) {
+                // A sharp corner is cut off right where it is, and both stretches end along that.
+                let t = std.f64.min(s.half * half_cos / sine, std.f64.min(before, len)) * if dir.0 * uy - dir.1 * ux > 0.0 { -1.0 } else { 1.0 }
+                p.edge(a, -dir.1 * s.half - dir.0 * t, dir.0 * s.half - dir.1 * t)
+                p.finish(mut out)
+                lean = (ux * t, uy * t)
             } else {
                 p.edge(a, -dir.1 * s.half, dir.0 * s.half)
                 p.finish(mut out)
@@ -340,9 +351,10 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
         if seen {
             if p.left.is_empty() {
                 let back = if have { 0.0 } else { ends }
-                p.edge(pt(a.x - ux * back, a.y - uy * back), -uy * s.half, ux * s.half)
+                p.edge(pt(a.x - ux * back, a.y - uy * back), lean.0 - uy * s.half, lean.1 + ux * s.half)
             }
         }
+        lean = (0.0, 0.0)
         have = true
         dir = (ux, uy)
         before = len
