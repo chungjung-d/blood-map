@@ -251,7 +251,8 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
         let split: Set<str> = Set.new()
         let l = w.style.layers[i]
         if l.props.contains_str("text-field") {
-            let d = w.desk(l, on, air)
+            let own = w.look_anew(l, on.cam)
+            let d = w.desk(l, w.look(l, on.cam) ?? own, on, air)
             let falls = l.props.contains_str("text-writing-mode")
             let wanted = if d.on_line { w.strand_wishes(l, d, w.strands(l, d)) } else { wishes(w, l, d) }
             let known = w.known(d, wanted)
@@ -289,7 +290,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
 pub struct Desk {
     cam: Camera
     air: Air
-    props: Props
+    props: view Props
     places: Vec<Place>
     stage: Stage
     /// Metres above the ground, or above the sea when `absolute`.
@@ -425,9 +426,9 @@ fn in_turn(move all: Vec<Place>) -> Vec<Place> {
     all
 }
 
-fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
+/// What it takes to prepare the symbols of `l`, whose properties are `props`.
+fn World.desk(w: World, l: bloodmap.style.Layer, props: Props, on: Stage, air: Air) -> Desk from { props } {
     let cam = on.cam
-    let props = Props.new(l, w.moment(cam), w.nowhere)
     let placement = props.text("symbol-placement", "point", 0, w.nowhere)
     let on_line = placement != "point"
     let pad = props.nums("icon-text-fit-padding", 0, w.nowhere)
@@ -442,7 +443,7 @@ fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
         text: w.stance(props, "text", cam, on_line, true),
         icon: w.stance(props, "icon", cam, on_line, false),
         on_line,
-        top_size: Props.new(l, bloodmap.style.Moment { zoom: 18.0, ..w.moment(cam) }, w.nowhere).dial("text-size", 16.0),
+        top_size: w.dial_at(l, "text-size", 18.0, cam, 16.0),
         deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
         finest: if w.source(l.source) is .Some(s) { std.num.max(s.finest, if s.kind is .GeoJson { 0 } else { s.max_zoom }).to_f64() } else { 0.0 },
         in_one: if w.source(l.source) is .Some(s) { s.kind is .GeoJson } else { false },
@@ -462,6 +463,11 @@ fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
         laying: if on_line { w.laying(l, cam) } else { Reading {} },
         props,
     }
+}
+
+/// The same for each of `layers`, which look like in the last picture or else like in `own`.
+priv fn World.desks(w: World, layers: Vec<u64>, own: Vec<Props>, shot: Shot) -> Vec<Desk> from { w, own } {
+    [w.desk(w.style.layers[layers[k]], w.look(w.style.layers[layers[k]], shot.cam) ?? own[k], shot.stage, shot.air) for k in 0..layers.len()]
 }
 
 /// Labels the haze would leave less of than this are not shown.
@@ -580,7 +586,7 @@ const SYMBOLS: u64 = 64
 
 /// A layer's symbols, with the phrases that are not in the book. When all of them may overlap they are placed already,
 /// and `boxes` is the room they take.
-enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, desk: Desk, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
+enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
 
 /// Whether everything in the layer is shown no matter what it overlaps, and where it is is no matter either.
 priv fn is_loose(d: Desk) -> bool { !d.on_line && !d.props.has("text-variable-anchor") && !d.props.has("text-variable-anchor-offset") && (!d.props.has("icon-image") || d.icon_over is .Always) && (!d.props.has("text-field") || d.text_over is .Always) }
@@ -660,10 +666,9 @@ priv fn World.spread_out(w: World, mut all: Vec<Ready>, aside: Vec<Phrase>) {
 /// How far down a symbol is, in steps of an eighth of a pixel.
 priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.anchors[0].text.y * 8.0).to_i64() } }
 
-/// Every symbol of layer `l` that might show, in placement order. With `whole` they are kept apart
+/// Every symbol of layer `l`, which `d` is for, that might show, in placement order. With `whole` they are kept apart
 /// even when none minds the others; when it is `alone`, no other layer minds them.
-fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
-    let d = w.desk(l, on, air)
+fn World.prepare(w: World, l: bloodmap.style.Layer, d: Desk, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
     let own = w.strands(l, d)
     let wanted = if d.on_line { w.strand_wishes(l, d, own) } else { wishes(w, l, d) }
     let known = w.known(d, wanted)
@@ -729,10 +734,10 @@ fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: 
         all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b).cmp(depth_down(a)) } }
     }
     if loose {
-        if order is .Down { ink = (move ink).downwards(on.cam.height.to_f64() * on.cam.scale) }
+        if order is .Down { ink = (move ink).downwards(d.cam.height.to_f64() * d.cam.scale) }
         return .Placed { ink, boxes }
     }
-    .Waiting { all, aside, desk: d, order }
+    .Waiting { all, aside, order }
 }
 
 /// Whether nothing of symbol layer `l` shows now, whatever its features are.
@@ -781,7 +786,10 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
 
 /// The same, and if that is to be `noted` who has got a place, unless it cannot be.
 fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Map<u64, Inked>, Option<Seats>) needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, w.marks.rooms, i == layers[0]) })
+    let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
+    let desks = w.desks(layers, own, shot)
+    let turns = [i for i in 0..layers.len()]
+    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], w.marks.rooms, i == 0) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
@@ -794,9 +802,9 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
         let i = layers.len() - 1 - k
         taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
-            .Waiting { all: some, aside, desk, order } => {
+            .Waiting { all: some, aside, order } => {
                 let ink = Inked.new()
-                settle(w, some, aside, desk, order, mut past[twins[i]], mut taken, mut ink)
+                settle(w, some, aside, desks[i], order, mut past[twins[i]], mut taken, mut ink)
                 past[twins[i]].followed = true
                 ink.tried = std.mem.take(mut taken.tried)
                 if std.mem.take(mut taken.seats) is .Some(some) {
@@ -818,7 +826,10 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
 
 /// Where the symbols of `layers` are, by layer.
 pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
-    let all = std.tasks.par_map_dynamic(layers.view_of(), 1, { i => w.prepare(w.style.layers[i], shot.stage, shot.air, true, false) })
+    let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
+    let desks = w.desks(layers, own, shot)
+    let turns = [i for i in 0..layers.len()]
+    let all = std.tasks.par_map_dynamic(turns.view_of(), 1, { i => w.prepare(w.style.layers[layers[i]], desks[i], true, false) })
     let taken = Taken.new(shot.width, shot.height, AROUND * shot.cam.scale)
     let twins = w.twins(layers)
     let past = [Rulings.new(twins.any({ t => t == i })) for i in 0..layers.len()]
@@ -828,9 +839,9 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
         let i = layers.len() - 1 - k
         taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
-            .Waiting { all: some, aside, desk, order } => {
+            .Waiting { all: some, aside, order } => {
                 let ink = Inked.new()
-                settle(w, some, aside, desk, order, mut past[twins[i]], mut taken, mut ink)
+                settle(w, some, aside, desks[i], order, mut past[twins[i]], mut taken, mut ink)
                 past[twins[i]].followed = true
                 out.insert(layers[i], std.mem.take(mut taken.notes))
             }

@@ -15,6 +15,79 @@ pub fn Props.new(l: bloodmap.style.Layer, m: bloodmap.style.Moment, nowhere: blo
     Props { map, zoom: m.zoom }
 }
 
+/// The properties of a layer as they were in the last picture, for the next one.
+struct Guise {
+    props: Props
+    /// How often the layer had been changed, and how often the application had said something about global state.
+    changes: u64
+    said: u64
+    /// Which of the layer's properties are not always the same, by their number, and what else than the zoom these go by.
+    moving: Vec<u64>
+    turned: bool
+    told: bool
+    pitch: f64
+    bearing: f64
+}
+
+/// The properties of `l` for a view like `cam`, if the last picture had them. They are not kept while they change by
+/// themselves.
+pub fn World.look(w: World, l: bloodmap.style.Layer, cam: Camera) -> Option<view Props> from { w } {
+    let .Some(k) = w.looks.get_view(l.serial) else { return .None }
+    if k.is_for(l, w, cam) { .Some(k.props) } else { .None }
+}
+
+/// The same if they have to be worked out, and nothing if `look` has them: `w.look(l, cam) ?? w.look_anew(l, cam)`, the
+/// latter in a variable.
+pub fn World.look_anew(w: World, l: bloodmap.style.Layer, cam: Camera) -> Props { if w.look(l, cam).is_some() { Props { map: Map.new(), zoom: cam.zoom } } else { Props.new(l, w.moment(cam), w.nowhere) } }
+
+priv fn Guise.is_for(k: Guise, l: bloodmap.style.Layer, w: World, cam: Camera) -> bool {
+    k.changes == l.changes && k.props.zoom == cam.zoom && (!k.turned || (k.pitch == cam.pitch && k.bearing == cam.bearing)) && (!k.told || k.said == w.said)
+}
+
+/// Sees to it that the properties of the layers `shown` in the view of `cam` are there.
+fn World.look_at(mut w: World, shown: Vec<u64>, cam: Camera) {
+    // Layers that are gone leave something behind, until all start anew.
+    if w.looks.len() > w.style.layers.len() { w.looks.clear() }
+    let m: Option<bloodmap.style.Moment> = .None
+    for i in shown {
+        let serial = w.style.layers[i].serial
+        if w.look(w.style.layers[i], cam).is_some() { continue }
+        let old = w.looks.remove(serial)
+        if w.style.layers[i].is_fading(w.now) { continue }
+        if m.is_none() { m = .Some(w.moment(cam)) }
+        let .Some(now) = m else { continue }
+        w.looks.insert(serial, looked(w.style.layers[i], move old, now, w.said, w.nowhere))
+    }
+}
+
+/// How `l` looks at `m`; `old` is how it did before, `said` how often the application has said something.
+priv fn looked(l: bloodmap.style.Layer, move old: Option<Guise>, m: bloodmap.style.Moment, said: u64, nowhere: bloodmap.tile.Layer) -> Guise {
+    let (keys, all) = (l.props.keys_view(), l.props.values_view())
+    if move old is .Some(k) {
+        if k.changes == l.changes {
+            let whole = bloodmap.style.Moment { zoom: std.f64.floor(m.zoom), ..m.clone() }
+            for i in k.moving {
+                let now = if is_layout(keys[i]) { all[i].during(whole, nowhere) } else { all[i].during(m, nowhere) }
+                k.props.map.insert(keys[i].clone(), now)
+            }
+            k.props.zoom = m.zoom
+            k.said = said
+            k.pitch = m.pitch
+            k.bearing = m.bearing
+            return k
+        }
+    }
+    let k = Guise { props: Props.new(l, m, nowhere), changes: l.changes, said, moving: [], turned: false, told: false, pitch: m.pitch, bearing: m.bearing }
+    for i in 0..all.len() {
+        if all[i].is_steady() { continue }
+        k.moving.push(i)
+        let (_, turned) = all[i].reads_view()
+        k.turned = k.turned || turned
+        k.told = k.told || all[i].reads_state()
+    }
+    k
+}
+
 /// Whether property `key` says how something is laid out.
 priv fn is_layout(key: str) -> bool {
     match key {
@@ -102,11 +175,19 @@ pub fn Props.names(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<
 pub struct Dial { pub fixed: f64, priv by: Option<bloodmap.style.Expr> }
 
 pub fn Props.dial(p: Props, key: str, fallback: f64) -> Dial {
-    let .Some(e) = p.map.get_view(key) else { return Dial { fixed: fallback, by: .None } }
+    if p.map.get_view(key) is .Some(e) { dial_of(e, fallback) } else { Dial { fixed: fallback, by: .None } }
+}
+
+priv fn dial_of(e: bloodmap.style.Expr, fallback: f64) -> Dial {
     match e {
         .Lit(v) => Dial { fixed: sound(v) ?? fallback, by: .None }
-        _ => Dial { fixed: fallback, by: .Some(e.to_owned()) }
+        _ => Dial { fixed: fallback, by: .Some(e.clone()) }
     }
+}
+
+/// Property `key` of `l`, which is no layout, in a view like `cam` if that was of `zoom`.
+fn World.dial_at(w: World, l: bloodmap.style.Layer, key: str, zoom: f64, cam: Camera, fallback: f64) -> Dial {
+    if l.property(key, bloodmap.style.Moment { zoom, ..w.moment(cam) }, w.nowhere) is .Some(e) { dial_of(e, fallback) } else { Dial { fixed: fallback, by: .None } }
 }
 
 /// Property `key`, if the layer sets it.
@@ -179,4 +260,38 @@ pub fn in_order(move ids: Vec<u32>, p: Props, key: str, src: bloodmap.tile.Layer
     let keyed: Vec<(f64, u32)> = [(by.at(p.zoom, i.to_u64(), src), i) for i in ids]
     keyed.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
     [k.1 for k in keyed]
+}
+
+/// Whether the properties that are kept of both layers of `w` are those they have in the view of `cam`.
+priv fn World.keeps_looks(mut w: World, cam: Camera) -> bool {
+    w.look_at([0, 1], cam)
+    [0u64, 1].all { i =>
+        let l = w.style.layers[i]
+        let now = Props.new(l, w.moment(cam), w.nowhere)
+        let .Some(kept) = w.look(l, cam) else { return false }
+        kept.zoom == now.zoom && kept.map.len() == now.map.len() && now.map.keys_view().all({ k => kept.map.get_view(k) == now.map.get_view(k) })
+    }
+}
+
+test "the properties of layers are kept until they change" {
+    let w = World.new(bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"state":{"wide":{"default":2}},"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"a","type":"line","source":"g","layout":{"line-cap":["step",["zoom"],"butt",10.5,"round",12,"square"]},"paint":{"line-color":"#ff0000","line-width":["interpolate",["linear"],["zoom"],10,1,12,5],"line-blur":["global-state","wide"]}},
+        {"id":"b","type":"symbol","source":"g","layout":{"text-field":["get","name"],"text-size":["interpolate",["linear"],["pitch"],0,10,60,20],"text-max-width":["zoom"]}}]}"##))?)
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 10.2, width: 100, height: 100 }
+    assert w.look(w.style.layers[0], cam).is_none()
+    for next in [cam, Camera { zoom: 10.7, ..cam }, Camera { zoom: 12.5, bearing: 20.0, ..cam }, Camera { zoom: 12.5, pitch: 30.0, ..cam }] { assert w.keeps_looks(next) }
+    // Only what goes by it has to be worked out again when the map is turned.
+    assert w.look(w.style.layers[0], Camera { zoom: 12.5, pitch: 40.0, ..cam }).is_some() && w.look(w.style.layers[1], Camera { zoom: 12.5, pitch: 40.0, ..cam }).is_none()
+    w.state.insert("wide", .Num(7.0))
+    w.said += 1
+    assert w.look(w.style.layers[0], Camera { zoom: 12.5, pitch: 30.0, ..cam }).is_none() && w.keeps_looks(cam)
+    w.style.layers[0].set("line-width", .Lit(.Num(3.0)), (0.0, 0.0), 0.0)
+    assert w.look(w.style.layers[0], cam).is_none() && w.keeps_looks(cam)
+    // Not while they change by themselves.
+    w.now = 100.0
+    w.style.layers[0].set("line-width", .Lit(.Num(4.0)), (50.0, 0.0), 100.0)
+    w.look_at([0, 1], cam)
+    assert w.look(w.style.layers[0], cam).is_none() && w.look_anew(w.style.layers[0], cam).num("line-width", 0.0, 0, w.nowhere) == 3.0
+    w.now = 150.0
+    assert w.keeps_looks(cam) && w.look_anew(w.style.layers[0], cam).map.is_empty()
 }

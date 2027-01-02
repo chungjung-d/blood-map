@@ -147,8 +147,9 @@ fn World.keep_labels(w: World, shot: Shot, layers: Vec<u64>, s: Seats) -> Map<u6
     let order: Vec<u64> = [k for k in 0..layers.len()]
     let all = std.tasks.par_map_dynamic(order.view_of(), 1, { k =>
         let l = w.style.layers[layers[k]]
-        let .Some(seats) = s.of[k] else { return match move w.prepare(l, shot.stage, shot.air, false, true) { .Placed { ink, .. } => ink, _ => Inked.new() } }
-        let d = w.desk(l, shot.stage, shot.air)
+        let own = w.look_anew(l, shot.cam)
+        let d = w.desk(l, w.look(l, shot.cam) ?? own, shot.stage, shot.air)
+        let .Some(seats) = s.of[k] else { return match move w.prepare(l, d, false, true) { .Placed { ink, .. } => ink, _ => Inked.new() } }
         let some: Vec<Ready> = Vec.with_capacity(seats.len())
         for seat in seats { if move reseated(w, d, seat) is .Some(r) { some.push(move r) } }
         let order = order_of(d, w.nowhere)

@@ -27,6 +27,7 @@ priv fn run(key: str, src: str, zoom: f64) -> str {
     let .Some(e) = compiled else { return "unsupported" }
     let direct: Option<bloodmap.Value> = try e.eval(At { zoom, feature: 0 }, l)
     let folded = e.during(Moment.at(zoom), l)
+    if e.is_steady() && folded != e { return "said to stay, but it does not" }
     let again: Option<bloodmap.Value> = try folded.eval(At { zoom, feature: 0 }, l)
     let a = if direct is .Some(v) { v.text() } else { "!" }
     let b = if again is .Some(v) { v.text() } else { "!" }
@@ -194,4 +195,18 @@ test "a bare font list is a value, not an expression" {
     let j = std.json.Value.parse("[\"Noto Sans Regular\", \"Arial\"]")?
     let e = property("text-font", j)?
     assert(e is .Lit(.List(_)))
+}
+
+test "what never changes is known" {
+    for (key, src, steady) in [
+        ("line-width", "3", true), ("line-color", r#"["get","c"]"#, true), ("line-width", r#"["interpolate",["linear"],["zoom"],10,1,12,5]"#, false)
+        ("line-width", r#"["interpolate",["linear"],["get","n"],10,1,12,5]"#, true), ("line-width", r#"["interpolate",["linear"],["get","n"],10,["+",1,2],12,5]"#, false)
+        ("line-width", r#"["case",["has","n"],1,2]"#, true), ("line-width", r#"["case",["has","n"],["zoom"],2]"#, false), ("line-width", r#"["case",true,1,2]"#, false)
+        ("line-width", r#"["match",["get","c"],["a","b"],1,2]"#, true), ("line-width", r#"["*",2,3]"#, false), ("line-width", r#"["coalesce",["feature-state","w"],3]"#, true)
+        ("line-width", r#"["coalesce",["global-state","w"],3]"#, false)
+    ] {
+        let e = property(key, json(src))?
+        assert e.is_steady() == steady
+        if steady { assert e.during(Moment.at(11.0), sample()) == e }
+    }
 }

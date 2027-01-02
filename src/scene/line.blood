@@ -48,7 +48,7 @@ pub fn line_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, m
         cap: props.word("line-cap", "butt"),
         join: props.word("line-join", "miter"),
         dashed: props.has("line-dasharray"),
-        even: if (props.has("line-dasharray") || props.has("line-pattern")) && whole != shot.cam.zoom { Props.new(l, bloodmap.style.Moment { zoom: whole, ..w.moment(shot.cam) }, w.nowhere).dial("line-width", 1.0) } else { props.dial("line-width", 1.0) },
+        even: if (props.has("line-dasharray") || props.has("line-pattern")) && whole != shot.cam.zoom { w.dial_at(l, "line-width", whole, shot.cam, 1.0) } else { props.dial("line-width", 1.0) },
         grown: std.f64.exp2(shot.cam.zoom - whole),
     }
     let sheets = w.plots(l, props, "line", shot)
