@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Version
-      placeholder: 0.5.0, or the commit
+      placeholder: 1.2.3, or the commit
     validations:
       required: true
   - type: input
