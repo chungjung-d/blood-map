@@ -53,7 +53,9 @@ const CITIES = {
   London: { center: [-0.105, 51.508], zoom: 12.8, bearing: 8, pitch: 50 },
 }
 const sized = ({ zoom, ...view }) => ({ ...view, zoom: narrow ? zoom - 0.9 : zoom })
-const hero = new Live($('city'), { style: 'arteries.json', ...sized(CITIES.Seoul) })
+/** The map of the first screen. Each gets a place of its own in there, for the next one to be drawn behind it. */
+const stand = (gpu, view) => { const box = el('div'); $('city').prepend(box); return new Live(box, { style: 'arteries.json', ...view, gpu }) }
+let hero = stand(true, sized(CITIES.Seoul))
 let city = 'Seoul'
 
 const flood = () => {
@@ -76,26 +78,126 @@ const tell = () => {
   $('scale').lastChild.textContent = length < 1000 ? `${length} m` : `${length / 1000} km`
 }
 const brief = ms => `${Math.max(Math.round(ms), 1)} ms`
-// What a graphics card does after it was told is not counted.
-hero.onpicture = ({ took }) => { if (!hero.waiting) $('live').textContent = hero.gpu ? `This picture of ${city} took ${brief(took)} to lay out for your graphics card.` : `Your processor just drew this picture of ${city} in ${brief(took)}.` }
-hero.ontrouble = () => { $('live').textContent = `This picture of Seoul was drawn by it. The live map could not start here.`; $('hero').classList.remove('waits') }
+const say = text => { $('live').textContent = text }
+const failed = () => { say('This picture of Seoul was drawn by it. The live map could not start here.'); $('by').hidden = true; $('hero').classList.remove('waits') }
+
+// Nobody sees from a picture that stands still what draws it. So the map turns a little, and the pictures that come are
+// counted next to those that the screen asks for, which is all that it could show.
+const TURN = 7000
+/** Pictures a second that the screen shows: the most it was seen to ask for. A page that is held up asks for fewer, which must
+ * not make the map look better. */
+let screen = 0
+let turning
+function halt() {
+  turning?.end()
+  turning = undefined
+}
+/** Turns the map and says how well that went. Whoever takes hold of the map ends it. */
+function turn() {
+  halt()
+  const { map } = hero
+  if (still.matches || !map?.cam || document.hidden) return rest()
+  const pictures = [], asked = []
+  let rough = false, going = true
+  const count = () => {
+    pictures.push(performance.now())
+    // Where pictures take long there are fewer pixels in them while the map moves.
+    rough ||= map.canvas.width < map.canvas.clientWidth * devicePixelRatio * 0.95
+  }
+  const ask = () => { if (going) { asked.push(performance.now()); requestAnimationFrame(ask) } }
+  /** Pictures a second since `since`, and how many the screen shows. */
+  const rate = since => {
+    const of = asked.filter(t => t > since)
+    if (of.length > 1) screen = Math.max(screen, ((of.length - 1) * 1000) / (of.at(-1) - of[0]))
+    return [(pictures.filter(t => t > since).length * 1000) / (performance.now() - since), screen].map(Math.round)
+  }
+  const show = ([n, of]) => { $('count').textContent = Math.min(n, of); $('of').textContent = `of ${of} pictures a second` }
+  map.addEventListener('picture', count)
+  ask()
+  const began = performance.now()
+  const often = setInterval(() => { if (performance.now() - began > 900) show(rate(performance.now() - 800)) }, 300)
+  const done = setTimeout(() => { const all = rate(began + 400); halt(); show(all); rest(rough) }, TURN)
+  turning = { end() { going = false; clearInterval(often); clearTimeout(done); map.removeEventListener('picture', count); $('hero').classList.remove('turns') } }
+  $('hero').classList.add('turns')
+  say(hero.gpu ? 'Your graphics card draws this.' : 'Only your processor draws this now.')
+  map.easeTo({ bearing: map.view.bearing + 32 }, TURN)
+}
+let tried = false // whether somebody has done without the graphics card
+function rest(rough) {
+  const less = rough ? ' It took fewer pixels while it moved.' : ''
+  if (hero.gpu) say(tried ? `Your graphics card draws this.${less}` : `Your graphics card draws this. Now try it without.${less}`)
+  else say(`${$('gpu').disabled ? 'There is no graphics card for this page, so your' : 'Your'} processor draws this by itself.${less}`)
+}
+for (const what of ['pointerdown', 'keydown']) $('city').addEventListener(what, () => { if (turning) { halt(); rest() } })
+document.addEventListener('visibilitychange', () => { if (document.hidden && turning) { halt(); rest() } })
+
+/** Hears what the map in front says. */
+function heed(live) {
+  live.ontrouble = failed
+  live.map.addEventListener('move', tell)
+}
+/** Whether a graphics card draws the map, as far as it said so. */
+function by() {
+  const want = hero.options.gpu
+  if (want && hero.gpu === false) $('gpu').disabled = true
+  for (const [id, is] of [['gpu', hero.gpu], ['cpu', !hero.gpu]]) $(id).setAttribute('aria-pressed', !!is)
+  $('by').hidden = false
+}
+let wanted = true // whether the graphics card was last asked for
+/** Has the same view drawn with or without the graphics card. What is there stays until the other one is complete. */
+async function redraw(gpu) {
+  wanted = gpu
+  if (!hero.map) return
+  const mine = (go.last = {})
+  if (hero.options.gpu === gpu) { by(); return turn() }
+  tried ||= !gpu
+  halt()
+  say(gpu ? 'Starting it with your graphics card …' : 'Starting it without your graphics card …')
+  for (const id of ['gpu', 'cpu']) $(id).setAttribute('aria-pressed', (id === 'gpu') === gpu)
+  const old = hero, next = stand(gpu, old.map.view)
+  let trouble
+  next.ontrouble = () => (trouble = true)
+  next.start()
+  await Promise.race([next.map.ready, new Promise(ok => setTimeout(ok, 15000))]).catch(() => (trouble = true))
+  if (!trouble) await next.full()
+  // Something else was asked for meanwhile.
+  if (go.last !== mine || trouble) {
+    next.map.remove()
+    next.box.remove()
+    if (trouble && go.last === mine) { wanted = hero.options.gpu; by(); say('That could not be done here.') }
+    return
+  }
+  hero = next
+  heed(next)
+  next.map.jumpTo(old.map.view)
+  old.map.remove()
+  old.box.remove()
+  by()
+  turn()
+}
+$('gpu').onclick = () => redraw(true)
+$('cpu').onclick = () => redraw(false)
 
 async function go(name) {
-  for (const b of $('cities').children) b.setAttribute('aria-pressed', b.textContent === name)
+  for (const b of $('cities').children) b.setAttribute('aria-pressed', b.textContent === (name ?? city))
   const mine = (go.last = {})
-  const map = hero.start()
-  if (name) { $('hero').classList.add('waits'); $('live').textContent = `Drawing ${name} …` }
+  halt()
+  const first = !hero.map, map = hero.start()
+  if (first) heed(hero)
+  if (name) { $('hero').classList.add('waits'); say(`Drawing ${name} …`) }
   await map.ready
   if (name) { city = name; hero.waiting = true; map.jumpTo(sized(CITIES[name])) }
   await hero.full()
   if (go.last !== mine) return
   flood()
   tell()
+  by()
+  if (wanted === hero.options.gpu) turn()
+  else redraw(wanted)
 }
 for (const name of Object.keys(CITIES)) $('cities').append(el('button', { type: 'button', textContent: name, onclick: () => go(name) }))
-$('cities').firstChild.setAttribute('aria-pressed', 'true')
-go().then(() => { $('cities').firstChild.setAttribute('aria-pressed', 'true'); hero.map?.addEventListener('move', tell) })
-near($('hero'), '0px', seen => $('hero').classList.toggle('away', !seen))
+go().catch(failed)
+near($('hero'), '-8px', seen => { $('hero').classList.toggle('away', !seen); if (!seen && turning) { halt(); rest() } })
 
 // ——— The race ———
 
@@ -132,7 +234,7 @@ const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with 
 const TIMES = {
   b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[17.4, 65.2, 182], [28.2, 106, 231], [56.3, 204, 327], [9.6, 58.6, 133], [29.1, 90.7, 166], [66.9, 172, 271]] },
   b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[45.6, 143, 452], [71.9, 227, 582], [146, 483, 834], [21.4, 148, 317], [66.8, 186, 400], [157, 387, 669]] },
-  bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro, with all names chosen anew for every picture. On a page names stay for a while, and there GL JS is quicker on the maps of Seoul, too.', rows: [[1.17, 1.2], [1.61, 1.66], [3.79, 3.85], [0.43, 0.29], [0.57, 0.33], [1.52, 0.48]] },
+  bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro, with all names chosen anew for every picture. On a page names stay for a while, and there GL JS is quicker on the maps of Seoul, too. blood-map has changed since this was measured on 2 January 2027.', rows: [[1.17, 1.2], [1.61, 1.66], [3.79, 3.85], [0.43, 0.29], [0.57, 0.33], [1.52, 0.48]] },
 }
 const ms = (x, digits) => `${x < 100 ? x.toFixed(digits) : x} ms`
 const chart = id => {
@@ -257,7 +359,7 @@ tabs($('shows'), id => put(Object.keys(SHOWS)[id.slice(5)]))
 near(document.querySelector('.stage'), '200px', yes => {
   if (yes) put(shown ?? 'Buildings')
   // Two maps at once are a lot for a phone: the one out of sight keeps only its picture.
-  if (narrow) { if (yes) hero.stop(); else { trial.stop(); shown = undefined } }
+  if (narrow) { if (yes) { halt(); hero.stop() } else { trial.stop(); shown = undefined } }
 })
 $('in').onclick = () => trial.map?.zoomBy(1)
 $('out').onclick = () => trial.map?.zoomBy(-1)
