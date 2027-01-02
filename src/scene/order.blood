@@ -471,35 +471,31 @@ priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
 }
 
 priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
-    if w.is_aloft(l) || !["line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-dasharray"].all({ k => props.is_shared(k) }) { return false }
+    if w.is_aloft(l) { return false }
     let zoom = shot.cam.zoom
+    let level = std.f64.floor(zoom)
     let patterned = props.has("line-pattern")
     if patterned && w.sprite.is_none() { return true }
+    // Dashes and pictures are measured in the width at the whole zoom level below, and grow with the map from there.
+    let grown = std.f64.exp2(zoom - level)
+    let dashed = props.has("line-dasharray")
+    let even = if (dashed || patterned) && level != zoom { w.dial_at(l, "line-width", level, shot.cam, 1.0) } else { props.dial("line-width", 1.0) }
+    let shared = if dashed { dashes_of(props, 0, w.nowhere) } else { [] }
+    // Whether how lines end, meet and have dashes differs from one to the next, so that the table has to say it.
+    let own = !["line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-dasharray"].all({ k => props.is_shared(k) }) || (dashed && !even.is_fixed()) || shared.len() > 8
+    let room = if !dashed { 0 } else if props.is_shared("line-dasharray") { shared.len() } else { MOST_DASHES }
     let ramped = props.has("line-gradient")
     let tint = props.tint("line-color", bloodmap.color.BLACK)
     let opacity = props.dial("line-opacity", 1.0)
     let (width, gap, offset, blur) = (props.dial("line-width", 1.0), props.dial("line-gap-width", 0.0), props.dial("line-offset", 0.0), props.dial("line-blur", 0.0))
-    let fixed = !patterned && tint.is_fixed() && opacity.is_fixed() && width.is_fixed() && gap.is_fixed() && offset.is_fixed() && blur.is_fixed()
+    let fixed = !own && !patterned && tint.is_fixed() && opacity.is_fixed() && width.is_fixed() && gap.is_fixed() && offset.is_fixed() && blur.is_fixed()
     if fixed && ((!ramped && tint.fixed.a <= 0.0) || opacity.fixed <= 0.0 || width.fixed <= 0.0) { return true }
-    // Dashes and pictures are measured in the width at the whole zoom level below, and grow with the map from there.
-    let level = std.f64.floor(zoom)
-    let grown = std.f64.exp2(zoom - level)
-    let dashed = props.has("line-dasharray")
-    let even = if (dashed || patterned) && level != zoom { w.dial_at(l, "line-width", level, shot.cam, 1.0) } else { props.dial("line-width", 1.0) }
-    if dashed && !even.is_fixed() { return false }
-    let dash: Vec<f64> = if dashed { [d * even.fixed * grown for d in props.nums("line-dasharray", 0, w.nowhere)] } else { [] }
-    if dash.len() % 2 == 1 { dash.append_copy(dash.clone()) }
-    if dash.len() > 8 { return false }
-    let all = 0.0
-    let on = 0.0
-    for i in 0..dash.len() {
-        all += dash[i]
-        if i % 2 == 0 { on += dash[i] }
-    }
+    let dash: Vec<f64> = if own { [] } else { [d * even.fixed * grown for d in shared] }
+    let (all, on) = round_of(dash)
     if on >= all { dash.clear() }
     let whole = w.is_whole(l)
     let r = Ruler { wide: 0.0 }
-    let looks = w.looks_of(l, props, "line", !fixed, ["line-color", "line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur", "line-pattern"], shot)
+    let looks = w.looks_of(l, props, "line", !fixed, ["line-color", "line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur", "line-pattern", "line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-dasharray"], shot)
     if patterned {
         looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition
         looks.worn.zoom = zoom
@@ -515,7 +511,8 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
         }, { src, ids, _, _, mut t =>
             for id in ids {
                 let f = id.to_u64()
-                let c = tint.at(zoom, f, src)
+                // What has colours along its way has no other.
+                let c = if ramped { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { tint.at(zoom, f, src) }
                 let o = opacity.at(zoom, f, src)
                 let i: Option<Icon> = if patterned { w.icon(props.names("line-pattern", f, src)) } else { .None }
                 let bare = patterned && i.is_none() && !props.names("line-pattern", f, src).is_empty()
@@ -527,6 +524,15 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
                     let n = t.len()
                     t[n - 4] = if i is .Some(i) { (i.src.h / std.f64.max(even.at(level, f, src) * grown, 1.0e-6)).to_f32() } else { 0.0 }
                 }
+                if own {
+                    let dash = if dashed { [d * even.at(level, f, src) for d in dashes_of(props, f, src)] } else { [] }
+                    dash.truncate(room)
+                    let (all, on) = round_of(dash)
+                    if on >= all { dash.clear() }
+                    put_ends(mut t, props, f, src, !dash.is_empty())
+                    put_four(mut t, dash.len().to_f64(), all, if all > 0.0 { on / all } else { 1.0 }, 0.0)
+                    for i in 0..(room + 3) / 4 * 4 { t.push(if i < dash.len() { dash[i].to_f32() } else { 0.0 }) }
+                }
             }
         })
         if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
@@ -534,22 +540,15 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     if pieces.is_empty() { return true }
     let opaque = opacity.is_fixed() && opacity.fixed >= 1.0 && (!tint.is_fixed() || tint.fixed.a >= 1.0)
     let bare = gap.is_fixed() && gap.fixed <= 0.0 && blur.is_fixed() && blur.fixed <= 0.0 && offset.is_fixed() && offset.fixed == 0.0
-    let program = if patterned || ramped || shot.above || !opaque || !bare { bloodmap.card.PROGRAM_LINE } else if dash.is_empty() { bloodmap.card.PROGRAM_PLAIN_LINE } else if dash.len() == 2 && props.text("line-cap", "butt", 0, w.nowhere) != "round" { bloodmap.card.PROGRAM_DASHED_LINE } else { bloodmap.card.PROGRAM_LINE }
+    let program = if own { bloodmap.card.PROGRAM_OWN_LINE } else if patterned || ramped || shot.above || !opaque || !bare { bloodmap.card.PROGRAM_LINE } else if dash.is_empty() { bloodmap.card.PROGRAM_PLAIN_LINE } else if dash.len() == 2 && props.text("line-cap", "butt", 0, w.nowhere) != "round" { bloodmap.card.PROGRAM_DASHED_LINE } else { bloodmap.card.PROGRAM_LINE }
     let set = out.here()
-    out.four(if fixed { 0.0 } else if patterned { 4.0 } else { 2.0 }, 0.0, if fixed { -1.0 } else { 1.0 }, if patterned { 1.0 } else if ramped { 2.0 } else { 0.0 })
+    let plainly = if patterned { 4.0 } else { 2.0 }
+    out.four(if fixed { 0.0 } else if own { plainly + 2.0 + ((room + 3) / 4).to_f64() } else { plainly }, 0.0, if fixed { -1.0 } else { 1.0 }, if patterned { 1.0 } else if ramped { 2.0 } else { 0.0 })
     out.ink(if ramped { bloodmap.color.Rgba { r: 1.0, g: 1.0, b: 1.0, a: opacity.fixed } } else { faded(tint.fixed, opacity.fixed) })
     out.four(width.fixed, gap.fixed, offset.fixed, blur.fixed)
-    out.four(match props.text("line-cap", "butt", 0, w.nowhere) {
-        // Dashes stay as long as they are asked to be.
-        "square" if dash.is_empty() => 1.0
-        "round" => 2.0
-        _ => 0.0
-    }, match props.text("line-join", "miter", 0, w.nowhere) {
-        "bevel" => 1.0
-        "round" => 2.0
-        _ => 0.0
-    }, props.num("line-miter-limit", 2.0, 0, w.nowhere), props.num("line-round-limit", 1.05, 0, w.nowhere))
+    put_ends(mut out.floats, props, 0, w.nowhere, !dash.is_empty())
     out.four(dash.len().to_f64(), all, if all > 0.0 { on / all } else { 1.0 }, 0.0)
+    if own { dash = [grown, plainly] }
     while dash.len() < 8 { dash.push(0.0) }
     out.four(dash[0], dash[1], dash[2], dash[3])
     out.four(dash[4], dash[5], dash[6], dash[7])
@@ -561,6 +560,55 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     }
     for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
     true
+}
+
+/// So many lengths of dashes and gaps there are for a line at most, where each has its own.
+const MOST_DASHES: u64 = 32
+
+/// The lengths of the dashes and gaps of feature `f`, in widths of the line. None of these gaps is empty. When the last one is a
+/// dash it goes on with the first. Dashes without a length only show when their ends are round. Others end before they begin, so
+/// that not even a soft edge is left of them.
+priv fn dashes_of(props: Props, f: u64, src: bloodmap.tile.Layer) -> Vec<f64> {
+    let all = props.nums("line-dasharray", f, src)
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i < all.len() {
+        if i % 2 == 1 && all[i] <= 0.0 {
+            if i + 1 < all.len() { out[out.len() - 1] += all[i + 1] }
+            i += 2
+            continue
+        }
+        if i % 2 == 0 && all[i] <= 0.0 && i + 1 < all.len() && props.text("line-cap", "butt", f, src) != "round" {
+            out.push(-1.0)
+            all[i + 1] += 1.0
+        } else { out.push(all[i]) }
+        i += 1
+    }
+    out
+}
+
+/// How long all dashes and gaps are together, and how long the dashes.
+priv fn round_of(dash: Vec<f64>) -> (f64, f64) {
+    let (all, on): (f64, f64) = (0.0, 0.0)
+    for i in 0..dash.len() {
+        all += dash[i]
+        if i % 2 == 0 { on += std.f64.max(dash[i], 0.0) }
+    }
+    (all, on)
+}
+
+/// How feature `f` ends and meets others, as numbers, and the limits for the latter.
+priv fn put_ends(mut floats: Vec<f32>, props: Props, f: u64, src: bloodmap.tile.Layer, dashed: bool) {
+    put_four(mut floats, match props.text("line-cap", "butt", f, src) {
+        // Dashes stay as long as they are asked to be.
+        "square" if !dashed => 1.0
+        "round" => 2.0
+        _ => 0.0
+    }, match props.text("line-join", "miter", f, src) {
+        "bevel" => 1.0
+        "round" => 2.0
+        _ => 0.0
+    }, props.num("line-miter-limit", 2.0, f, src), props.num("line-round-limit", 1.05, f, src))
 }
 
 /// How many equal parts the colours along a line are looked at in, and how often those get halved where they have to be.
@@ -721,6 +769,8 @@ test "lines are drawn with the quickest program that knows enough" {
         ("", bloodmap.card.PROGRAM_PLAIN_LINE), ("\"line-width\":[\"get\",\"n\"],\"line-color\":[\"get\",\"c\"]", bloodmap.card.PROGRAM_PLAIN_LINE),
         ("\"line-dasharray\":[2,1]", bloodmap.card.PROGRAM_DASHED_LINE), ("\"line-dasharray\":[2,1,1,1]", bloodmap.card.PROGRAM_LINE),
         ("\"line-opacity\":0.5", bloodmap.card.PROGRAM_LINE), ("\"line-color\":\"#f008\"", bloodmap.card.PROGRAM_LINE),
+        ("\"line-dasharray\":[2,1],\"line-width\":[\"get\",\"n\"]", bloodmap.card.PROGRAM_OWN_LINE), ("\"line-dasharray\":[2,1,1,1,3,1,1,1,1,1]", bloodmap.card.PROGRAM_OWN_LINE),
+        ("\"line-dasharray\":[\"case\",[\"has\",\"n\"],[\"literal\",[2,1]],[\"literal\",[1,1]]],\"line-gradient\":[\"step\",[\"line-progress\"],\"red\",0.5,\"blue\"]", bloodmap.card.PROGRAM_OWN_LINE),
         ("\"line-blur\":2", bloodmap.card.PROGRAM_LINE), ("\"line-gap-width\":2", bloodmap.card.PROGRAM_LINE), ("\"line-offset\":2", bloodmap.card.PROGRAM_LINE),
     ] {
         let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"line","source":"g","paint":{PAINT}}]}"##.replace("PAINT", paint))) catch { _ => fail std.Malformed { at: 0 } }
@@ -728,6 +778,21 @@ test "lines are drawn with the quickest program that knows enough" {
         w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Feature\",\"properties\":{\"n\":3,\"c\":\"red\"},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[[0,0],[0.01,0],[0.01,0.01]]}}")?))
         let (stock, out) = (Stock.new(), bloodmap.card.Orders.new())
         provide { std.tasks.Tasks.Deterministic } { w.order(Camera { lng: 0.0, lat: 0.0, zoom: 12.0, width: 200, height: 200 }, bloodmap.color.CLEAR, mut stock, mut out) }
-        assert used(out) == [program]
+        assert used(out) == [program] && out.rest.is_empty()
+        // What the colours along a line are multiplied by is white, whatever the table has as well.
+        if paint.contains("gradient") { assert out.loads.any({ t => t.layout == bloodmap.card.LAYOUT_TABLE && t.floats[0..4] == [1.0f32, 1.0, 1.0, 1.0] }) }
+    }
+}
+
+test "no gap between dashes is empty, and dashes without a length only show with round ends" {
+    let nowhere = bloodmap.tile.Layer.new("", 4096.0)
+    let tries: Vec<(str, str, Vec<f64>)> = [
+        ("butt", "[1,0]", [1.0]), ("butt", "[1,0,1,1]", [2.0, 1.0]), ("butt", "[1,1,1,0]", [1.0, 1.0, 1.0]), ("round", "[0,2]", [0.0, 2.0]),
+        ("butt", "[0,2]", [-1.0, 3.0]), ("butt", "[1,1,0,2]", [1.0, 1.0, -1.0, 3.0]), ("butt", "[2,1,3]", [2.0, 1.0, 3.0]),
+    ]
+    for (cap, given, all) in tries {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{},"layers":[{"id":"l","type":"line","source":"s","layout":{"line-cap":"CAP"},"paint":{"line-dasharray":DASH}}]}"##.replace("CAP", cap).replace("DASH", given))) catch { _ => fail std.Malformed { at: 0 } }
+        let dash = dashes_of(Props.new(style.layers[0], bloodmap.style.Moment { zoom: 0.0, pitch: 0.0, bearing: 0.0, state: Map.new(), now: 0.0 }, nowhere), 0, nowhere)
+        assert dash == all && round_of(dash).1 <= round_of(dash).0
     }
 }

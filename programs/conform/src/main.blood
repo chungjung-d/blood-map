@@ -269,7 +269,8 @@ priv fn run(dir: str, paths: Paths) -> Verdict needs { bloodmap.host.Files, std.
         return if wrong.is_empty() { .Off(0.0) } else { .Broken(wrong) }
     }
     if !paths.orders.is_empty() {
-        let _ = try std.sys.Fs.write(paths.orders, orders_file(e.world, cam))
+        let .Some(orders) = orders_file(e.world, cam) else { return .Broken("the card cannot draw all of it") }
+        let _ = try std.sys.Fs.write(paths.orders, orders)
         return .Skipped("saved")
     }
     let f = bloodmap.gfx.Frame.none()

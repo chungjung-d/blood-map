@@ -4,10 +4,12 @@ namespace bloodmap.conform
 
 /// The orders for `w` as one file: how large the picture is, how many things there are to keep, how many orders and how
 /// many numbers, those, and for everything to keep its ten facts and what it consists of. All of it in words, low byte first.
-priv fn orders_file(w: bloodmap.scene.World, cam: bloodmap.scene.Camera) -> Vec<u8> needs { std.tasks.Tasks } {
+/// Nothing if the card would have to have a part of it drawn for it, except to count how often pixels are painted.
+priv fn orders_file(w: bloodmap.scene.World, cam: bloodmap.scene.Camera) -> Option<Vec<u8>> needs { std.tasks.Tasks } {
     let stock = bloodmap.scene.Stock.new()
     let orders = bloodmap.card.Orders.new()
     w.order(cam, bloodmap.color.CLEAR, mut stock, mut orders)
+    if !orders.rest.is_empty() && !w.marks.overdraw { return .None }
     for (id, list) in move std.mem.take(mut orders.rest) {
         let f = bloodmap.soft.picture(list, w.assets)
         orders.loads.push(bloodmap.card.picture_load(id, f.width, f.height, f.px))
@@ -23,7 +25,7 @@ priv fn orders_file(w: bloodmap.scene.World, cam: bloodmap.scene.Camera) -> Vec<
         for v in l.index { word(v, mut out) }
         for v in l.floats { word(bits_of(v), mut out) }
     }
-    out
+    .Some(out)
 }
 
 priv fn word(v: u32, mut out: Vec<u8>) { for s in [0u32, 8, 16, 24] { out.push(((v >> s) & 255).to_u8()) } }
