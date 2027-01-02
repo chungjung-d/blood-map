@@ -1,6 +1,6 @@
 Package {
     name: "bloodmap.conform"
-    version: "0.6.0"
+    version: "0.7.0"
     entry: "bloodmap.conform.main"
     deps: [
         Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },

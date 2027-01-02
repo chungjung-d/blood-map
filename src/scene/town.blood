@@ -1,0 +1,200 @@
+/// Buildings in the order of where they are, so that a picture only takes those that can be seen of many.
+///
+/// The card keeps the shapes of a tile as they are and works on all of them, also where the view has a small part of it. Data
+/// that comes in one piece may reach far beyond. So buildings that are next to each other come after each other in the
+/// shapes, and what is in view are a few stretches of these.
+namespace bloodmap.scene
+
+/// One polygon of a feature: its rings among the parts of the tile, the outer one first.
+@derive(Copy)
+struct Lot { feature: u32, from: u32, to: u32 }
+
+/// Lots next to each other: the ground they are on, and where their walls and roofs end among those of all.
+@derive(Copy)
+struct Quarter { ground: bloodmap.tile.Box2, walls: u32, roofs: u32 }
+
+/// The buildings of a tile for one layer, and how many metres high the highest is.
+struct Town { lots: Vec<Lot>, quarters: Vec<Quarter>, top: f64 }
+
+/// A stretch of both shapes: the first wall and how many, and the same for the corners of roofs.
+@derive(Copy, Eq, Show)
+struct Street { wall: u32, walls: u32, roof: u32, roofs: u32 }
+
+/// Points to a quarter. The card takes about as long for them as for being told to draw something else.
+const QUARTER_POINTS: u64 = 1024
+
+/// So many quarters that nobody sees are drawn rather than skipped.
+const SKIPPED_QUARTERS: u64 = 2
+
+/// The polygons of the features `ids`, those that are close to each other one after the other if there are many.
+fn lots_of(src: bloodmap.tile.Layer, ids: Vec<u32>) -> Vec<Lot> {
+    let lots: Vec<Lot> = []
+    let points: u64 = 0
+    let all = bloodmap.tile.Box2.empty()
+    for f in ids {
+        for (from, to) in polygons_of(src, f.to_u64()) {
+            lots.push(Lot { feature: f, from: from.to_u32(), to: to.to_u32() })
+            points += src.parts[to] - src.parts[from]
+            if src.parts[from] < src.parts[from + 1] { all = all.with(src.pts[src.parts[from]]) }
+        }
+    }
+    if points <= QUARTER_POINTS * 2 { return lots }
+    let side = std.f64.max(std.f64.max(all.x1 - all.x0, all.y1 - all.y0), 1.0e-9)
+    let keys: Vec<(u32, u32)> = []
+    for i in 0..lots.len() {
+        let at = src.parts[lots[i].from.to_u64()]
+        let p = if at < src.parts[lots[i].from.to_u64() + 1] { src.pts[at] } else { all.middle() }
+        keys.push((hilbert((p.x - all.x0) / side, (p.y - all.y0) / side), i.to_u32()))
+    }
+    // Those in the same place stay as they were.
+    keys.sort_by_key({ k => (k.0.to_u64() << 32) | k.1.to_u64() })
+    [lots[k.1.to_u64()] for k in keys]
+}
+
+/// How far along a line that visits all of a square without a jump the place `(x, y)` of it is, as Hilbert drew it.
+fn hilbert(x: f64, y: f64) -> u32 {
+    let (u, v) = (std.f64.clamp(x * 32768.0, 0.0, 32767.0).to_u32(), std.f64.clamp(y * 32768.0, 0.0, 32767.0).to_u32())
+    let out: u32 = 0
+    let s: u32 = 16384
+    while s > 0 {
+        let (right, down) = (u & s != 0, v & s != 0)
+        out += s * s * (if right { if down { 2 } else { 3 } } else if down { 1 } else { 0 })
+        // Each quarter of the square has the line turned its own way.
+        if !down {
+            if right {
+                u = s - 1 - (u & (s - 1))
+                v = s - 1 - (v & (s - 1))
+            }
+            std.mem.swap(mut u, mut v)
+        }
+        s /= 2
+    }
+    out
+}
+
+/// The stretches of both shapes that may be in the picture, and whether all of them is on `clip`, the part of the tile to
+/// draw. `rig` says how the tile stands in the picture, which is `width` by `height` pixels.
+fn Town.in_view(t: Town, rig: Rig, clip: bloodmap.tile.Box2, width: f64, height: f64) -> (Vec<Street>, bool) {
+    let out: Vec<Street> = []
+    let (wall, roof): (u32, u32) = (0, 0)
+    let skipped = SKIPPED_QUARTERS + 1
+    let open = true
+    // What was skipped for now comes along if something follows soon.
+    let waits = true
+    for q in t.quarters {
+        let inside = clip.has(q.ground)
+        if q.ground.meets(clip) && rig.shows(q.ground, t.top, width, height) {
+            if skipped > SKIPPED_QUARTERS || out.is_empty() { out.push(Street { wall, walls: 0, roof, roofs: 0 }) } else { open = open && waits }
+            open = open && inside
+            waits = true
+            let s = out[out.len() - 1]
+            out[out.len() - 1] = Street { walls: q.walls - s.wall, roofs: q.roofs - s.roof, ..s }
+            skipped = 0
+        } else {
+            skipped += 1
+            waits = waits && inside
+        }
+        wall = q.walls
+        roof = q.roofs
+    }
+    (out, open)
+}
+
+/// Whether `b` has all of `a`, and not just the edge of it.
+priv fn bloodmap.tile.Box2.has(b: bloodmap.tile.Box2, a: bloodmap.tile.Box2) -> bool { a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 < b.x1 && a.y1 < b.y1 }
+
+/// Both shapes as they are.
+fn Town.whole(t: Town) -> Vec<Street> {
+    if t.quarters.is_empty() { return [] }
+    let end = t.quarters[t.quarters.len() - 1]
+    [Street { wall: 0, walls: end.walls, roof: 0, roofs: end.roofs }]
+}
+
+/// Whether something on the ground `b` that is up to `top` metres high may be in a picture of `width` by `height` pixels.
+priv fn Rig.shows(r: Rig, b: bloodmap.tile.Box2, top: f64, width: f64, height: f64) -> bool {
+    // How many of the eight corners are beyond each edge, and behind the camera.
+    let (left, right, above, below, behind): (u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0)
+    for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+        let m = r.mat
+        for up in [0.0f64, top] {
+            let (u, v, far) = (m.a * x + m.b * y + m.c + r.rise.0 * up, m.d * x + m.e * y + m.f + r.rise.1 * up, m.g * x + m.h * y + m.i + r.rise.2 * up)
+            if u < 0.0 { left += 1 }
+            if u > width * far { right += 1 }
+            if v < 0.0 { above += 1 }
+            if v > height * far { below += 1 }
+            if far <= 0.0 { behind += 1 }
+        }
+    }
+    left < 8 && right < 8 && above < 8 && below < 8 && behind < 8
+}
+
+test "a line that visits all of a square without a jump" {
+    let seen: Set<u32> = Set.new()
+    let places: Vec<(u32, f64, f64)> = []
+    for i in 0..64u64 {
+        for j in 0..64u64 {
+            let (x, y) = ((i.to_f64() + 0.5) / 64.0, (j.to_f64() + 0.5) / 64.0)
+            let at = hilbert(x, y) / (512 * 512)
+            seen.insert(at)
+            places.push((at, x, y))
+        }
+    }
+    assert seen.len() == 64 * 64
+    places.sort_by_key({ p => p.0 })
+    for i in 1..places.len() { assert std.f64.abs(std.f64.abs(places[i].1 - places[i - 1].1) + std.f64.abs(places[i].2 - places[i - 1].2) - 1.0 / 64.0) < 1.0e-9 }
+}
+
+/// A tile with `side` by `side` buildings of 10 units, 40 from one to the next, in an order that says nothing of where they
+/// are.
+priv fn estate(side: u64) -> bloodmap.tile.Layer {
+    let l = bloodmap.tile.Layer.new("", 4096.0)
+    for k in 0..side * side {
+        let i = k * 7919 % (side * side)
+        let (x, y) = ((i % side).to_f64() * 40.0, (i / side).to_f64() * 40.0)
+        let bounds = bloodmap.tile.Box2.empty()
+        for (u, v) in [(0.0f64, 0.0f64), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)] {
+            let p = bloodmap.tile.Pt { x: x + u, y: y + v }
+            l.pts.push(p)
+            bounds = bounds.with(p)
+        }
+        l.parts.push(l.pts.len())
+        l.features.push(bloodmap.tile.Feature { id: 0.0, has_id: false, kind: .Polygon, tags: (0, 0), parts: (k, k + 1), bounds })
+    }
+    l
+}
+
+test "a picture of a few of many buildings has all of those and not many more" {
+    let src = estate(100)
+    let ids: Vec<u32> = [i.to_u32() for i in 0..src.features.len()]
+    let lots = lots_of(src, ids)
+    // Everything is there once.
+    let there: Vec<u32> = [l.feature for l in lots]
+    there.sort()
+    assert there == ids
+    let (walls, roofs, town) = town_shapes(src, lots.clone(), Kept { shape: 1, more: 2, ..NONE_KEPT }, Ruler { wide: 0.0 }, mut bloodmap.gfx.Ears.new())
+    assert walls.words.len() == 4 * 3 * 10000 && roofs.index.len() == 6 * 10000
+    town.top = 20.0
+    assert town.whole() == [Street { wall: 0, walls: 40000, roof: 0, roofs: 60000 }]
+    let everywhere = bloodmap.tile.Box2 { x0: -1.0, y0: -1.0, x1: 4097.0, y1: 4097.0 }
+    // From straight above, the corner of 400 by 300 units at 1000, 2000 fills a picture of 800 by 600 pixels.
+    let rig = Rig.new(bloodmap.gfx.Mat3 { a: 2.0, b: 0.0, c: -2000.0, d: 0.0, e: 2.0, f: -4000.0, g: 0.0, h: 0.0, i: 1.0 }, (0.0, -0.5, -0.001))
+    let (streets, open) = town.in_view(rig, everywhere, 800.0, 600.0)
+    assert open
+    let drawn: u64 = 0
+    for s in streets {
+        // Walls and roofs are those of the same buildings.
+        assert s.walls / 4 == s.roofs / 6 && s.wall / 4 == s.roof / 6
+        drawn += (s.walls / 4).to_u64()
+    }
+    for slot in 0..lots.len() {
+        let b = src.features[lots[slot].feature.to_u64()].bounds
+        let seen = b.x1 > 1000.0 && b.x0 < 1400.0 && b.y1 > 2000.0 && b.y0 < 2300.0
+        if seen { assert streets.any({ s => slot.to_u32() * 4 >= s.wall && slot.to_u32() * 4 < s.wall + s.walls }) }
+    }
+    assert drawn >= 80 && drawn < 3000
+    // From far away they are all there. Where the edge of what is to be drawn runs through some, pixels have to be looked at.
+    let (all, _) = town.in_view(Rig.new(bloodmap.gfx.Mat3 { a: 0.1, b: 0.0, c: 0.0, d: 0.0, e: 0.1, f: 0.0, g: 0.0, h: 0.0, i: 1.0 }, (0.0, -0.02, -0.001)), everywhere, 800.0, 600.0)
+    assert all == town.whole()
+    let (_, freely) = town.in_view(rig, bloodmap.tile.Box2 { x0: 1100.0, y0: 0.0, x1: 4097.0, y1: 4097.0 }, 800.0, 600.0)
+    assert !freely
+}

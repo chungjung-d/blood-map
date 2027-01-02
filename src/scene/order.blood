@@ -299,7 +299,8 @@ priv struct Looks {
 /// `keys` are the properties that the table of `l` is made of.
 priv fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
 
-/// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table.
+/// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table, which
+/// goes with the shape of that number.
 priv fn World.kept(
     w: World,
     s: Sheet,
@@ -310,7 +311,7 @@ priv fn World.kept(
     mut stock: Stock,
     mut out: bloodmap.card.Orders,
     shape: (bloodmap.tile.Layer, Vec<u32>, mut Kept, mut Stock, mut bloodmap.card.Orders) -> (),
-    wear: (bloodmap.tile.Layer, u64, mut Vec<f32>) -> (),
+    wear: (bloodmap.tile.Layer, Vec<u32>, u32, mut Stock, mut Vec<f32>) -> (),
 ) -> Kept {
     let .Some(t) = w.tiles.get_view(s.key) else { return NONE_KEPT }
     let src = t.layers[s.layer]
@@ -337,7 +338,7 @@ priv fn World.kept(
                 stock.left = .Some(left - std.num.min(points, left))
             } }
             if ids.is_empty() {
-                for id in [one.shape, one.more, one.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } }
+                stock.forget(one, mut out)
                 one = NONE_KEPT
             } else { shape(src, ids, mut one, mut stock, mut out) }
             one.made = level
@@ -345,7 +346,7 @@ priv fn World.kept(
         if looks.tabled && one.shape > 0 {
             if one.table == 0 { one.table = stock.press.number() }
             let table = bloodmap.card.Load { id: one.table, layout: bloodmap.card.LAYOUT_TABLE }
-            for i in ids { wear(src, i.to_u64(), mut table.floats) }
+            wear(src, ids, one.shape, mut stock, mut table.floats)
             out.loads.push(move table)
         }
         one.worn = looks.worn
@@ -411,20 +412,23 @@ priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
         r = Ruler.of(w.on(s), whole)
         let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
             k.shape = stock.again(k.shape)
-            out.loads.push(flat_shape(src, ids, k.shape, r, false, mut stock.ears))
+            out.loads.push(flat_shape(src, ids, k.shape, r, mut stock.ears))
             if lined {
                 k.more = stock.again(k.more)
                 out.loads.push(line_shape(src, ids, k.more, r))
             }
-        }, { src, f, mut t =>
-            let c = tint.at(looks.zoom, f, src)
-            let o = opacity.at(looks.zoom, f, src)
-            if patterned {
-                let i = w.icon(props.names("fill-pattern", f, src))
-                put_ink(mut t, icon_ink(i, c, o))
-                put_icon(mut t, i)
-            } else { put_ink(mut t, faded(c, o)) }
-            if lined { put_ink(mut t, faded(edge.at(looks.zoom, f, src), o)) }
+        }, { src, ids, _, _, mut t =>
+            for id in ids {
+                let f = id.to_u64()
+                let c = tint.at(looks.zoom, f, src)
+                let o = opacity.at(looks.zoom, f, src)
+                if patterned {
+                    let i = w.icon(props.names("fill-pattern", f, src))
+                    put_ink(mut t, icon_ink(i, c, o))
+                    put_icon(mut t, i)
+                } else { put_ink(mut t, faded(c, o)) }
+                if lined { put_ink(mut t, faded(edge.at(looks.zoom, f, src), o)) }
+            }
         })
         if one.shape > 0 { pieces.push((Piece { kept: one, own: own_part(s, r, shot, per, mut out) }, if lined { own_part(s, r, shot, 0.0, mut out) } else { 0 })) }
     }
@@ -493,18 +497,21 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
             let made = line_shape(src, ids, stock.again(k.shape), r)
             if made.words.is_empty() && k.shape > 0 { out.tell([bloodmap.card.ORDER_DROP, k.shape]) }
             k.shape = give(move made, mut out)
-        }, { src, f, mut t =>
-            let c = tint.at(zoom, f, src)
-            let o = opacity.at(zoom, f, src)
-            let i: Option<Icon> = if patterned { w.icon(props.names("line-pattern", f, src)) } else { .None }
-            let bare = patterned && i.is_none() && !props.names("line-pattern", f, src).is_empty()
-            put_ink(mut t, if i.is_some() { icon_ink(i, c, o) } else { faded(c, if bare { 0.0 } else { o }) })
-            put_four(mut t, width.at(zoom, f, src), gap.at(zoom, f, src), offset.at(zoom, f, src), blur.at(zoom, f, src))
-            if patterned {
-                put_icon(mut t, i)
-                // In place of its ratio how many texels go to a CSS pixel along the line: it is as high as the line is wide.
-                let n = t.len()
-                t[n - 4] = if i is .Some(i) { (i.src.h / std.f64.max(even.at(level, f, src) * grown, 1.0e-6)).to_f32() } else { 0.0 }
+        }, { src, ids, _, _, mut t =>
+            for id in ids {
+                let f = id.to_u64()
+                let c = tint.at(zoom, f, src)
+                let o = opacity.at(zoom, f, src)
+                let i: Option<Icon> = if patterned { w.icon(props.names("line-pattern", f, src)) } else { .None }
+                let bare = patterned && i.is_none() && !props.names("line-pattern", f, src).is_empty()
+                put_ink(mut t, if i.is_some() { icon_ink(i, c, o) } else { faded(c, if bare { 0.0 } else { o }) })
+                put_four(mut t, width.at(zoom, f, src), gap.at(zoom, f, src), offset.at(zoom, f, src), blur.at(zoom, f, src))
+                if patterned {
+                    put_icon(mut t, i)
+                    // In place of its ratio how many texels go to a CSS pixel along the line: it is as high as the line is wide.
+                    let n = t.len()
+                    t[n - 4] = if i is .Some(i) { (i.src.h / std.f64.max(even.at(level, f, src) * grown, 1.0e-6)).to_f32() } else { 0.0 }
+                }
             }
         })
         if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
@@ -608,24 +615,35 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
     let base = solid(how.color.fixed)
     let whole = w.is_whole(l)
     let r = Ruler { wide: 0.0 }
-    let pieces: Vec<Piece> = []
+    let pieces: Vec<(Piece, Vec<Street>, bool)> = []
     for s in w.plots(l, props, "fill-extrusion", shot) {
         r = Ruler.of(w.on(s), whole)
         if shot.stage.land is .Some(land) { looks.worn.ground = land.edition(w, s.fit, w.on(s).extent) }
         let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
             k.shape = stock.again(k.shape)
             k.more = stock.again(k.more)
-            out.loads.push(wall_shape(src, ids, k.shape, r))
-            out.loads.push(flat_shape(src, ids, k.more, r, true, mut stock.ears))
-        }, { src, f, mut t =>
-            let c = if fixed { base } else { solid(how.color.at(zoom, f, src)) }
-            let (top, foot) = (std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0))
-            for (from, _) in polygons_of(src, f) {
+            let (walls, roofs, town) = town_shapes(src, lots_of(src, ids), k, r, mut stock.ears)
+            out.loads.push(walls)
+            out.loads.push(roofs)
+            stock.towns.insert(k.shape, town)
+        }, { src, _, shape, mut stock, mut t =>
+            let .Some(town) = stock.towns.remove(shape) else { return }
+            town.top = 0.0
+            for lot in town.lots {
+                let f = lot.feature.to_u64()
+                let c = if fixed { base } else { solid(how.color.at(zoom, f, src)) }
+                let (top, foot) = (std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0))
+                town.top = std.f64.max(town.top, top)
                 put_four(mut t, c.r, c.g, c.b, 1.0)
-                put_four(mut t, top, foot, w.under(src.part(from), s.fit, shot.stage), if hilly && foot <= 0.0 { BASEMENT } else { 0.0 })
+                put_four(mut t, top, foot, w.under(src.part(lot.from.to_u64()), s.fit, shot.stage), if hilly && foot <= 0.0 { BASEMENT } else { 0.0 })
             }
+            stock.towns.insert(shape, move town)
         })
-        if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
+        if one.shape == 0 { continue }
+        let .Some(town) = stock.towns.get_view(one.shape) else { continue }
+        // How high the ground is under each of them is not known here.
+        let (all, open) = if hilly { (town.whole(), false) } else { town.in_view(rig_over(w, shot, s.fit, s.fit.clip), s.fit.clip, shot.width, shot.height) }
+        if !all.is_empty() { pieces.push((Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }, all, open)) }
     }
     if pieces.is_empty() { return true }
     layers.spread(mut stock.press, mut out)
@@ -644,11 +662,18 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
     let near = bloodmap.card.STATE_NEAREST
     let passes: Vec<u32> = if opacity < 1.0 { [near | bloodmap.card.STATE_DEEP | bloodmap.card.STATE_UNSEEN, near | bloodmap.card.STATE_BLEND | bloodmap.card.STATE_ONCE] } else { [near | bloodmap.card.STATE_DEEP] }
     for state in passes {
-        for program in [bloodmap.card.PROGRAM_LID, bloodmap.card.PROGRAM_WALL] {
+        for (program, walls, freely) in [(bloodmap.card.PROGRAM_LID, false, false), (bloodmap.card.PROGRAM_OPEN_LID, false, true), (bloodmap.card.PROGRAM_WALL, true, false), (bloodmap.card.PROGRAM_OPEN_WALL, true, true)] {
+            if pieces.all({ p => p.2 != freely }) { continue }
             // Roofs seen from below are behind walls.
-            let side = if program == bloodmap.card.PROGRAM_WALL { bloodmap.card.STATE_FRONT } else { 0 }
+            let side = if walls { bloodmap.card.STATE_FRONT } else { 0 }
             out.tell([bloodmap.card.ORDER_STATE, state | side, bloodmap.card.ORDER_USE, program, bloodmap.card.ORDER_SET, set, SETTINGS])
-            for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, if program == bloodmap.card.PROGRAM_LID { p.kept.more } else { p.kept.shape }, p.kept.table, p.own]) }
+            for (p, all, open) in pieces {
+                if open != freely { continue }
+                out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_TABLE, p.kept.table])
+                for s in all {
+                    if !walls { out.tell([bloodmap.card.ORDER_PART, p.kept.more, s.roof, s.roofs, p.own]) } else if s.walls > 0 { out.tell([bloodmap.card.ORDER_PART, p.kept.shape, s.wall, s.walls, p.own]) }
+                }
+            }
         }
     }
     true
