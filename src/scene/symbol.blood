@@ -245,6 +245,8 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
     w.lay_out(mut on, shown)
     if w.rehearsed is .Some(r) { if r.whole && w.is_as_before(r.basis, on, shown, true) { return Letters { ranges: [], groups: [], words: [] } } }
     let air = w.air(on)
+    // What nobody has looked at yet is asked for once somebody has.
+    let most: u64 = if w.rehearsed is .Some(r) { if r.late { 0 } else { std.u64.MAX } } else { std.u64.MAX }
     let found = std.tasks.par_map_dynamic(shown.view_of(), 1, { i =>
         let ranges: Set<GlyphRange> = Set.new()
         let groups: Set<Group> = Set.new()
@@ -253,7 +255,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
         if l.props.contains_str("text-field") {
             let own = w.guise_anew(l, on.cam)
             let d = w.desk(l, w.guise(l, on.cam) ?? own, on, air)
-            let wanted = if d.how.on_line { w.strand_wishes(l, d, w.strands(l, d)) } else { wishes(w, l, d) }
+            let wanted = if d.how.on_line { w.strand_wishes(l, d, w.strands(l, d, most)) } else { wishes(w, l, d) }
             let known = w.known(d, wanted)
             for i in 0..wanted.len() {
                 let wish = wanted[i]

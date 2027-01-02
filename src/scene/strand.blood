@@ -49,19 +49,23 @@ fn World.laying(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading {
 /// The zoom level that symbols on lines are laid out for on `place`.
 fn Desk.level(d: Desk, place: Place) -> f64 { if place.id.z >= d.deepest { std.f64.floor(d.cam.zoom) } else { place.id.z.to_f64() } }
 
+/// What the places on the lines of `place` are worked out for. A tile that stands in for finer ones keeps those that it had: to
+/// work them all out anew right when the map gets closer would make a picture late, and they are on their way out.
+priv fn Desk.laying_on(d: Desk, place: Place) -> Reading { Reading { zoom: d.level(place), ..d.laying } }
+
 /// Into how many pieces to a side what is on `place` is cut, as if it were tiles.
 priv fn Desk.cells(d: Desk, place: Place) -> f64 { std.f64.exp2(std.f64.max(std.f64.min(d.level(place), d.finest) - place.id.z.to_f64(), 0.0)) }
 
 /// The strands of place `p` of `d`, which are among `own` if they are not in the book.
 fn World.strands_at(w: World, d: Desk, own: Vec<Option<Strands>>, p: u64) -> Option<view Strands> from { w, own } {
     if own[p] is .Some(s) { return .Some(s) }
-    w.strands_of(d, d.places[p].key)
+    w.strands_of(d, d.places[p])
 }
 
-/// Those that are in the book for tile `key`, if they are still true.
-fn World.strands_of(w: World, d: Desk, key: str) -> Option<view Strands> from { w } {
-    let .Some(page) = w.page_of(d, key) else { return .None }
-    page.strands_for(d.laying)
+/// Those that are in the book for `place`, if they are still true.
+fn World.strands_of(w: World, d: Desk, place: Place) -> Option<view Strands> from { w } {
+    let .Some(page) = w.page_of(d, place.key) else { return .None }
+    page.strands_for(d.laying_on(place))
 }
 
 priv fn Page.strands_for(p: Page, laying: Reading) -> Option<view Strands> from { p } {
@@ -72,13 +76,35 @@ priv fn Page.strands_for(p: Page, laying: Reading) -> Option<view Strands> from 
 /// Whether the strand of `wish` is, or is going to be, in the book.
 fn World.is_bookish(w: World, own: Vec<Option<Strands>>, wish: Wish) -> bool { if own[wish.place.to_u64()] is .Some(s) { s.whole } else { true } }
 
-/// The strands of layer `l` that are not in the book, by place.
-fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Option<Strands>> { [if !d.how.on_line || w.strands_of(d, p.key).is_some() { .None } else { .Some(w.strands_on(l, d, p)) } for p in d.places] }
+/// The strands of layer `l` that are not in the book, by place. After `most` of these places there are no strands on the others.
+fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk, most: u64) -> Vec<Option<Strands>> {
+    let room = most
+    let out: Vec<Option<Strands>> = Vec.with_capacity(d.places.len())
+    for p in d.places {
+        if !d.how.on_line || w.strands_of(d, p).is_some() {
+            out.push(.None)
+            continue
+        }
+        out.push(.Some(if room > 0 { w.strands_on(l, d, p) } else { Strands { laying: UNSEEN, whole: false, all: [] } }))
+        room = std.num.max(room, 1) - 1
+    }
+    out
+}
 
-/// The lines that symbols of strand `n` of tile `key` are on, which are `own` if there are any.
-fn World.lines_of(w: World, d: Desk, key: str, n: u32, own: Vec<Path>) -> Option<view Vec<Path>> from { w, own } {
+/// What strands are for that nobody has looked for yet.
+const UNSEEN: Reading = Reading { zoom: -1.0 }
+
+/// How many of `all` were looked for, and whether there are any that were not.
+fn looked_for(all: Vec<Option<Strands>>) -> (u64, bool) {
+    let (n, more): (u64, bool) = (0, false)
+    for s in all { if s is .Some(s) { if s.laying == UNSEEN { more = true } else { n += 1 } } }
+    (n, more)
+}
+
+/// The lines that symbols of strand `n` of `place` are on, which are `own` if there are any.
+fn World.lines_of(w: World, d: Desk, place: Place, n: u32, own: Vec<Path>) -> Option<view Vec<Path>> from { w, own } {
     if !own.is_empty() { return .Some(own) }
-    let .Some(all) = w.strands_of(d, key) else { return .None }
+    let .Some(all) = w.strands_of(d, place) else { return .None }
     all.lines(n)
 }
 
@@ -86,7 +112,7 @@ priv fn Strands.lines(s: Strands, n: u32) -> Option<view Vec<Path>> from { s } {
 
 /// Finds the strands of layer `l` on `place`.
 priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Place) -> Strands {
-    let out = Strands { laying: d.laying, whole: true, all: [] }
+    let out = Strands { laying: d.laying_on(place), whole: true, all: [] }
     let .Some(tile) = w.tile_of(place) else { return out }
     let .Some(at) = source_layer(tile, l.source_layer) else { return out }
     let src = tile.layers[at]
@@ -359,6 +385,26 @@ test "labels are strung anew when their letters come" {
     }
 }
 
+test "a tile that stands in for finer ones keeps the places on its lines when the map gets closer" {
+    for (deepest, same) in [(5u64, true), (0, false)] {
+        let w = streets()?
+        w.style.sources[0].max_zoom = deepest
+        provide { std.tasks.Tasks.Deterministic } {
+            let kept: Vec<bool> = []
+            for zoom in [0.9f64, 1.1] {
+                let stage = w.stage(Camera { lng: 0.0, lat: 0.0, zoom, width: 900, height: 400 })
+                w.lay_out(mut stage, [0])
+                let l = w.style.layers[0]
+                let own = w.guise_anew(l, stage.cam)
+                let d = w.desk(l, w.guise(l, stage.cam) ?? own, stage, w.air(stage))
+                kept.push(w.strands(l, d, std.u64.MAX).all({ s => s.is_none() }))
+                w.rehearse(stage.cam)
+            }
+            assert kept == [false, same]
+        }
+    }
+}
+
 test "a line is put on screen once for all labels on it" {
     let w = streets()?
     provide { std.tasks.Tasks.Deterministic } {
@@ -374,7 +420,7 @@ test "a line is put on screen once for all labels on it" {
             // What lies on the ground goes along the line there.
             let pieces: Set<(u32, u32)> = Set.new()
             for r in crowd.all {
-                let .Some(lines) = w.lines_of(d, "v/0/0/0", r.strand, r.lines) else { fail std.Malformed { at: 1 } }
+                let .Some(lines) = w.lines_of(d, d.places[0], r.strand, r.lines) else { fail std.Malformed { at: 1 } }
                 for a in crowd.anchors[r.anchors.0..r.anchors.1] {
                     if a.along is .Some((i, _)) { pieces.insert((r.strand, i)) }
                     let .Some(road) = a.road(d.text, .Some(lines), crowd.roads) else { fail std.Malformed { at: 2 } }
@@ -418,7 +464,7 @@ test "each line of a feature is joined to what goes on from it" {
             let l = w.style.layers[0]
             let own = w.guise_anew(l, stage.cam)
             let d = w.desk(l, own, stage, w.air(stage))
-            let .Some(s) = w.strands(l, d)[0] else { fail std.Malformed { at: 0 } }
+            let .Some(s) = w.strands(l, d, std.u64.MAX)[0] else { fail std.Malformed { at: 0 } }
             let .Some(t) = w.tiles.get_view("g/0/0/0") else { fail std.Malformed { at: 1 } }
             let src = t.layers[0]
             assert [x.points(src).len() for x in s.all] == left

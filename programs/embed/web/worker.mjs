@@ -49,6 +49,7 @@ let lag = 0 // how long the card was at it, if that was longer than we were
 let view // { cam, width, height, scale }
 let moving = false
 let heard = 0 // when the view came from the page
+let flows = false // whether it comes again and again, and did not just go somewhere else
 let dirty = true
 let news = false // something arrived since the last picture
 let drawn = 0 // when that was done
@@ -139,7 +140,8 @@ const actions = {
     const past = when - looked.when
     // Only what is steady can be foreseen, and not from one moment to the next.
     if (!moves || past > 4) {
-      speed = moves && looked.cam && past < 100 ? [0, 1, 2].map(i => (cam[i] - looked.cam[i]) / past) : [0, 0, 0]
+      flows = moves && !!looked.cam && past < 100
+      speed = flows ? [0, 1, 2].map(i => (cam[i] - looked.cam[i]) / past) : [0, 0, 0]
       looked = { cam, when }
     }
     view.cam = cam
@@ -379,12 +381,16 @@ function turn() {
   }
   // The next view is on its way already, and whatever else there is to do comes with that.
   if (hurries && more && !due && performance.now() < heard + FRAME) return soon()
-  map.expect(moving ? view.ahead ?? soonAt(view.cam) : undefined)
-  const lacks = map.asks(now())
-  // What the newest view needs comes first.
-  waiting = lacks.filter(url => !WRITING.test(url)).concat(waiting)
-  fetchMore()
-  letters.push(...lacks.filter(url => WRITING.test(url)))
+  // Neither does a picture that is due wait for finding out what its view needs, as long as that is mostly what the one before
+  // did.
+  if (!waited || !flows) {
+    map.expect(moving ? view.ahead ?? soonAt(view.cam) : undefined)
+    const lacks = map.asks(now())
+    // What the newest view needs comes first.
+    waiting = lacks.filter(url => !WRITING.test(url)).concat(waiting)
+    fetchMore()
+    letters.push(...lacks.filter(url => WRITING.test(url)))
+  }
   while (!waited && letters.length && performance.now() - start < most * 2) {
     const url = letters.shift()
     map.give(url, pen.draw(url), 200)

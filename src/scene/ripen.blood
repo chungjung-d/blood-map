@@ -106,13 +106,16 @@ priv fn World.pick(mut w: World, key: str, serial: u64, mut known: Vec<Likes>) -
 /// Goes on with getting ready what was held back, for a card that keeps `stock` and the view of `cam0`, about as much as
 /// takes a millisecond. False if there was nothing to do.
 pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs { std.tasks.Tasks } {
-    if w.green.is_empty() && stock.owed.is_empty() { return false }
-    let stage = w.stage(cam0)
+    // The view whose labels were not all learned about.
+    let late: Option<Camera> = if w.rehearsed is .Some(r) { if r.late { .Some(r.basis.look) } else { .None } } else { .None }
+    if w.green.is_empty() && stock.owed.is_empty() && late.is_none() { return false }
+    // What the last picture lacked comes first, and what it saw may have been a little more than the view.
+    let last = if stock.last is .Some(l) { l.cam } else { cam0 }
+    let stage = w.stage(if stock.owed.is_empty() { cam0 } else { last })
     let shown = w.shown(stage.cam)
     let air = w.air(stage)
     let telling = w.telling(shown, stage.cam)
     let done: u64 = 0
-    // What the last picture lacked comes first.
     while done < BITE && !stock.owed.is_empty() {
         let (key, serial) = stock.owed.remove(0) catch { _ => return true }
         let .Some(i) = shown.find_index({ i => w.style.layers[i].serial == serial }) else { continue }
@@ -125,6 +128,13 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
         stage.lay_nothing()
         w.show(key)
     }
+    if late is .Some(cam) { if done < BITE {
+        // Then what the labels say that were to be in it.
+        let whole = w.stage(cam)
+        w.lay_out(mut whole, shown)
+        w.study(whole, telling, .Some(IN_BETWEEN))
+        done += IN_BETWEEN * SAYING
+    } }
     while done < BITE && !w.green.is_empty() {
         let g = w.green.remove(0) catch { _ => return true }
         let place = Place { key: g.key.clone(), id: g.id, part: WHOLE }
@@ -139,7 +149,7 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
             done += 20 + points
             let .Some(i) = w.style.layers.find_index({ l => l.serial == serial }) else { continue }
             let l = w.style.layers[i]
-            if telling.contains(i) { let _ = w.rehearse_for(stage, air, [i]) }
+            if telling.contains(i) { let _ = w.rehearse_for(stage, air, [i], .None) }
             // Layers that come into view before other tiles do would all do so at once.
             let last = if w.source(g.source) is .Some(s) { if g.id.z >= s.max_zoom { 24.0 } else { g.id.z.to_f64() + 1.0 } } else { 0.0 }
             if l.min_zoom >= last || l.max_zoom <= stage.cam.zoom { continue }
@@ -220,6 +230,17 @@ test "a tile that comes is seen once all of it is ready, a part at a time" {
     assert w.held_back() == (0, 0) && w.holds(.Vector, key) && !w.gentle
 }
 
+test "what only a picture larger than the view lacks is made as well" {
+    let (w, cam, t) = field(900)?
+    let (stock, near) = (Stock.new(), Camera { lng: -68.0, zoom: 4.0, ..cam })
+    assert shapes(w, near, mut stock) == 0
+    w.put(tile_key("v", TileId { z: 1, x: 0, y: 0 }), move t)
+    // The ring begins right beside the view, and is in the picture that reaches beyond it.
+    assert shapes(w, near.grown(64), mut stock) == 1 && stock.lacking() == 3
+    provide { std.tasks.Tasks.Deterministic } { while w.ripen(near, mut stock) {} }
+    assert shapes(w, near.grown(64), mut stock) == 3 && stock.lacking() == 0
+}
+
 test "a picture is not late for shapes that are a lot of work" {
     for (gentle, first, second) in [(true, 2u64, 2u64), (false, 4, 0)] {
         let (w, cam, t) = field(300)?
@@ -234,3 +255,44 @@ test "a picture is not late for shapes that are a lot of work" {
         assert stock.lacking() == 0 && shapes(w, cam, mut stock) == second && stock.lacking() == 0
     }
 }
+
+/// A world of points with names on a tile, which show from zoom level 1 on, and their initials from 1.5 on.
+priv fn towns(points: u64) -> World fails { std.Malformed, std.json.Bad } {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"]}},"layers":[
+        {"id":"names","type":"symbol","source":"v","source-layer":"x","layout":{"text-field":["get","name"],"text-font":["A"],"text-allow-overlap":true}},
+        {"id":"initials","type":"symbol","source":"v","source-layer":"x","minzoom":1.5,"layout":{"text-field":"a","text-font":["A"],"text-allow-overlap":true}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let all: Vec<str> = ["{\"type\":\"Feature\",\"properties\":{\"name\":\"ab$i\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":[${-90.0 + i.to_f64() * 0.01},60]}}" for i in 0..points]
+    let t = bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(all, ",")}]}")?)
+    t.layers[0].name = "x"
+    let w = World.new(move style)
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab0123456789") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    w.gentle = true
+    w.put(tile_key("v", TileId { z: 1, x: 0, y: 0 }), move t)
+    w
+}
+
+test "while the map moves no picture waits for many labels to be worked out" {
+    for (rest, first) in [(8.0f64, AT_ONCE), (500.0, 100)] {
+        let w = towns(100)?
+        let cam = Camera { lng: -90.0, lat: 60.0, zoom: 1.2, width: 200, height: 200, scale: 1.0 }
+        let (stock, out) = (Stock.new(), bloodmap.card.Orders.new())
+        w.now = 1000.0
+        provide { std.tasks.Tasks.Deterministic } {
+            // Somewhere else first, and then on to them.
+            for lng in [60.0f64, 62.0] { w.order(Camera { lng, zoom: 3.0, ..cam }, bloodmap.color.CLEAR, mut stock, mut out) }
+            w.now += rest
+            w.rehearse_on(cam, stock)
+            // Every one has four letters, or three if its number has one digit.
+            assert w.book.count() == first && glyphs_on(w.compose(cam)) / 4 <= first
+            let turns: u64 = 0
+            while w.ripen(cam, mut stock) { turns += 1 }
+            assert w.book.count() == 100 && turns == if first < 100 { 2 } else { 0 }
+            w.rehearse_on(cam, stock)
+            assert glyphs_on(w.compose(cam)) == 390
+        }
+    }
+}
+
+priv fn glyphs_on(l: bloodmap.gfx.List) -> u64 { l.cmds.count({ c => c is .Glyph { .. } }) }
