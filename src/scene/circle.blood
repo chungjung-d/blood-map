@@ -104,15 +104,27 @@ priv fn circles(
             if x < -out || y < -out || x > shot.width + out || y > shot.height + out { continue }
             if look.flat && (shot.cam.pitch > 0.0 || shot.stage.ball.is_some()) {
                 // On the ground, constant size on screen means growing with distance.
-                let k = (if look.shrink { 1.0 } else { far }) / shot.stage.shrunk(fit.to_world.e * q.y + fit.to_world.f)
+                let grown = if look.shrink { 1.0 } else { far }
+                let k = grown / shot.stage.shrunk(fit.to_world.e * q.y + fit.to_world.f)
+                if shot.stage.ball is .Some(b) {
+                    // It is flat on a globe, too, and its edge is on the ground.
+                    let bent = (r + rim) * grown / b.radius * b.round
+                    if bent > 0.01 && bent < 1.5 {
+                        let (u, v) = fit.to_world.apply(q.x, q.y)
+                        mat = shot.stage.above(w, bloodmap.tile.Pt { x: u, y: v }, b.radius * (std.f64.cos(bent) - 1.0) / shot.stage.metre).after(fit.to_world)
+                        k *= std.f64.tan(bent) / bent
+                    }
+                }
+                // The borders of the others fade over a pixel inside of them, of which this is the middle.
+                let (inner, outer) = (std.f64.max(r - 0.5 / shot.cam.scale, 0.0) * k, std.f64.max(r + rim - 0.5 / shot.cam.scale, 0.0) * k)
                 if rim > 0.0 {
                     let from = list.mark()
-                    lying(fit, mat, q, (r + rim) * k, false, mut list)
-                    if r > 0.0 { lying(fit, mat, q, r * k, true, mut list) }
+                    lying(fit, mat, q, outer, false, mut list)
+                    if inner > 0.0 { lying(fit, mat, q, inner, true, mut list) }
                     list.fill(from, shot.fade(edge, far))
                 }
                 let from = list.mark()
-                lying(fit, mat, q, r * k, false, mut list)
+                lying(fit, mat, q, inner, false, mut list)
                 list.fill(from, shot.fade(color, far))
                 continue
             }
@@ -121,7 +133,7 @@ priv fn circles(
                 y: y.to_f32(),
                 r: (r * size).to_f32(),
                 rim: (rim * size).to_f32(),
-                soft: (blur * (r + rim) * size).to_f32(),
+                soft: (std.f64.max(blur * (r + rim) * shot.cam.scale, 1.0) * size / shot.cam.scale).to_f32(),
                 ink: bloodmap.gfx.packed(shot.fade(color, far)),
                 edge: bloodmap.gfx.packed(shot.fade(edge, far)),
             })
@@ -129,17 +141,29 @@ priv fn circles(
     }
 }
 
-/// Data of which a smaller share than this is near the view has its circles worked out one by one.
+/// Data of which a smaller share than this is near the view has its points worked out one by one.
 const RARE: f64 = 0.06
+
+/// Leaves the `sheets` of data that comes in one piece of which something is up to `by` CSS pixels from the view, and says whether
+/// that is enough for a card to draw all of it.
+fn World.crowd(w: World, mut sheets: Vec<Sheet>, by: f64, shot: Shot) -> bool {
+    let all = 0.0
+    sheets.retain({ s =>
+        let part = w.on(s).share(s.fit.view.grow(by / s.fit.unit), shot.cam.zoom)
+        all += part
+        part > 0.0
+    })
+    all >= RARE || all == 0.0
+}
 
 /// Orders the circles of `l` from a card that keeps where they are.
 fn order_circle(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
     let look = Look.of(props, w.nowhere)
-    // Each of them has the ground at another height, or is stretched on it.
-    if shot.is_hilly() || (look.flat && shot.cam.pitch > 0.0) { return false }
+    // On hills each of them has the ground at another height.
+    if shot.stage.land.is_some() { return false }
     let whole = w.is_whole(l)
     let sheets = w.plots(l, props, "circle", shot)
-    if whole { for s in sheets { if w.on(s).share(s.fit.view.grow(64.0 / s.fit.unit), shot.cam.zoom) < RARE { return false } } }
+    if whole && !w.crowd(mut sheets, 64.0, shot) { return false }
     let fixed = look.radius.is_fixed() && look.blur.is_fixed() && look.color.is_fixed() && look.opacity.is_fixed() && look.rim.is_fixed() && look.rim_color.is_fixed() && look.rim_opacity.is_fixed()
     let looks = w.looks_of(l, props, "circle", !fixed, ["circle-radius", "circle-blur", "circle-color", "circle-opacity", "circle-stroke-width", "circle-stroke-color", "circle-stroke-opacity"], shot)
     let pieces: Vec<Piece> = []
@@ -150,15 +174,15 @@ fn order_circle(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut
             if made.words.is_empty() && k.shape > 0 { out.tell([bloodmap.card.ORDER_DROP, k.shape]) }
             k.shape = give(move made, mut out)
         }, { src, ids, _, _, mut t => for f in ids { put_look(look, looks.zoom, f.to_u64(), src, mut t) } })
-        if one.shape > 0 { pieces.push(Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }) }
+        if one.shape > 0 { pieces.push(Piece { kept: one, own: spot_part(s, r, shot, mut out) }) }
     }
     if pieces.is_empty() { return true }
     let set = out.here()
-    out.four(if fixed { 0.0 } else { 1.0 }, shot.cam.scale, if look.shrink { 1.0 } else { 0.0 }, 0.0)
+    out.four(if fixed { 0.0 } else { 1.0 }, shot.cam.scale, if look.shrink { 1.0 } else { 0.0 }, if look.flat && (shot.cam.pitch > 0.0 || shot.stage.ball.is_some()) { 1.0 } else { 0.0 })
     let same: Vec<f32> = []
     if fixed { put_look(look, looks.zoom, 0, w.nowhere, mut same) }
     for i in 0..8u64 { out.floats.push(if fixed { same[i] } else { 0.0 }) }
-    out.four(2.0 / shot.width, 2.0 / shot.height, 0.0, 0.0)
+    order_ball(shot, mut out)
     order_air(shot.air, shot.above, set, mut out)
     out.tell([bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_SPOT, bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_SET, set, SETTINGS])
     for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
@@ -175,7 +199,7 @@ priv fn put_look(look: Look, zoom: f64, f: u64, src: bloodmap.tile.Layer, mut fl
 }
 
 /// The points of the features `ids`.
-priv fn spot_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
+fn spot_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
     let words: Vec<u32> = Vec.with_capacity(ids.len() * 3)
     for slot in 0..ids.len() {
         let f = src.features[ids[slot].to_u64()]
@@ -188,7 +212,7 @@ priv fn spot_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -
 }
 
 /// What the card is told of 2,000 circles in rows of 50, 0.001 degrees from one to the next, at `cam`.
-priv fn told(w: World, cam: Camera, mut stock: Stock) -> bloodmap.card.Orders {
+fn told(w: World, cam: Camera, mut stock: Stock) -> bloodmap.card.Orders {
     let out = bloodmap.card.Orders.new()
     provide { std.tasks.Tasks.Deterministic } { w.order(cam, bloodmap.color.CLEAR, mut stock, mut out) }
     out
@@ -211,9 +235,9 @@ test "the card keeps circles unless each of them has to be worked out" {
         // Another view takes nothing new.
         let next = told(w, Camera { lng: 0.026, zoom: 14.3, bearing: 10.0, ..cam }, mut stock)
         assert next.loads.is_empty()
-        // On ground that is tilted those that lie on it are stretched, and for a few of many there is no need to have all drawn.
-        let tilted = told(w, Camera { pitch: 50.0, ..cam }, mut stock)
-        assert tilted.loads.any({ l => l.layout == bloodmap.card.LAYOUT_DOTS || l.layout == bloodmap.card.LAYOUT_POINTS }) == flat
+        // Neither does a camera that looks at them from the side, or a globe.
+        assert told(w, Camera { pitch: 50.0, ..cam }, mut stock).loads.is_empty()
+        // For a few of many there is no need to have all drawn.
         let near = told(w, Camera { zoom: 18.0, ..cam }, mut stock)
         assert near.loads.any({ l => l.layout == bloodmap.card.LAYOUT_DOTS })
     }

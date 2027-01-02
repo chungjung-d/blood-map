@@ -297,8 +297,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
     let radius = props.dial("heatmap-radius", 30.0)
     let weight = props.dial("heatmap-weight", 1.0)
     let mode = props.text("heatmap-geometry-mode", "point", 0, w.nowhere)
-    let cols = (shot.width / STEP).to_u64() + 1
-    let rows = (shot.height / STEP).to_u64() + 1
+    let (cols, rows) = cells_of(shot)
     let zoom = shot.cam.zoom
     let keep = keep_of(w, l, shot.cam)
     let ball: Option<Ball> = if shot.stage.ball is .Some(b) { if b.round >= 1.0 { .Some(b) } else { .None } } else { .None }
@@ -375,10 +374,59 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
         for s in sticks { if s.y1 >= top.to_f64() && s.y0 <= end { draw_stick(mut part, cols, top, s) } }
     })
     let lut = list.inks.len()
-    let inputs = [i.to_f64() / 255.0 for i in 0..256u64]
-    if props.has("heatmap-color") { list.inks.append_copy(ramp_at(props, "heatmap-color", inputs.view_of(), w.nowhere)) } else { for x in inputs { list.inks.push(bloodmap.gfx.premixed(usual(x))) } }
+    list.inks.append_copy(colors_of(w, props))
     list.fields.push(bloodmap.gfx.Field { w: cols, h: rows, step: STEP, cells })
     list.cmds.push(.Heat { field: list.fields.len() - 1, lut, opacity })
+}
+
+/// How many cells there are across and down. None is outside of the picture altogether: at its border colours do not go on to
+/// the next one.
+priv fn cells_of(shot: Shot) -> (u64, u64) { (std.f64.ceil(shot.width / STEP).to_u64(), std.f64.ceil(shot.height / STEP).to_u64()) }
+
+/// The 256 colours of a heatmap, from nothing to all of it.
+priv fn colors_of(w: World, props: Props) -> Vec<u32> {
+    let inputs = [i.to_f64() / 255.0 for i in 0..256u64]
+    if props.has("heatmap-color") { ramp_at(props, "heatmap-color", inputs.view_of(), w.nowhere) } else { [bloodmap.gfx.premixed(usual(x)) for x in inputs] }
+}
+
+/// Orders the heatmap of `l` from a card that keeps where its points are, and adds up their bumps itself.
+fn order_heat(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
+    // On hills each point has the ground at another height, and lines and areas are no points.
+    if shot.stage.land.is_some() || props.text("heatmap-geometry-mode", "point", 0, w.nowhere) != "point" { return false }
+    let opacity = props.num("heatmap-opacity", 1.0, 0, w.nowhere)
+    let strength = props.num("heatmap-intensity", 1.0, 0, w.nowhere)
+    if opacity <= 0.0 || strength <= 0.0 { return true }
+    let radius = props.dial("heatmap-radius", 30.0)
+    let weight = props.dial("heatmap-weight", 1.0)
+    let whole = w.is_whole(l)
+    let sheets = w.plots(l, props, "heatmap", shot)
+    let most = if radius.is_fixed() { radius.fixed } else { 100.0 }
+    if whole && !w.crowd(mut sheets, most * 1.3, shot) { return false }
+    let fixed = radius.is_fixed() && weight.is_fixed()
+    let looks = w.looks_of(l, props, "heatmap", !fixed, ["heatmap-radius", "heatmap-weight"], shot)
+    let pieces: Vec<Piece> = []
+    for s in sheets {
+        let r = Ruler { wide: if whole { STEPS / w.on(s).extent } else { 8.0 } }
+        let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
+            let made = spot_shape(src, ids, stock.again(k.shape), r)
+            if made.words.is_empty() && k.shape > 0 { out.tell([bloodmap.card.ORDER_DROP, k.shape]) }
+            k.shape = give(move made, mut out)
+        }, { src, ids, _, _, mut t => for f in ids { put_four(mut t, radius.at(looks.zoom, f.to_u64(), src), weight.at(looks.zoom, f.to_u64(), src), 0.0, 0.0) } })
+        if one.shape > 0 { pieces.push(Piece { kept: one, own: spot_part(s, r, shot, mut out) }) }
+    }
+    if pieces.is_empty() { return true }
+    let (cols, rows) = cells_of(shot)
+    let set = out.here()
+    out.four(if fixed { 0.0 } else { 1.0 }, strength * PEAK, 0.0, 0.0)
+    out.four(radius.fixed, weight.fixed, 0.0, 0.0)
+    out.four(shot.width / (STEP * cols.to_f64()), shot.height / (STEP * rows.to_f64()), 0.0, 0.0)
+    order_ball(shot, mut out)
+    order_air(shot.air, shot.above, set, mut out)
+    out.tell([bloodmap.card.ORDER_ADD, cols.to_u32(), rows.to_u32(), bloodmap.card.ORDER_USE, bloodmap.card.PROGRAM_BUMP, bloodmap.card.ORDER_SET, set, SETTINGS])
+    for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, p.kept.table, p.own]) }
+    out.tell([bloodmap.card.ORDER_SUM])
+    stock.press.warm(colors_of(w, props).view_of(), (STEP, cols.to_f64(), rows.to_f64(), opacity), true, mut out)
+    true
 }
 
 /// A polygon in grid cells, or `.None` when part of it is behind the camera.
@@ -426,4 +474,24 @@ test "a long line adds its whole weight, a patch does inside" {
     let over: Vec<f32> = Vec.filled(41 * 41, 0.0)
     draw_patch(mut over, 41, 41, Patch { rings: [square], sigma: 2.0, weight: 0.5 })
     assert std.f64.abs(over[20 * 41 + 20].to_f64() - 0.5) < 0.005 && std.f64.abs(over[20 * 41 + 5].to_f64() - 0.25) < 0.06 && over[0] < 0.01
+}
+
+test "the card adds up the points of a heatmap, wherever they are seen from" {
+    let points: Vec<str> = []
+    for i in 0..400 { points.push("{\"type\":\"Feature\",\"properties\":{\"n\":${i % 7}},\"geometry\":{\"type\":\"Point\",\"coordinates\":[${(i % 20).to_f64() * 0.1},${(i / 20).to_f64() * 0.1}]}}") }
+    for (mode, weight, round) in [("point", "1", false), ("point", "[\"get\",\"n\"]", true), ("line", "1", false)] {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"projection":{"type":"SHAPE"},"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+            {"id":"h","type":"heatmap","source":"g","paint":{"heatmap-geometry-mode":"MODE","heatmap-weight":WEIGHT}}]}"##.replace("SHAPE", if round { "globe" } else { "mercator" }).replace("MODE", mode).replace("WEIGHT", weight))) catch { _ => fail std.Malformed { at: 0 } }
+        let w = World.new(move style)
+        w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"FeatureCollection\",\"features\":[${std.text.join(points, ",")}]}")?))
+        let stock = Stock.new()
+        let cam = Camera { lng: 1.0, lat: 1.0, zoom: 6.0, width: 200, height: 100 }
+        let kept = mode == "point"
+        let first = told(w, cam, mut stock)
+        assert first.loads.any({ l => l.layout == bloodmap.card.LAYOUT_SPOTS && l.words.len() == 400 * 3 }) == kept
+        assert first.words.contains(bloodmap.card.PROGRAM_HEAT) && first.words.contains(bloodmap.card.PROGRAM_BUMP) == kept
+        // Another view takes nothing new, and no numbers from here.
+        let next = told(w, Camera { lng: 1.2, zoom: 6.3, pitch: 40.0, ..cam }, mut stock)
+        assert next.loads.all({ l => l.brief }) && next.loads.is_empty() == kept
+    }
 }

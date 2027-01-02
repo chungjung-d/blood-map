@@ -1,7 +1,7 @@
 // Carries out the orders of a map (src/card/orders.blood) with WebGL 2. It knows shapes, tables, pictures and programs,
 // and nothing of maps.
 
-const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13, STRIP = 14, PLAIN = 15
+const CLEAR = 1, USE = 2, STATE = 3, SET = 4, DRAW = 5, DROP = 6, PART = 7, BOX = 8, BIND = 9, BEGIN = 10, END = 11, ASIDE = 12, BACK = 13, STRIP = 14, PLAIN = 15, ADD = 16, SUM = 17
 const BLEND = 1, NEAREST = 2, DEEP = 4, UNSEEN = 8, ONCE = 16, FRONT = 32, COUNT = 64, COUNTED = 128, BEHIND = 256, LIGHT = 512
 const TABLE = 3, PICTURE = 8, LETTERS = 9
 const TABLE_WIDTH = 1024, SHEET = 2048, OWN = 24, NOTHING = 0xffffffff
@@ -31,6 +31,8 @@ const layouts = gl => ({
   11: { stride: 44, each: true, parts: [[4, gl.INT, 0], [4, gl.INT, 16], [3, gl.UNSIGNED_INT, 32]] },
   12: { stride: 20, each: true, parts: [[4, gl.INT, 0], [1, gl.UNSIGNED_INT, 16]] },
   13: { stride: 12, each: true, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8]] },
+  14: { stride: 40, each: true, parts: [[4, gl.INT, 0], [1, gl.UNSIGNED_INT, 16], [3, gl.FLOAT, 20], [2, gl.FLOAT, 32]] },
+  15: { stride: 24, parts: [[2, gl.INT, 0], [1, gl.UNSIGNED_INT, 8], [3, gl.FLOAT, 12]] },
 })
 
 export class Card {
@@ -202,12 +204,12 @@ export class Card {
   }
 
   /** A picture to copy to what was drawn, with `levels` of smaller copies. */
-  #sheet(width, height, levels = 1) {
+  #sheet(width, height, levels = 1, format = this.gl.RGBA8) {
     const { gl } = this
     const texture = gl.createTexture()
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, width, height)
+    gl.texStorage2D(gl.TEXTURE_2D, levels, format, width, height)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, levels > 1 ? gl.LINEAR : gl.NEAREST)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -277,6 +279,17 @@ export class Card {
     }
     drawn.last = this.turns
     return { easel: this.easel, frame: this.easel.frame, drawn }
+  }
+
+  /** A grid of numbers to add to. */
+  #grid(width, height) {
+    const { gl } = this
+    if (this.grid) this.grid.last = this.turns
+    if (this.grid?.width === width && this.grid.height === height) return this.grid
+    if (this.grid) this.#tear(this.grid)
+    // Cards that cannot draw numbers that are not whole do with 256 steps.
+    const able = gl.getExtension('EXT_color_buffer_float') ?? gl.getExtension('EXT_color_buffer_half_float')
+    return (this.grid = this.#sheet(width, height, 1, able ? gl.RGBA16F : gl.RGBA8))
   }
 
   #tear({ texture, frame }) {
@@ -509,6 +522,29 @@ export class Card {
           i += 1
           break
         }
+        case ADD: {
+          const { frame } = this.#grid(a, b)
+          settle(0)
+          // Nothing may be read and drawn on at once.
+          bound[0] = undefined
+          bind(0, null)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+          gl.viewport(0, 0, a, b)
+          gl.clearColor(0, 0, 0, 0)
+          gl.clear(gl.COLOR_BUFFER_BIT)
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.ONE, gl.ONE)
+          i += 3
+          break
+        }
+        case SUM:
+          gl.disable(gl.BLEND)
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, open.length ? this.targets[open.length - 1].frame : screen)
+          gl.viewport(0, 0, width, height)
+          bind(0, this.grid.texture)
+          i += 1
+          break
         case PLAIN:
           if (screen) {
             show()
@@ -529,6 +565,7 @@ export class Card {
     this.targets.forEach((t, i) => { if (idle(t)) { this.#forget(t); delete this.targets[i] } })
     for (const [id, t] of this.asides) if (idle(t)) { this.#tear(t); this.asides.delete(id) }
     if (this.easel && idle(this.easel)) { this.#forget(this.easel); this.easel = undefined }
+    if (this.grid && idle(this.grid)) { this.#tear(this.grid); this.grid = undefined }
     this.pending.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0))
     gl.flush()
   }
@@ -547,15 +584,16 @@ export class Card {
     const sheets = [...this.asides.values()].reduce((n, t) => n + t.width * t.height * 5.4, 0)
     const picture = (w, h, samples, each, more) => w * h * (Math.max(samples, 1) * each + more)
     const all = (of, each, more) => of.reduce((n, t) => n + picture(t.width, t.height, t.samples, each, more), 0)
-    return this.bytes + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all(this.easel ? [this.easel] : [], 5, 4) + sheets
+    const grid = this.grid ? this.grid.width * this.grid.height * 8 : 0
+    return this.bytes + grid + picture(w, h, this.bare ? this.samples : 0, this.bare ? 8 : 0, 4) + all(this.screen ? [this.screen] : [], 8, 0) + all(this.targets, 8, 8) + all(this.easel ? [this.easel] : [], 5, 4) + sheets
   }
 
   /** Gives everything back. */
   free() {
     for (const id of [...this.things.keys()]) this.drop(id)
     for (const t of [this.screen, this.easel, ...this.targets]) if (t) this.#forget(t)
-    for (const t of this.asides.values()) this.#tear(t)
-    this.screen = this.easel = undefined
+    for (const t of [this.grid, ...this.asides.values()]) if (t) this.#tear(t)
+    this.screen = this.easel = this.grid = undefined
     this.targets = []
     this.asides.clear()
     this.gl.getExtension('WEBGL_lose_context')?.loseContext()

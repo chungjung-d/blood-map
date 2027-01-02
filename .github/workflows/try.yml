@@ -1,0 +1,60 @@
+name: Try
+on:
+  push:
+    branches: [try-spots]
+permissions:
+  contents: read
+jobs:
+  cores:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: blood build --release bloodmap.conform.main -o conform
+      - run: node .github/scripts/reference.mjs maplibre-gl-js
+      - run: ./conform --tests maplibre-gl-js/test/integration --limit -1 > all.txt
+      - run: timeout 20m ./conform --tests maplibre-gl-js/test/integration --harm 7 > harm.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: cores, path: "*.txt" }
+  card:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: blood build --release bloodmap.conform.main -o conform
+      - run: sudo apt-get install -y -qq lld
+      - run: programs/embed/web/build.sh
+      - run: node .github/scripts/reference.mjs maplibre-gl-js
+      - run: npm install --no-save --no-audit --no-fund playwright-core@1.66.1
+      - run: |
+          mkdir orders
+          ./conform --tests maplibre-gl-js/test/integration --limit 0 --orders orders > /dev/null
+          SMOOTH=0 node programs/conform/replay.mjs orders || true
+          ./conform --tests maplibre-gl-js/test/integration --limit -1 --drawn orders > card.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: card, path: card.txt }
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: sudo apt-get install -y -qq lld
+      - run: programs/embed/web/build.sh
+      - run: node programs/embed/web/test.mjs
+      - run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.66.1
+          npx playwright-core install --with-deps firefox webkit
+          node programs/embed/web/browsers.mjs chrome firefox webkit
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test

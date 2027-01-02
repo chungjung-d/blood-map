@@ -128,6 +128,7 @@ const CLAMP_TO_EDGE: u32 = 0x812f
 const RGBA8: u32 = 0x8058
 const R8: u32 = 0x8229
 const RGBA32F: u32 = 0x8814
+const RGBA16F: u32 = 0x881a
 const DEPTH24_STENCIL8: u32 = 0x88f0
 const STENCIL_INDEX8: u32 = 0x8d48
 const TEXTURE0: u32 = 0x84c0

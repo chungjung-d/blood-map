@@ -88,7 +88,7 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
             }
         } else if hilly && w.lies_flat(l) { continue }
         shot.above = above
-        if (!hilly || l.kind is .Extrusion) && w.order_layer(l, shot, mut layers, mut stock, mut out) { continue }
+        if (!hilly || l.kind is .Extrusion || l.kind is .Circle || l.kind is .Heatmap) && w.order_layer(l, shot, mut layers, mut stock, mut out) { continue }
         if l.kind is .Symbol { if labels.get_view(shown[k]) is .Some(mine) { if mine.tried.is_empty() {
             if !mine.is_empty() { layers.spread(mut stock.press, mut out) }
             w.order_labels(mine, mut stock.press, mut out)
@@ -195,6 +195,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
         .Line => "line"
         .Extrusion => "fill-extrusion"
         .Circle => "circle"
+        .Heatmap => "heatmap"
         _ => return false
     }
     let own = w.look_anew(l, shot.cam)
@@ -206,6 +207,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
         blend = .Normal
     }
     if opacity <= 0.0 { return true }
+    if shot.is_hilly() && (l.kind is .Circle || l.kind is .Heatmap) { layers.spread(mut stock.press, mut out) }
     stock.press.flush(mut out)
     let start = out.words.len()
     let whole = opacity < 1.0 || !(blend is .Normal)
@@ -214,6 +216,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
         .Line => order_line(w, l, props, shot, mut stock, mut out)
         .Circle => order_circle(w, l, props, shot, mut stock, mut out)
+        .Heatmap => order_heat(w, l, props, shot, mut stock, mut out)
         _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
     }
     if whole { stock.press.close(mut out) }
@@ -230,6 +233,7 @@ fn World.keep_shapes(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: S
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
         .Line => order_line(w, l, props, shot, mut stock, mut out)
         .Circle => order_circle(w, l, props, shot, mut stock, mut out)
+        .Heatmap => order_heat(w, l, props, shot, mut stock, mut out)
         _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
     }
 }
@@ -249,17 +253,44 @@ fn order_air(a: Air, above: bool, at: u32, mut out: bloodmap.card.Orders) {
 @derive(Copy)
 struct Piece { kept: Kept, own: u32 }
 
+/// How large a step of the positions on `s` is, and the step that all others are counted from. Near the middle of the view
+/// numbers are small then, which keeps them exact.
+priv fn counted(s: Sheet, r: Ruler, shot: Shot) -> (f64, f64, f64) {
+    if r.wide <= 0.0 { return (1.0, 0.0, 0.0) }
+    let p = bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat)
+    let t = s.fit.to_world
+    (1.0 / r.wide, std.f64.clamp(std.f64.round((p.x - t.c) / t.a * r.wide), -2.0e9, 2.0e9), std.f64.clamp(std.f64.round((p.y - t.f) / t.e * r.wide), -2.0e9, 2.0e9))
+}
+
+/// The same for points that something is drawn around, which are on a globe if there is one.
+fn spot_part(s: Sheet, r: Ruler, shot: Shot, mut out: bloodmap.card.Orders) -> u32 {
+    let at = own_part(s, r, shot, 0.0, mut out)
+    let .Some(b) = shot.stage.ball else { return at }
+    let (size, x0, y0) = counted(s, r, shot)
+    let t = s.fit.to_world
+    let here = [(t.a * x0 * size + t.c - b.at.x) * std.f64.TAU, (t.e * y0 * size + t.f - b.at.y) * std.f64.TAU, t.e * size * std.f64.TAU]
+    for i in 0..3u64 { out.floats[at.to_u64() + 20 + i] = here[i].to_f32() }
+    at
+}
+
+/// What programs for those are told of the globe, from the fourth four of `S` on.
+fn order_ball(shot: Shot, mut out: bloodmap.card.Orders) {
+    let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
+    let .Some(b) = shot.stage.ball else {
+        out.four(x, y, 0.0, 0.0)
+        for _ in 0..4u64 { out.four(0.0, 0.0, 0.0, 0.0) }
+        return
+    }
+    let (eye, all) = b.told()
+    out.four(x, y, eye.0, eye.1)
+    for (v, more) in all { out.four(v.0 * x - v.2, v.2 - v.1 * y, v.2, more) }
+}
+
 /// Where the shapes of `s` are on the screen. With `per`, which is how many CSS pixels wide the world is that pictures on
 /// the ground are sized for, also where they are on those.
 fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.card.Orders) -> u32 {
     let at = out.here()
-    let size = if r.wide > 0.0 { 1.0 / r.wide } else { 1.0 }
-    // Near the middle of the view numbers are small, which keeps them exact.
-    let (x0, y0): (f64, f64) = if r.wide > 0.0 {
-        let p = bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat)
-        let t = s.fit.to_world
-        (std.f64.clamp(std.f64.round((p.x - t.c) / t.a * r.wide), -2.0e9, 2.0e9), std.f64.clamp(std.f64.round((p.y - t.f) / t.e * r.wide), -2.0e9, 2.0e9))
-    } else { (0.0, 0.0) }
+    let (size, x0, y0) = counted(s, r, shot)
     let to_tile = bloodmap.gfx.Mat3 { a: size, e: size, c: x0 * size, f: y0 * size, ..bloodmap.gfx.IDENTITY }
     let m = s.fit.mat.after(to_tile)
     let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
@@ -674,6 +705,11 @@ priv fn order_shade(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     shadow_layer(w, l, props, shot, mut list)
     w.hand_on(move list, mut stock, mut out)
     stock.press.flush(mut out)
+    order_gloom(w, l, props, shot, mut stock, mut out)
+}
+
+/// The gloom at the feet of buildings.
+priv fn order_gloom(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) {
     let how = build_of(w, l, props, shot)
     let (gloom, reach) = gloom_of(w, props, how)
     // In CSS pixels.
@@ -714,35 +750,50 @@ priv fn World.is_moving(w: World, l: bloodmap.style.Layer, keys: Vec<str>) -> bo
 priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut layers: Layers, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool needs { std.tasks.Tasks } {
     let how = build_of(w, l, props, shot)
     let hilly = shot.is_hilly()
-    if how.patterned || how.shaped || how.layered { return false }
-    // Each piece of a globe stands another way, and corners that are rounder from closer up are made anew all the time.
-    if shot.stage.ball.is_some() || (how.bend > 0.0 && w.is_moving(l, ["fill-extrusion-rounded-corner-distance"])) { return false }
+    // Each piece of a globe stands another way.
+    if how.layered || shot.stage.ball.is_some() { return false }
+    // Nor can shapes be made anew all the time.
+    let made_by: Vec<str> = []
+    if how.bend > 0.0 { made_by.push("fill-extrusion-rounded-corner-distance") }
+    if how.shaped { for k in ["shape", "direction", "height"] { made_by.push("fill-extrusion-roof-$k") } }
+    if how.shaped { for k in ["height", "base"] { made_by.push("fill-extrusion-$k") } }
+    if !made_by.is_empty() && w.is_moving(l, made_by) { return false }
+    if how.patterned && w.sprite.is_none() { return true }
+    // Whether there is more to them than walls and a flat roof, and how many fours the table has for each.
+    let rich = how.patterned || how.shaped
+    let topped = how.roof_color.is_some()
+    let plain: f64 = if topped { 3.0 } else { 2.0 }
+    let fours = if how.patterned { plain + 2.0 } else { plain }
     // Whether each has its own, and then the layer has none.
     let sheer = !how.opacity.is_fixed()
     let opacity = if sheer { 1.0 } else { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) }
     if opacity <= 0.0 { return true }
-    if !hilly && darkens(w, props, shot) {
-        order_shade(w, l, props, shot, mut stock, mut out)
-    }
     let gloom = if how.gloom_reach > 0.0 { how.gloom } else { 0.0 }
     let zoom = shot.cam.zoom
     let fixed = how.color.is_fixed()
-    let looks = w.looks_of(l, props, "fill-extrusion", true, ["fill-extrusion-color", "fill-extrusion-height", "fill-extrusion-base", "fill-extrusion-roof-color", "fill-extrusion-opacity"], shot)
-    // How round corners are to be goes by the size on screen.
-    looks.sorted = looks.sorted || how.bend > 0.0
+    let looks = w.looks_of(l, props, "fill-extrusion", true, ["fill-extrusion-color", "fill-extrusion-height", "fill-extrusion-base", "fill-extrusion-roof-color", "fill-extrusion-opacity", "fill-extrusion-pattern"], shot)
+    // How round corners are to be goes by the size on screen, and where pictures start by the zoom level.
+    looks.sorted = looks.sorted || how.bend > 0.0 || rich
+    if how.patterned { looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition }
+    let per = if how.patterned { 512.0 * std.f64.exp2(std.f64.floor(zoom)) } else { 0.0 }
     let base = solid(how.color.fixed)
     let whole = w.is_whole(l)
     let r = Ruler { wide: 0.0 }
-    let pieces: Vec<(Piece, Vec<Street>, bool)> = []
+    let pieces: Vec<(Piece, Vec<Street>, bool, u32)> = []
+    // What casts a shadow on level ground, and how far to the east and the south for a metre.
+    let casts: Vec<(Piece, Vec<Street>)> = []
+    let shadow = if hilly { 0.0 } else { how.lamp.shadow * how.strength() }
+    let (east, south) = how.lamp.cast()
     for s in w.plots(l, props, "fill-extrusion", shot) {
         r = Ruler.of(w.on(s), whole)
+        if rich && r.wide <= 0.0 { r = Ruler { wide: 8.0 } }
         if shot.stage.land is .Some(land) { looks.worn.ground = land.edition(w, s.fit, w.on(s).extent) }
         let one = w.kept(s, l, props, looks, shot, mut stock, mut out, { src, ids, mut k, mut stock, mut out =>
             k.shape = stock.again(k.shape)
             k.more = stock.again(k.more)
             let lots = lots_of(src, ids)
-            let bent: Option<bloodmap.tile.Layer> = if how.bend > 0.0 { .Some(bent_layer(src, ids, how.bend, s.fit, shot)) } else { .None }
-            let (walls, roofs, town) = if bent is .Some(b) { town_shapes(b, lots, k, r, mut stock.ears) } else { town_shapes(src, lots, k, r, mut stock.ears) }
+            let bent: Option<bloodmap.tile.Layer> = if how.bend > 0.0 && !rich { .Some(bent_layer(src, ids, how.bend, s.fit, shot)) } else { .None }
+            let (walls, roofs, town) = if rich { facade_shapes(src, lots, k, r, how, s.fit, shot, mut stock.ears) } else if bent is .Some(b) { town_shapes(b, lots, k, r, mut stock.ears) } else { town_shapes(src, lots, k, r, mut stock.ears) }
             out.loads.push(walls)
             out.loads.push(roofs)
             stock.towns.insert(k.shape, town)
@@ -755,12 +806,16 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
                 let (top, foot) = (std.f64.max(how.top.at(zoom, f, src), 0.0), std.f64.max(how.base.at(zoom, f, src), 0.0))
                 town.top = std.f64.max(town.top, top)
                 let a = if sheer { std.f64.clamp(how.opacity.at(zoom, f, src), 0.0, 1.0) } else { 1.0 }
+                let icon: Option<Icon> = if how.patterned { w.pattern_of(how, zoom, f, src) } else { .None }
+                // There is nothing of those that have no picture.
+                if how.patterned && icon.is_none() { a = 0.0 }
                 put_four(mut t, c.r, c.g, c.b, a)
                 put_four(mut t, top, foot, w.under(src.part(lot.from.to_u64()), s.fit, shot.stage), if hilly && foot <= 0.0 { BASEMENT } else { 0.0 })
                 if how.roof_color is .Some(roof) {
                     let c = solid(roof.at(zoom, f, src))
                     put_four(mut t, c.r, c.g, c.b, a)
                 }
+                if how.patterned { put_icon(mut t, icon) }
             }
             stock.towns.insert(shape, move town)
         })
@@ -768,20 +823,50 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
         let .Some(town) = stock.towns.get_view(one.shape) else { continue }
         // How high the ground is under each of them is not known here.
         let (all, open) = if hilly { (town.whole(), false) } else { town.in_view(rig_over(w, shot, s.fit, s.fit.clip), s.fit.clip, shot.width, shot.height) }
-        if !all.is_empty() { pieces.push((Piece { kept: one, own: own_part(s, r, shot, 0.0, mut out) }, all, open)) }
+        let own = own_part(s, r, shot, per, mut out)
+        if shadow > 0.0 {
+            let reach = town.top * shot.stage.metre * std.f64.hypot(east, south) / s.fit.unit
+            casts.push((Piece { kept: one, own }, town.around(rig_over(w, shot, s.fit, s.fit.clip), reach, shot.width, shot.height)))
+        }
+        if all.is_empty() { continue }
+        let sides = own
+        if how.patterned {
+            // Pictures on walls start with the tile.
+            sides = out.here()
+            for i in 0..20u64 { out.floats.push(out.floats[own.to_u64() + i]) }
+            out.four(per * (how.cut ?? w.on(s).extent * s.fit.to_world.a), 0.0, 0.0, 0.0)
+        }
+        pieces.push((Piece { kept: one, own }, all, open && !rich, sides))
     }
+    if shadow > 0.0 {
+        // As one picture, so that where two shadows meet it is no darker than in one.
+        stock.press.open(shadow * 0.7, .Normal, mut out)
+        let set = out.here()
+        out.four(0.0, 0.0, 0.0, fours)
+        out.four(0.0, 0.0, 0.0, 0.0)
+        out.four(east * shot.stage.metre, south * shot.stage.metre, 0.0, 0.0)
+        order_air(shot.air, shot.above, set, mut out)
+        for walls in [false, true] {
+            out.tell([bloodmap.card.ORDER_STATE, bloodmap.card.STATE_BLEND, bloodmap.card.ORDER_USE, if walls { bloodmap.card.PROGRAM_WALL_CAST } else { bloodmap.card.PROGRAM_LID_CAST }, bloodmap.card.ORDER_SET, set, SETTINGS])
+            for (p, all) in casts {
+                out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_TABLE, p.kept.table])
+                for s in all { if !walls { out.tell([bloodmap.card.ORDER_PART, p.kept.more, s.roof, s.roofs, p.own]) } else if s.walls > 0 { out.tell([bloodmap.card.ORDER_PART, p.kept.shape, s.wall, s.walls, p.own]) } }
+            }
+        }
+        stock.press.close(mut out)
+    }
+    if !hilly { order_gloom(w, l, props, shot, mut stock, mut out) }
     if pieces.is_empty() { return true }
     layers.spread(mut stock.press, mut out)
     let (_, rise) = shot.stage.rig(w, bloodmap.tile.place(shot.cam.chart, shot.cam.lng, shot.cam.lat))
     let (x, y) = (2.0 / shot.width, 2.0 / shot.height)
     let lamp = how.lamp
-    let topped = how.roof_color.is_some()
     // For the walls, and for roofs that have another colour.
     let sets: Vec<u32> = []
     for number in if topped { [0.0f64, 2.0].to_vec() } else { [0.0f64].to_vec() } {
         let set = out.here()
-        out.four(number, shot.stage.base, shot.stage.unknown(), if topped { 3.0 } else { 2.0 })
-        out.four(0.0, 0.0, 0.0, 0.0)
+        out.four(number, shot.stage.base, shot.stage.unknown(), fours)
+        out.four(if how.patterned { plain } else { 0.0 }, std.f64.exp2(std.f64.floor(zoom)) / 65536.0, 0.0, 0.0)
         out.four(rise.0 * x - rise.2, rise.2 - rise.1 * y, rise.2, how.gloom_reach)
         out.four(lamp.x, lamp.y, lamp.z, lamp.intensity)
         out.four(lamp.color.r, lamp.color.g, lamp.color.b, 0.0)
@@ -790,19 +875,21 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
         order_air(how.air, true, set, mut out)
         sets.push(set)
     }
+    let sheet: u32 = if how.patterned { stock.press.texture(w.sprite ?? 0, w.assets, false, mut out) } else { 0 }
     let near = bloodmap.card.STATE_NEAREST
-    let passes: Vec<u32> = if opacity < 1.0 || sheer { [near | bloodmap.card.STATE_DEEP | bloodmap.card.STATE_UNSEEN, near | bloodmap.card.STATE_BLEND | bloodmap.card.STATE_ONCE] } else { [near | bloodmap.card.STATE_DEEP] }
+    let passes: Vec<u32> = if opacity < 1.0 || sheer || how.patterned { [near | bloodmap.card.STATE_DEEP | bloodmap.card.STATE_UNSEEN, near | bloodmap.card.STATE_BLEND | bloodmap.card.STATE_ONCE] } else { [near | bloodmap.card.STATE_DEEP] }
     for state in passes {
         for (program, walls, freely) in [(bloodmap.card.PROGRAM_LID, false, false), (bloodmap.card.PROGRAM_OPEN_LID, false, true), (bloodmap.card.PROGRAM_WALL, true, false), (bloodmap.card.PROGRAM_OPEN_WALL, true, true)] {
             if pieces.all({ p => p.2 != freely }) { continue }
             // Roofs seen from below are behind walls.
             let side = if walls { bloodmap.card.STATE_FRONT } else { 0 }
-            out.tell([bloodmap.card.ORDER_STATE, state | side, bloodmap.card.ORDER_USE, if walls && gloom > 0.0 { bloodmap.card.PROGRAM_DARK_WALL } else { program }, bloodmap.card.ORDER_SET, if walls { sets[0] } else { sets[sets.len() - 1] }, SETTINGS])
-            for (p, all, open) in pieces {
+            out.tell([bloodmap.card.ORDER_STATE, state | side, bloodmap.card.ORDER_USE, if rich { if walls { bloodmap.card.PROGRAM_FACADE } else { bloodmap.card.PROGRAM_SLOPE } } else if walls && gloom > 0.0 { bloodmap.card.PROGRAM_DARK_WALL } else { program }, bloodmap.card.ORDER_SET, if walls { sets[0] } else { sets[sets.len() - 1] }, SETTINGS])
+            if how.patterned { out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_PICTURE, sheet]) }
+            for (p, all, open, sides) in pieces {
                 if open != freely { continue }
                 out.tell([bloodmap.card.ORDER_BIND, bloodmap.card.SLOT_TABLE, p.kept.table])
                 for s in all {
-                    if !walls { out.tell([bloodmap.card.ORDER_PART, p.kept.more, s.roof, s.roofs, p.own]) } else if s.walls > 0 { out.tell([bloodmap.card.ORDER_PART, p.kept.shape, s.wall, s.walls, p.own]) }
+                    if !walls { out.tell([bloodmap.card.ORDER_PART, p.kept.more, s.roof, s.roofs, p.own]) } else if s.walls > 0 { out.tell([bloodmap.card.ORDER_PART, p.kept.shape, s.wall, s.walls, sides]) }
                 }
             }
         }
@@ -855,10 +942,11 @@ test "buildings are drawn from what the card has, whatever they look like" {
         ("\"fill-extrusion-opacity\":1", [roofs, walls]), ("\"fill-extrusion-roof-color\":\"red\"", [roofs, walls]), ("\"fill-extrusion-rounded-corner-distance\":5", [roofs, walls])
         // First how near everything is, and then what one sees.
         ("\"fill-extrusion-opacity\":[\"get\",\"o\"]", [roofs, walls, roofs, walls])
+        ("\"fill-extrusion-roof-shape\":\"gabled\"", [bloodmap.card.PROGRAM_LID_CAST, bloodmap.card.PROGRAM_WALL_CAST, bloodmap.card.PROGRAM_LAYER, bloodmap.card.PROGRAM_SLOPE, bloodmap.card.PROGRAM_FACADE]) // in the sun
         ("\"fill-extrusion-ambient-occlusion-wall-intensity\":1", [roofs, dark]), ("\"fill-extrusion-ambient-occlusion-ground-intensity\":1", [bloodmap.card.PROGRAM_LINE, roofs, walls])
     ]
     for (paint, programs) in tries {
-        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"fill-extrusion","source":"g","paint":{"fill-extrusion-height":20,PAINT}}]}"##.replace("PAINT", paint))) catch { _ => fail std.Malformed { at: 0 } }
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"fill-extrusion","source":"g","paint":{"fill-extrusion-height":20,PAINT}}]}"##.replace("PAINT", paint).replace("\"version\":8", if paint.contains("gabled") { "\"version\":8,\"light\":{\"shadow-intensity\":1}" } else { "\"version\":8" }))) catch { _ => fail std.Malformed { at: 0 } }
         let w = World.new(move style)
         w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Feature\",\"properties\":{\"o\":0.5},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0.0005,0],[0.0005,0.0005],[0,0.0005],[0,0]]]}}")?))
         let (stock, out) = (Stock.new(), bloodmap.card.Orders.new())

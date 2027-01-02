@@ -21,7 +21,7 @@ pub fn outline_space(t: Tried, mut list: bloodmap.gfx.List) {
         let ink = bloodmap.gfx.packed(color)
         let r = (b.x1 - b.x0) / 2.0
         let from = list.dots.len()
-        list.dots.push(bloodmap.gfx.Dot { x: ((b.x0 + b.x1) / 2.0).to_f32(), y: ((b.y0 + b.y1) / 2.0).to_f32(), r: (r - 1.0).to_f32(), rim: 1.0, soft: 0.0, ink: 0, edge: ink })
+        list.dots.push(bloodmap.gfx.Dot { x: ((b.x0 + b.x1) / 2.0).to_f32(), y: ((b.y0 + b.y1) / 2.0).to_f32(), r: (r - 1.0).to_f32(), rim: 1.0, soft: 1.0, ink: 0, edge: ink })
         list.cmds.push(.Dots { from, to: from + 1 })
         return
     }

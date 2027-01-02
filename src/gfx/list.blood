@@ -528,7 +528,7 @@ pub fn unpacked(p: u32) -> bloodmap.color.Rgba { bloodmap.color.Rgba { r: (p & 2
 priv fn level(x: f64) -> u32 { (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 
 /// A disc with a rim around it. `ink` and `edge` are colours from `packed`; `soft` is how many
-/// pixels the outer border takes to fade.
+/// pixels either border takes to fade, inside of it.
 @derive(Copy, Plain)
 pub struct Dot { pub x: f32, pub y: f32, pub r: f32, pub rim: f32, pub soft: f32, pub ink: u32, pub edge: u32 }
 

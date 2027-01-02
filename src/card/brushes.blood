@@ -104,9 +104,10 @@ void main() {
 }
 "#
 
-/// Numbers on a grid, `O[1].yz` cells of `O[1].x` pixels, in the colours of the picture. `O[1].w` is the opacity.
+/// Numbers on a grid, `O[1].yz` cells of `O[1].x` pixels, in the colours of the picture. `O[1].w` is the opacity. They are four
+/// to a texel of the table, or with `O[2].x` each in one of its own.
 priv const HEAT_FRAGMENT: str = r#"
-float cell(ivec2 p) { int i = p.y * int(O[1].y) + p.x; return texelFetch(table, ivec2((i >> 2) & 1023, i >> 12), 0)[i & 3]; }
+float cell(ivec2 p) { if (O[2].x > 0.0) return texelFetch(table, p, 0).x; int i = p.y * int(O[1].y) + p.x; return texelFetch(table, ivec2((i >> 2) & 1023, i >> 12), 0)[i & 3]; }
 void main() {
     ivec2 most = ivec2(O[1].yz) - 1;
     vec2 q = clamp(here() / O[1].x - 0.5, vec2(0.0), vec2(most));
@@ -238,7 +239,7 @@ flat out vec4 size;
 flat out vec4 tint;
 flat out vec4 edge;
 void main() {
-    size = vec4(a.zw, 1.0 / max(b.x, 1.0), 0.0);
+    size = vec4(a.zw, 1.0 / max(b.x, 0.01), 0.0);
     tint = color(b.yz);
     edge = color(vec2(b.w, c));
     at = (vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0) * (a.z + a.w);
@@ -255,8 +256,7 @@ void main() {
     float r = length(at);
     float full = smoothstep(0.0, 1.0, (size.x + size.y - r) * size.z);
     float mid = size.y > 0.0 ? smoothstep(0.0, 1.0, (size.x - r) * size.z) : 1.0;
-    vec4 c = mix(edge, tint, mid);
-    ink = vec4(c.rgb, 1.0) * (c.a * full);
+    ink = mix(vec4(edge.rgb, 1.0) * edge.a, vec4(tint.rgb, 1.0) * tint.a, mid) * full;
 }
 "#
 

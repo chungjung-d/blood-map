@@ -33,6 +33,8 @@ fn layout_of(layout: u32) -> Option<Layout> {
         bloodmap.card.LAYOUT_WIDE_LINE => Layout { stride: 44, each: true, parts: [ints(4, 0), ints(4, 16), words(3, 32)] }
         bloodmap.card.LAYOUT_WIDE_WALL => Layout { stride: 20, each: true, parts: [ints(4, 0), words(1, 16)] }
         bloodmap.card.LAYOUT_SPOTS => Layout { stride: 12, each: true, parts: [ints(2, 0), words(1, 8)] }
+        bloodmap.card.LAYOUT_FACADE => Layout { stride: 40, each: true, parts: [ints(4, 0), words(1, 16), floats(3, 20), floats(2, 32)] }
+        bloodmap.card.LAYOUT_SLOPE => Layout { stride: 24, each: false, parts: [ints(2, 0), words(1, 8), floats(3, 12)] }
         _ => return .None
     })
 }
@@ -102,6 +104,8 @@ pub struct Card {
     /// The pictures that were drawn aside, by their numbers.
     asides: Map<u32, Aside>
     turned: Option<Turned>
+    /// A grid of numbers to add to.
+    grid: Option<Aside>
     /// A shape with no points, for programs that know theirs, and a picture of one pixel, for slots that nothing is in.
     empty: u32
     blank: u32
@@ -150,7 +154,7 @@ pub fn Card.new(es: bool, samples: i32) -> Card needs { Gl } {
     // Some tell how far they would go, and then do not.
     if sharp[0] > 0 { Gl.texture_set(TEXTURE_2D, ANISOTROPY, 1) }
     if Gl.get_error() != 0 { sharp[0] = 0 }
-    Card { sources, programs, things: Map.new(), surfaces: Map.new(), asides: Map.new(), turned: .None, empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), side: side[0], sharp: sharp[0], turns: 0 }
+    Card { sources, programs, things: Map.new(), surfaces: Map.new(), asides: Map.new(), turned: .None, grid: .None, empty, blank, most: std.num.min(samples, most[0]), samples: std.num.min(samples, most[0]), side: side[0], sharp: sharp[0], turns: 0 }
 }
 
 fn log_of(text: [u8], size: i32) -> str { std.text.from_utf8_lossy(text[0..std.num.clamp(size, 0, text.len().to_i32()).to_u64()]) }
@@ -351,6 +355,37 @@ fn Card.tear(mut c: Card, id: u32) needs { Gl } {
     Gl.delete_textures(1, [a.on.texture])
 }
 
+/// A grid of that size, as it was left.
+fn Card.grid(mut c: Card, width: i32, height: i32) -> Sheet needs { Gl } {
+    if c.grid is .Some(g) {
+        if g.width == width && g.height == height {
+            c.grid = .Some(Aside { last: c.turns, ..g })
+            return g.on
+        }
+        c.drop_grid()
+    }
+    let s = Sheet { texture: 0, frame: 0 }
+    Gl.gen_textures(1, mut s.texture)
+    filtered(s.texture, NEAREST, NEAREST)
+    Gl.gen_frames(1, mut s.frame)
+    Gl.bind_frame(FRAME, s.frame)
+    // Cards that cannot draw numbers that are not whole do with 256 steps.
+    for (format, kind) in [(RGBA16F, FLOAT), (RGBA8, BYTE)] {
+        Gl.texture_image(TEXTURE_2D, 0, format.to_i32(), width, height, 0, RGBA, kind, .None)
+        Gl.frame_texture(FRAME, COLOR_POINT, TEXTURE_2D, s.texture, 0)
+        if Gl.frame_status(FRAME) == FRAME_COMPLETE { break }
+    }
+    c.grid = .Some(Aside { width, height, on: s, last: c.turns })
+    s
+}
+
+fn Card.drop_grid(mut c: Card) needs { Gl } {
+    let .Some(g) = c.grid else { return }
+    Gl.delete_frames(1, [g.on.frame])
+    Gl.delete_textures(1, [g.on.texture])
+    c.grid = .None
+}
+
 fn Card.sheet(c: Card, width: i32, height: i32, levels: i32) -> Sheet needs { Gl } {
     let s = Sheet { texture: 0, frame: 0 }
     Gl.gen_textures(1, mut s.texture)
@@ -387,6 +422,7 @@ pub fn Card.clear(mut c: Card) needs { Gl } { for id in c.things.keys() { c.drop
 pub fn Card.free(mut c: Card) needs { Gl } {
     c.clear()
     c.drop_turned()
+    c.drop_grid()
     for key in c.surfaces.keys() { c.forget(key) }
     for id in c.asides.keys() { c.tear(id) }
     for p in c.programs { if p is .Some(m) { Gl.delete_program(m.program) } }

@@ -268,6 +268,29 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
                 Gl.view_port(0, 0, before.width, before.height)
                 i += 1
             }
+            bloodmap.card.ORDER_ADD => {
+                let (width, height) = (a.to_i32(), b.to_i32())
+                let on = c.grid(width, height)
+                n.settle(0)
+                // Nothing may be read and drawn on at once.
+                n.bound[0] = 0
+                n.bind(0, c.blank)
+                Gl.bind_frame(FRAME, on.frame)
+                Gl.view_port(0, 0, width, height)
+                Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+                Gl.clear(COLOR_BIT)
+                Gl.enable(BLEND)
+                Gl.blend(ONE, ONE)
+                i += 3
+            }
+            bloodmap.card.ORDER_SUM => {
+                Gl.disable(BLEND)
+                Gl.blend(ONE, ONE_MINUS_SRC_ALPHA)
+                Gl.bind_frame(FRAME, n.on.frame)
+                Gl.view_port(0, 0, n.on.width, n.on.height)
+                if c.grid is .Some(g) { n.bind(0, g.on.texture) }
+                i += 1
+            }
             bloodmap.card.ORDER_PLAIN => {
                 n.show(main, waste)
                 i += 1
@@ -285,6 +308,7 @@ pub fn Card.draw(mut c: Card, o: bloodmap.card.Orders, width: u64, height: u64, 
     for k in idle { c.forget(k) }
     let old: Vec<u32> = [id for (id, a) in c.asides.entries() if c.turns - a.last > IDLE]
     for id in old { c.tear(id) }
+    if c.grid is .Some(g) { if c.turns - g.last > IDLE { c.drop_grid() } }
     Gl.flush()
 }
 

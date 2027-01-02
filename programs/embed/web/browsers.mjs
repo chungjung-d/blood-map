@@ -41,7 +41,7 @@ const FILES = {
     ],
   }),
   '/land.json': JSON.stringify({ type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } }),
-  // Every kind of picture that a style can name, each in another quarter of the view.
+  // Every kind of picture that a style can name, each in another quarter of the view, and something warm in a corner.
   '/pictures.json': JSON.stringify({
     version: 8, center: [0, 0], zoom: 1, sprite: `icons`,
     sources: {
@@ -50,6 +50,7 @@ const FILES = {
       broken: { type: 'raster', tiles: ['broken/{z}/{x}/{y}.png'] },
       yellow: { type: 'image', url: 'yellow.png', coordinates: [[0, 0], [90, 0], [90, -60], [0, -60]] },
       here: { type: 'geojson', data: { type: 'Point', coordinates: [-35, -25] } },
+      warm: { type: 'geojson', data: { type: 'Point', coordinates: [60, 35] } },
     },
     layers: [
       { id: 'hills', type: 'color-relief', source: 'hills', paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], 0, '#000000', 100, '#00ff00', 200, '#000000'] } },
@@ -57,6 +58,7 @@ const FILES = {
       { id: 'red', type: 'raster', source: 'red', paint: { 'raster-fade-duration': 0 } },
       { id: 'yellow', type: 'raster', source: 'yellow', paint: { 'raster-fade-duration': 0 } },
       { id: 'here', type: 'symbol', source: 'here', layout: { 'icon-image': 'blue' } },
+      { id: 'warm', type: 'heatmap', source: 'warm', paint: { 'heatmap-color': ['step', ['heatmap-density'], '#00000000', 0.2, '#ffffff'] } },
     ],
   }),
   // 100 metres: 128 times 256 and 100, less 32768.
@@ -627,7 +629,7 @@ async function pictures(page, gpu) {
       window.map = new BloodMap(document.querySelector('#map'), { style: 'pictures.json', gpu })
       await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || setTimeout(done, 400)))
     }, gpu)
-    for (const [x, y, colour] of [[300, 75, [0, 255, 0]], [100, 75, [255, 0, 0]], [300, 225, [255, 255, 0]], [100, 223, [0, 0, 255]], [20, 280, [0, 255, 0]]]) close(await colourOf(page, x, y), colour, 40)
+    for (const [x, y, colour] of [[300, 75, [0, 255, 0]], [100, 75, [255, 0, 0]], [300, 225, [255, 255, 0]], [100, 223, [0, 0, 255]], [20, 280, [0, 255, 0]], [370, 44, [255, 255, 255]]]) close(await colourOf(page, x, y), colour, 40)
     assert.equal(asked.filter(url => url === '/blood-map-files.wasm').length, noisy ? 2 : 0)
     assert.equal(new Set(asked.filter(url => url.endsWith('.png'))).size, asked.filter(url => url.endsWith('.png')).length)
   }

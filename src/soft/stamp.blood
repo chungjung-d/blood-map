@@ -88,9 +88,9 @@ pub fn dots(mut px: [u32], w: u64, h: u64, top: f32, list: bloodmap.gfx.List, ru
             let (x0, y0, x1, y1) = touched(d.x - r, y - r, d.x + r, y + r, w, h)
             if veil.hides(x0, y0, x1, y1) { continue }
             shown.push(i)
-            if d.soft > 0.0 || d.ink >> 24 != 255 || (d.rim > 0.0 && d.edge >> 24 != 255) { continue }
+            if d.soft >= r || d.ink >> 24 != 255 || (d.rim > 0.0 && d.edge >> 24 != 255) { continue }
             // The square inside the disc.
-            let q = (d.r + d.rim - 1.0) * 0.7071
+            let q = (r - d.soft) * 0.7071
             veil.cover(d.x - q, y - q, d.x + q, y + q)
         }
         shown.reverse()
@@ -107,7 +107,7 @@ priv fn dot(mut px: [u32], w: u64, h: u64, top: f32, d: bloodmap.gfx.Dot) {
     let ink_a = (d.ink >> 24).to_f32() / 255.0
     let edge_a = if d.rim > 0.0 { (d.edge >> 24).to_f32() / 255.0 } else { ink_a }
     // How wide the fading border is, inside the edge of the rim and inside that of the disc.
-    let soft = std.f32.max(d.soft, 1.0)
+    let soft = std.f32.max(d.soft, 0.01)
     let fade = 1.0 / soft
     // Inside this radius a pixel is ink and nothing else.
     let core = std.f32.max(d.r - soft, 0.0)
@@ -135,8 +135,10 @@ priv fn dot(mut px: [u32], w: u64, h: u64, top: f32, d: bloodmap.gfx.Dot) {
             let cover = eased((out - r) * fade)
             if cover <= 0.0 { continue }
             let mid = if d.rim > 0.0 { eased((d.r - r) * fade) } else { 1.0 }
-            let src = if mid >= 1.0 { ink } else if mid <= 0.0 { edge } else { over(edge, ink, weight(mid)) }
-            px[row + x] = over(px[row + x], src, weight(cover * (edge_a + (ink_a - edge_a) * mid)))
+            let all = edge_a + (ink_a - edge_a) * mid
+            if all <= 0.0 { continue }
+            let src = if mid >= 1.0 { ink } else if mid <= 0.0 { edge } else { over(edge, ink, weight(ink_a * mid / all)) }
+            px[row + x] = over(px[row + x], src, weight(cover * all))
         }
     }
 }

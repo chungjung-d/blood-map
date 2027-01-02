@@ -219,6 +219,19 @@ pub fn Press.list(mut p: Press, list: bloodmap.gfx.List, assets: bloodmap.gfx.As
     for c in list.cmds { p.command(c, list, assets, icons, mut out) }
 }
 
+/// Shows the numbers on a grid that are in `SLOT_TABLE` by 256 `colors`. `how` is how many pixels a cell has each way, how many there
+/// are across and down, and the opacity. They were `added` up by the card, or are four to a texel.
+pub fn Press.warm(mut p: Press, colors: [u32], how: (f64, f64, f64, f64), added: bool, mut out: Orders) {
+    let colors = p.palette(colors, mut out)
+    p.use(PROGRAM_HEAT, if p.laid.is_some() && p.before.is_none() { STATE_BLEND | STATE_BEHIND } else { STATE_BLEND }, 0, mut out)
+    let at = out.here()
+    out.four(0.0, 0.0, p.width, p.height)
+    out.four(how.0, how.1, how.2, how.3)
+    out.four(if added { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0)
+    fill_up(at, mut out)
+    out.tell([ORDER_BIND, SLOT_PICTURE, colors, ORDER_BOX, at])
+}
+
 /// Has `list` drawn by somebody else, and lays their picture over this one.
 pub fn Press.rest(mut p: Press, move list: bloodmap.gfx.List, mut out: Orders) {
     p.flush(mut out)
@@ -346,17 +359,12 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
             p.flush(mut out)
             let f = list.fields[field]
             if f.w == 0 || f.h == 0 { return }
-            let colors = p.palette(list.inks.view_of()[lut..lut + 256], mut out)
             let t = Load { id: p.passing(), layout: LAYOUT_TABLE, brief: true }
             t.floats.append_copy(f.cells)
             while t.floats.len() % 4 != 0 { t.floats.push(0.0) }
-            p.use(PROGRAM_HEAT, if p.laid.is_some() && p.before.is_none() { STATE_BLEND | STATE_BEHIND } else { STATE_BLEND }, 0, mut out)
-            let at = out.here()
-            out.four(0.0, 0.0, p.width, p.height)
-            out.four(f.step, f.w.to_f64(), f.h.to_f64(), opacity)
-            fill_up(at, mut out)
-            out.tell([ORDER_BIND, SLOT_TABLE, t.id, ORDER_BIND, SLOT_PICTURE, colors, ORDER_BOX, at])
+            out.tell([ORDER_BIND, SLOT_TABLE, t.id])
             out.loads.push(move t)
+            p.warm(list.inks.view_of()[lut..lut + 256], (f.step, f.w.to_f64(), f.h.to_f64(), opacity), false, mut out)
         }
         .Relief { relief, src, inv, bounds, by, lut, opacity, sharp } => {
             p.flush(mut out)

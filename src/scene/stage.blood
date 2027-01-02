@@ -238,6 +238,14 @@ pub fn Ball.lift(b: Ball, p: bloodmap.tile.Pt) -> (f64, f64, f64) {
     (v.x, v.y, v.z)
 }
 
+/// What it takes to do the same elsewhere: where the camera is to the east and to the south of the middle, in radii, and four
+/// times what goes with a pixel of the page, in device pixels times distance, with one more number each: the middle of the view
+/// and the radius; a pixel to the east, and how round the ball is; to the south, and how high the camera is in radii; and up, with
+/// the latitude of the middle as it is on the map, in radians.
+fn Ball.told(b: Ball) -> ((f64, f64), [((f64, f64, f64), f64); 4]) {
+    ((dot(b.eye, b.e), dot(b.eye, b.s)), [(b.middle.parts(), b.radius), (b.by_e.parts(), b.round), (b.by_s.parts(), dot(b.eye, b.u) - 1.0), (b.by_u.parts(), (0.5 - b.at.y) * std.f64.TAU)])
+}
+
 /// World positions near `p`, `up` CSS pixels above the ground, to device pixels: exact at `p`.
 pub fn Ball.near(b: Ball, p: bloodmap.tile.Pt, up: f64) -> bloodmap.gfx.Mat3 {
     let (n, dx, dy) = on_sphere(p)

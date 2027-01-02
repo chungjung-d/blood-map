@@ -40,6 +40,14 @@ pub const PROGRAM_DASHED_LINE: u32 = 25
 pub const PROGRAM_OWN_LINE: u32 = 26
 /// The same as `PROGRAM_WALL` for walls that get dark towards the ground.
 pub const PROGRAM_DARK_WALL: u32 = 27
+/// The walls and the roofs of buildings with roofs that are not flat, or with pictures on them.
+pub const PROGRAM_FACADE: u32 = 28
+pub const PROGRAM_SLOPE: u32 = 29
+/// The shadows that walls and roofs of all kinds cast on level ground.
+pub const PROGRAM_WALL_CAST: u32 = 30
+pub const PROGRAM_LID_CAST: u32 = 31
+/// What the points of a heatmap add to it.
+pub const PROGRAM_BUMP: u32 = 32
 
 /// Has a program draw on what `squeeze` says of the picture: what heights on the screen are multiplied by, and what is added,
 /// both as shares of half the picture. Where nothing is squeezed that is 1 and 0. Fragments get the row they are on from
@@ -59,5 +67,8 @@ pub fn programs() -> Vec<Program> {
     for dashed in [false, true] { all.push(plain(dashed).on_strips()) }
     all.push(own_line().on_strips())
     all.push(dark_wall().on_strips())
+    for p in facades() { all.push(p.clone().on_strips()) }
+    for p in casts() { all.push(p.clone().on_strips()) }
+    all.push(bump())
     all
 }

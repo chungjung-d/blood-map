@@ -103,6 +103,12 @@ fn Town.in_view(t: Town, rig: Rig, clip: bloodmap.tile.Box2, width: f64, height:
 /// Whether `b` has all of `a`, and not just the edge of it.
 priv fn bloodmap.tile.Box2.has(b: bloodmap.tile.Box2, a: bloodmap.tile.Box2) -> bool { a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 < b.x1 && a.y1 < b.y1 }
 
+/// The same for what may be in the picture of what stands no more than `reach` from its ground.
+fn Town.around(t: Town, rig: Rig, reach: f64, width: f64, height: f64) -> Vec<Street> {
+    let wider = Town { lots: [], quarters: [Quarter { ground: q.ground.grow(reach), ..q } for q in t.quarters], top: 0.0 }
+    wider.in_view(rig, EVERYWHERE, width, height).0
+}
+
 /// Both shapes as they are.
 fn Town.whole(t: Town) -> Vec<Street> {
     if t.quarters.is_empty() { return [] }

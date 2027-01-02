@@ -41,6 +41,10 @@ pub const ORDER_STRIP: u32 = 14
 /// Puts the samples of every pixel together. What comes after is smooth by itself and needs no more than one, and nothing
 /// of it is nearer or farther, marked or counted, or makes a picture of its own.
 pub const ORDER_PLAIN: u32 = 15
+/// What is drawn until `ORDER_SUM` are numbers on a grid of `w1` by `w2`, all 0 at first, which are added up. The first row comes
+/// first. `ORDER_SUM` puts them in `SLOT_TABLE`.
+pub const ORDER_ADD: u32 = 16
+pub const ORDER_SUM: u32 = 17
 
 /// How many times four numbers every shape has of its own.
 pub const OWN: u64 = 6
@@ -104,6 +108,12 @@ pub const LAYOUT_WIDE_LINE: u32 = 11
 pub const LAYOUT_WIDE_WALL: u32 = 12
 /// Points that something round is drawn around, three words each: across, down and the feature.
 pub const LAYOUT_SPOTS: u32 = 13
+/// Walls, ten words each: from and to, across and down, the feature, and five numbers: how far below its top they end at either end,
+/// how far along the ring the second end is, and the tile that pictures on them start in.
+pub const LAYOUT_FACADE: u32 = 14
+/// Triangles of points, six words each: across, down, the feature, and three numbers: how far below its top they are, and how
+/// far to the east and to the south what is there leans.
+pub const LAYOUT_SLOPE: u32 = 15
 
 pub const TABLE_WIDTH: u64 = 1024
 pub const SHEET: u64 = 2048
@@ -151,8 +161,8 @@ pub fn Orders.tell(mut o: Orders, all: [u32]) { for w in all { o.words.push(w) }
 /// How many words there are to order `w`, with itself.
 fn length_of(w: u32) -> u64 {
     match w {
-        ORDER_PLAIN | ORDER_BEGIN | ORDER_BACK => 1
-        ORDER_SET | ORDER_BIND => 3
+        ORDER_PLAIN | ORDER_BEGIN | ORDER_BACK | ORDER_SUM => 1
+        ORDER_SET | ORDER_BIND | ORDER_ADD => 3
         ORDER_END | ORDER_DRAW => 4
         ORDER_PART | ORDER_ASIDE => 5
         _ => 2
@@ -175,7 +185,13 @@ fn Orders.plain(mut o: Orders) {
             ORDER_STATE => state = o.words[at + 1]
             ORDER_CLEAR | ORDER_SET | ORDER_BIND | ORDER_DROP => ()
             _ => {
-                more = (w == ORDER_DRAW || w == ORDER_PART) && state | STATE_BLEND == STATE_BLEND && is_smooth(program)
+                let plainly = state | STATE_BLEND == STATE_BLEND
+                more = match w {
+                    ORDER_DRAW | ORDER_PART => program == PROGRAM_BUMP || (plainly && is_smooth(program))
+                    ORDER_BOX => plainly && program == PROGRAM_HEAT
+                    // What is added up is drawn elsewhere.
+                    _ => w == ORDER_ADD || w == ORDER_SUM
+                }
                 if !more { from = i }
             }
         }
@@ -198,7 +214,7 @@ pub fn packed_at(x: f64, y: f64) -> u32 { half(x) | (half(y) << 16) }
 priv fn half(v: f64) -> u32 { std.f64.clamp(std.f64.round(v), -32768.0, 32767.0).to_i32().to_u32() & 0xffff }
 
 /// Where the order for one sample to a pixel comes in a picture of `parts`, and whether the others stay as they are: `c`
-/// clears it, `d` draws dots, `a` areas, `o` lines on no pixel twice, and dots between `(` and `)` are a picture of their own.
+/// clears it, `d` draws dots, `a` areas, `h` a heatmap, `o` lines on no pixel twice, and dots between `(` and `)` are a picture of their own.
 priv fn split(parts: str) -> (Option<u64>, bool) {
     let o = Orders.new()
     for p in parts.chars() {
@@ -206,6 +222,7 @@ priv fn split(parts: str) -> (Option<u64>, bool) {
             'c' => o.tell([ORDER_CLEAR, 0])
             'd' => o.tell([ORDER_USE, PROGRAM_SPOT, ORDER_STATE, STATE_BLEND, ORDER_SET, 0, 11, ORDER_DRAW, 1, 2, 44])
             'a' => o.tell([ORDER_USE, PROGRAM_FILL, ORDER_STATE, STATE_BLEND, ORDER_DRAW, 3, 0, 0])
+            'h' => o.tell([ORDER_ADD, 9, 9, ORDER_USE, PROGRAM_BUMP, ORDER_SET, 0, 11, ORDER_DRAW, 1, 2, 44, ORDER_SUM, ORDER_USE, PROGRAM_HEAT, ORDER_STATE, STATE_BLEND, ORDER_BOX, 9])
             'o' => o.tell([ORDER_USE, PROGRAM_LINE, ORDER_STATE, STATE_BLEND | STATE_ONCE, ORDER_DRAW, 4, 0, 0])
             '(' => o.tell([ORDER_BEGIN])
             _ => o.tell([ORDER_END, 5, 0, 0])
@@ -220,6 +237,6 @@ priv fn split(parts: str) -> (Option<u64>, bool) {
 
 test "what comes last and is smooth by itself is drawn with one sample to a pixel" {
     // All of it, or what comes after the areas or the other picture.
-    for (parts, at) in [("cdd", 0u64), ("cad", 10), ("cad(d)dd", 37)] { assert split(parts) == (.Some(at), true) }
+    for (parts, at) in [("cdd", 0u64), ("cad", 10), ("cad(d)dd", 37), ("cahd", 10)] { assert split(parts) == (.Some(at), true) }
     for parts in ["c", "cda", "co", "c(d)"] { assert split(parts) == (.None, true) }
 }
