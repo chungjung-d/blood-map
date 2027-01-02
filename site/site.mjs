@@ -456,7 +456,7 @@ near(field, '600px', async yes => {
 // ——— Where it runs ———
 
 const CODE = {
-  'Web page': `// npm install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood-map-web.tgz
+  'Web page': `// npm install https://github.com/chungjung-d/blood-map/releases/download/v0.8.0/blood-map-web.tgz
 import { BloodMap } from 'blood-map'
 
 const map = new BloodMap(document.querySelector('#map'), {
@@ -467,14 +467,14 @@ const map = new BloodMap(document.querySelector('#map'), {
 map.addEventListener('click', async ({ detail }) =>
   console.log(await map.featuresAt(detail.x, detail.y)))`,
   'Command line': `# macOS, Linux and Windows, with mise (mise.jdx.dev)
-mise use -g github:chungjung-d/blood-map@0.7.0
+mise use -g github:chungjung-d/blood-map@0.8.0
 
 # A picture
 blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
 
 # A window
 blood-map-window --center 2.35,48.86 -z 14 --pitch 60`,
-  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.7.0 --name bloodmap --caps Fs,Scheduler
+  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.8.0 --name bloodmap --caps Fs,Scheduler
 
 let engine = bloodmap.host.Engine.open("style.json")?
 let camera = bloodmap.scene.Camera {

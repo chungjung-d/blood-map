@@ -1,6 +1,6 @@
 Package {
     name: "bloodmap.app"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "bloodmap.app.main"
     deps: [
         Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },
