@@ -18,8 +18,11 @@ pub struct Inked {
     priv icons: Vec<bloodmap.gfx.Stamp>
     /// Icons that take more than a stamp, each after its halo.
     priv plates: Vec<bloodmap.gfx.Cmd>
-    priv halos: Vec<bloodmap.gfx.Cmd>
-    priv texts: Vec<bloodmap.gfx.Cmd>
+    /// The letters of all texts, and what else is among them: pictures, and icons that are not to be under all texts.
+    priv letters: Vec<bloodmap.gfx.Letter>
+    priv others: Vec<bloodmap.gfx.Cmd>
+    priv halos: Vec<bloodmap.gfx.Coat>
+    priv texts: Vec<bloodmap.gfx.Coat>
     /// For each symbol how far down it is, where its share of each list ends, and whether it is the first of its
     /// feature. Only kept when the order depends on it.
     priv rows: Vec<f32>
@@ -34,7 +37,7 @@ pub struct Inked {
 @derive(Copy)
 pub struct Ends { icons: u32, plates: u32, halos: u32, texts: u32 }
 
-pub fn Inked.new() -> Inked { Inked { icons: [], plates: [], halos: [], texts: [], rows: [], ends: [], firsts: [], fresh: true, tried: [] } }
+pub fn Inked.new() -> Inked { Inked { icons: [], plates: [], letters: [], others: [], halos: [], texts: [], rows: [], ends: [], firsts: [], fresh: true, tried: [] } }
 
 /// Whether nothing is to be drawn.
 pub fn Inked.is_empty(k: Inked) -> bool { k.icons.is_empty() && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() && k.tried.is_empty() }
@@ -66,8 +69,11 @@ pub fn Inked.append(mut k: Inked, more: Inked) {
     let by = k.ends_now()
     k.icons.append_copy(more.icons)
     k.plates.append_copy(more.plates)
-    k.halos.append_copy(more.halos)
-    k.texts.append_copy(more.texts)
+    let (letters, others) = (k.letters.len().to_u32(), k.others.len().to_u32())
+    k.letters.append_copy(more.letters)
+    k.others.append_copy(more.others)
+    for c in more.halos { k.halos.push(c.after(letters, others)) }
+    for c in more.texts { k.texts.push(c.after(letters, others)) }
     k.rows.append_copy(more.rows)
     k.firsts.append_copy(more.firsts)
     for e in more.ends { k.ends.push(Ends { icons: e.icons + by.icons, plates: e.plates + by.plates, halos: e.halos + by.halos, texts: e.texts + by.texts }) }
@@ -76,9 +82,9 @@ pub fn Inked.append(mut k: Inked, more: Inked) {
 priv fn slot_of(y: f32, slots: u64) -> u64 { std.num.min((std.f32.max(y + 128.0, 0.0) * 4.0).to_u64(), slots - 1) }
 
 /// The same with symbols sorted from the top of the screen down.
-pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks } {
+pub fn Inked.downwards(move k: Inked, height: f64) -> Inked needs { std.tasks.Tasks } {
     let n = k.rows.len()
-    if n < 2 { return k.clone() }
+    if n < 2 { return k }
     // Counting into quarter pixels is quicker than comparing.
     let slots = (height + 256.0).to_u64() * 4
     let starts: Vec<u32> = Vec.filled(slots + 1, 0)
@@ -98,13 +104,15 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
         end = from
     }
     let out = Inked.new()
-    out.tried.append_copy(k.tried)
+    out.tried = std.mem.take(mut k.tried)
     if k.icons.len() == n && k.plates.is_empty() && k.halos.is_empty() && k.texts.is_empty() {
         // One stamp each: many hands can deal them out.
         out.icons = Vec.filled(n, k.icons[0])
         std.tasks.par_for_chunks_mut(mut out.icons.view_of_mut(), 16384, { i, mut part => for j in 0..part.len() { part[j] = k.icons[order[i * 16384 + j].to_u64()] } })
         return out
     }
+    out.letters = std.mem.take(mut k.letters)
+    out.others = std.mem.take(mut k.others)
     out.icons.reserve(k.icons.len())
     for i in order {
         let at = i.to_u64()
@@ -117,11 +125,6 @@ pub fn Inked.downwards(k: Inked, height: f64) -> Inked needs { std.tasks.Tasks }
     }
     out
 }
-
-/// Something ready to draw: its texel-to-device transform, device bounds, and device pixels to a
-/// texel.
-@derive(Copy)
-pub struct Mark { spot: u32, mat: bloodmap.gfx.Mat3, bounds: bloodmap.gfx.Bounds, grain: f64 }
 
 /// Device bounds of the rectangle `w` by `h` under `mat`; `.None` when it reaches behind the camera.
 priv fn bounds_of(mat: bloodmap.gfx.Mat3, w: f64, h: f64) -> Option<bloodmap.gfx.Bounds> {
@@ -150,11 +153,25 @@ priv fn shift(m: bloodmap.gfx.Mat3, x: f64, y: f64) -> bloodmap.gfx.Mat3 {
     bloodmap.gfx.Mat3 { c: m.a * x + m.b * y + m.c, f: m.d * x + m.e * y + m.f, i: m.g * x + m.h * y + m.i, ..m }
 }
 
-/// The bitmap of a spot, whose middle on the line is where `at` puts the origin.
-priv fn mark_of(g: Spot, i: u64, at: bloodmap.gfx.Mat3, x: f64, y: f64, grain: f64, mut out: Vec<Mark>) {
+/// How the letters of a text come out: how many device pixels a unit of it is, and how much smaller than that it gets by
+/// leaning away, unless it is on a globe, where each letter leans in its own way.
+@derive(Copy)
+priv struct Brush { grain: f64, level: f64, round: bool }
+
+/// Adds a letter for spot `g`, whose middle on the line is where `at` puts the origin. Where a picture goes, or what cannot
+/// be seen, there is one without a glyph; `scale` is 0 in the latter case.
+priv fn Inked.letter(mut k: Inked, g: Spot, at: bloodmap.gfx.Mat3, x: f64, y: f64, b: Brush) {
     let mat = shift(at, x, y)
     if g.scale != 1.0 { mat = mat.after(bloodmap.gfx.place(0.0, 0.0, 0.0, g.scale)) }
-    if bounds_of(mat, g.w, g.h) is .Some(bounds) { out.push(Mark { spot: i.to_u32(), mat, bounds, grain: grain * g.scale }) }
+    let grain = b.grain * g.scale
+    let found = bounds_of(mat, g.w, g.h)
+    let .Some(bounds) = found else {
+        k.letters.push(bloodmap.gfx.Letter { glyph: bloodmap.gfx.NO_GLYPH, mat, bounds: bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, scale: 0.0, soft: 0.0 })
+        return
+    }
+    if g.picture > 0 { return k.letters.push(bloodmap.gfx.Letter { glyph: bloodmap.gfx.NO_GLYPH, mat, bounds, scale: grain, soft: 1.0 }) }
+    let soft = if b.round { lean_of(mat, g.w / 2.0, g.h / 2.0, grain) } else { b.level }
+    k.letters.push(bloodmap.gfx.Letter { glyph: g.sdf.to_u32(), mat, bounds, scale: grain * soft, soft })
 }
 
 const QUARTER: f64 = 1.570_796_326_794_896_6
@@ -163,17 +180,14 @@ const QUARTER: f64 = 1.570_796_326_794_896_6
 /// stand lower.
 const LIFT: f64 = -2.0
 
-/// The glyphs of a text that does not follow a line.
-priv fn upright_marks(s: Shaped, base: bloodmap.gfx.Mat3, grain: f64) -> Vec<Mark> {
-    let out: Vec<Mark> = []
-    for i in 0..s.spots.len() {
-        let g = s.spots[i]
+/// Adds the letters of a text that does not follow a line.
+priv fn Inked.upright(mut k: Inked, s: Shaped, base: bloodmap.gfx.Mat3, b: Brush) {
+    for g in s.spots {
         if s.down && g.stands {
             // The text lies on its side; these characters get up again.
-            mark_of(g, i, base.after(bloodmap.gfx.place(g.mid + LIFT + (g.scale - 1.0) * 5.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out)
-        } else { mark_of(g, i, base, g.x, g.y, grain, mut out) }
+            k.letter(g, base.after(bloodmap.gfx.place(g.mid + LIFT + (g.scale - 1.0) * 5.0, g.row, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, b)
+        } else { k.letter(g, base, g.x, g.y, b) }
     }
-    out
 }
 
 /// How a text goes along a line: on `moved`, if that is not the line itself, around `middle`, `sign` being the units of
@@ -231,17 +245,15 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     .Some(Walk { moved: .None, middle: middle + ahead, sign, down, more, drop: if flip && !how.steps { s.drop * 2.0 } else { 0.0 } })
 }
 
-/// The glyphs of a text that goes along `path`, which is that of `a`, as `walk` says, `turn` further turned by itself.
-priv fn Walk.marks(walk: Walk, s: Shaped, path: Path, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, grain: f64, turn: f64) -> Vec<Mark> {
+/// Adds the letters of a text that goes along `path`, which is that of `a`, as `walk` says, `turn` further turned by itself.
+priv fn Walk.letters(walk: Walk, s: Shaped, path: Path, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, b: Brush, turn: f64, mut ink: Inked) {
     let how = d.text
     // The directions of characters that do not turn with the line.
     let still = if how.lies { d.cam.aligned() } else { bloodmap.gfx.IDENTITY }
     let way = if walk.moved is .Some(p) { p } else { path }
     let k = std.f64.abs(walk.sign)
     let slid = -walk.more / 2.0
-    let out: Vec<Mark> = []
-    for i in 0..s.spots.len() {
-        let g = s.spots[i]
+    for g in s.spots {
         let mid = g.mid
         if walk.down {
             mid += slid + g.extra / 2.0
@@ -253,20 +265,20 @@ priv fn Walk.marks(walk: Walk, s: Shaped, path: Path, a: Anchor, d: Desk, base: 
         // Nearer to a pole the same size is more of the map.
         let k = k * d.larger(a, y)
         let at = if how.steps { plane.after(bloodmap.gfx.place(x, y, 0.0, 1.0)).after(still).after(bloodmap.gfx.place(0.0, 0.0, turn, k)) } else { plane.after(bloodmap.gfx.place(x, y, angle + turn, k)) }
-        if walk.down && g.stands { mark_of(g, i, at.after(bloodmap.gfx.place(0.0, g.row - walk.drop, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, grain, mut out) } else { mark_of(g, i, at, g.x - g.mid, g.y - walk.drop, grain, mut out) }
+        if walk.down && g.stands { ink.letter(g, at.after(bloodmap.gfx.place(0.0, g.row - walk.drop, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, b) } else { ink.letter(g, at, g.x - g.mid, g.y - walk.drop, b) }
     }
-    out
 }
 
 /// Where a text is, and the room it takes: at `base`, or along the line of its anchor. `grain` is how many device pixels a
 /// unit of it comes to.
 pub struct Laid { spaces: Vec<Space>, base: bloodmap.gfx.Mat3, grain: f64, walk: Option<Walk> }
 
-/// What `s`, laid out like that for `r` at `a`, consists of.
-priv fn Laid.marks(l: Laid, r: Ready, s: Shaped, a: Anchor, d: Desk) -> Vec<Mark> {
-    let .Some(walk) = l.walk else { return upright_marks(s, l.base, l.grain) }
-    let .Some(road) = a.road(d.text) else { return [] }
-    walk.marks(s, road.path, a, d, l.base, l.grain, r.turn)
+/// Adds the letters of `s`, laid out like that for `r` at `a`: one for each spot, or none at all.
+priv fn Laid.letters(l: Laid, r: Ready, s: Shaped, a: Anchor, d: Desk, mut ink: Inked) {
+    let b = Brush { grain: l.grain, level: if d.text.lies { std.f64.cos(d.cam.pitch * std.f64.PI / 180.0) } else { 1.0 }, round: d.text.lies && d.stage.ball.is_some() }
+    let .Some(walk) = l.walk else { return ink.upright(s, l.base, b) }
+    let .Some(road) = a.road(d.text) else { return }
+    walk.letters(s, road.path, a, d, l.base, b, r.turn, mut ink)
 }
 
 /// How many pixels off the screen a symbol still counts.
@@ -490,7 +502,9 @@ fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, 
             if text_shown {
                 if laid is .Some(l) {
                     if !d.text.quiet && !followed { for b in l.spaces { taken.add(b, d.text_over) } }
-                    w.paint_text(r, said, options[chosen], l.marks(r, options[chosen], a, d), d, a.clear, order is .Woven, mut ink)
+                    let from = ink.letters.len()
+                    l.letters(r, options[chosen], a, d, mut ink)
+                    if ink.letters.len() > from { w.paint_text(r, said, options[chosen], from, l.grain, a.clear, order is .Woven, mut ink) }
                 }
             }
             if taken.watched {
@@ -534,7 +548,6 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
     let pieces: Vec<Patch9> = if stretched { w.pieces(s, h.box) } else { [Patch9 { src: i.src, to: h.box }] }
     // Around text that runs down it takes the same quarter turn.
     let base = if stretched && s.down { h.base.after(bloodmap.gfx.place(0.0, 0.0, QUARTER, 1.0)) } else { h.base }
-    let out: Vec<bloodmap.gfx.Cmd> = []
     // Texels that are as large as pixels are shown as they are.
     let sharp = flat && s.size == 1.0 && s.turn == 0.0 && std.f64.abs(h.grain - i.ratio) < 1.0e-6
     // Distance fields are painted twice: the halo, then the shape itself.
@@ -561,10 +574,9 @@ pub fn World.paint_sign(w: World, s: Sign, h: Hung, clear: f64, stretched: bool,
                 ink: if i.sdf { bloodmap.gfx.packed(color) } else { 0 },
                 edge: bloodmap.gfx.Edge { scale: h.grain * std.f64.sqrt(sx * sy), grow: grow * more, blur: blur * more, hollow: c == 0 && s.ink.a * opacity < 1.0 },
             }
-            out.push(coat)
+            if woven { ink.stand_in(coat) } else { ink.plates.push(coat) }
         }
     }
-    if woven { ink.texts.append_copy(out) } else { ink.plates.append_copy(out) }
 }
 
 /// How much smaller than `grain` a unit at `(x, y)` comes out on screen because of how `mat` leans.
@@ -576,34 +588,48 @@ priv fn lean_of(mat: bloodmap.gfx.Mat3, x: f64, y: f64, grain: f64) -> f64 {
     std.f64.clamp(std.f64.sqrt(std.f64.abs(area)) / grain, 0.1, 1.0)
 }
 
-/// Paints `marks`, the characters and pictures of `s`, which is how `said` is laid out for `r`.
-priv fn World.paint_text(w: World, r: Ready, said: Phrase, s: Shaped, marks: Vec<Mark>, d: Desk, clear: f64, woven: bool, mut ink: Inked) {
+/// Colour `tint` of a text that is `ink` where it says nothing else, which is 0; `clear` is how much the haze leaves of it.
+priv fn Phrase.color(p: Phrase, tint: u32, ink: bloodmap.color.Rgba, clear: f64) -> bloodmap.color.Rgba { faded(if tint > 0 { faded(p.tints[tint.to_u64() - 1], ink.a) } else { ink }, clear) }
+
+/// Puts `c` among the texts.
+priv fn Inked.stand_in(mut k: Inked, c: bloodmap.gfx.Cmd) {
+    k.others.push(c)
+    k.texts.push(bloodmap.gfx.Coat.stand_in(k.others.len().to_u32()))
+}
+
+/// Paints the letters from number `from` on, which are those of `s`, which is how `said` is laid out for `r`. A unit of it
+/// is `grain` device pixels.
+priv fn World.paint_text(w: World, r: Ready, said: Phrase, s: Shaped, from: u64, grain: f64, clear: f64, woven: bool, mut ink: Inked) {
+    let (first, end) = (from.to_u32(), ink.letters.len().to_u32())
     let halo = faded(r.halo_ink, clear)
-    let level = if d.text.lies { std.f64.cos(d.cam.pitch * std.f64.PI / 180.0) } else { 1.0 }
-    let round = d.text.lies && d.stage.ball.is_some()
     if r.halo > 0.0 && halo.a > 0.0 {
-        for m in marks {
-            let g = s.spots[m.spot.to_u64()]
-            if g.picture > 0 { continue }
-            let soft = if round { lean_of(m.mat, g.w / 2.0, g.h / 2.0, m.grain) } else { level }
-            let k = m.grain / g.scale / r.size * soft
-            let c: bloodmap.gfx.Cmd = .Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color: halo, scale: m.grain * soft, grow: r.halo * k, blur: r.blur * k, hollow: r.ink.a < 1.0 }
-            if woven { ink.texts.push(c) } else { ink.halos.push(c) }
-        }
+        let k = grain / r.size
+        let c = bloodmap.gfx.Coat { from: first, to: end, color: halo, grow: r.halo * k, blur: r.blur * k, hollow: r.ink.a < 1.0 }
+        if woven { ink.texts.push(c) } else { ink.halos.push(c) }
     }
-    for m in marks {
-        let g = s.spots[m.spot.to_u64()]
-        let color = if g.tint > 0 { faded(said.tints[g.tint.to_u64() - 1], r.ink.a) } else { r.ink }
-        color = faded(color, clear)
-        if g.picture == 0 {
-            let soft = if round { lean_of(m.mat, g.w / 2.0, g.h / 2.0, m.grain) } else { level }
-            if color.a > 0.0 { ink.texts.push(.Glyph { glyph: g.sdf, inv: m.mat.inverse(), bounds: m.bounds, color, scale: m.grain * soft, grow: 0.0, blur: 0.0, hollow: false }) }
-            continue
-        }
+    let plain = said.color(0, r.ink, clear)
+    if said.tints.is_empty() && said.pictures.is_empty() {
+        if plain.a > 0.0 { ink.texts.push(bloodmap.gfx.Coat { from: first, to: end, color: plain }) }
+        return
+    }
+    // Letters of one colour in a row are one coat.
+    let (begun, tint) = (first, 0u32)
+    for i in 0..s.spots.len() {
+        let g = s.spots[i]
+        let at = first + i.to_u32()
+        if g.picture == 0 && g.tint == tint { continue }
+        ink.cover(begun, at, said.color(tint, r.ink, clear))
+        begun = at
+        tint = g.tint
+        if g.picture == 0 { continue }
+        begun = at + 1
+        let m = ink.letters[at.to_u64()]
         let .Some(texture) = w.sprite else { continue }
+        if m.scale <= 0.0 { continue }
+        let color = said.color(tint, r.ink, clear)
         let i = said.pictures[g.picture.to_u64() - 1]
         let mat = m.mat.after(bloodmap.gfx.Mat3 { a: g.w / i.src.w, e: g.h / i.src.h, ..bloodmap.gfx.IDENTITY })
-        ink.texts.push(.Image {
+        ink.stand_in(.Image {
             texture,
             src: i.src,
             inv: mat.inverse(),
@@ -611,10 +637,14 @@ priv fn World.paint_text(w: World, r: Ready, said: Phrase, s: Shaped, marks: Vec
             opacity: if i.sdf { 1.0 } else { color.a },
             tiled: false,
             ink: if i.sdf { bloodmap.gfx.packed(color) } else { 0 },
-            edge: bloodmap.gfx.Edge { scale: m.grain * g.w / i.src.w, grow: 0.0, blur: 0.0 },
+            edge: bloodmap.gfx.Edge { scale: m.scale * g.w / i.src.w, grow: 0.0, blur: 0.0 },
         })
     }
+    ink.cover(begun, end, said.color(tint, r.ink, clear))
 }
+
+/// Paints letters `from..to`, if that is any.
+priv fn Inked.cover(mut k: Inked, from: u32, to: u32, color: bloodmap.color.Rgba) { if to > from && color.a > 0.0 { k.texts.push(bloodmap.gfx.Coat { from, to, color }) } }
 
 priv fn stamp_of(mat0: bloodmap.gfx.Mat3, bounds: bloodmap.gfx.Bounds, icon: Icon, opacity: f64) -> bloodmap.gfx.Stamp {
     let mat = mat0
@@ -644,21 +674,63 @@ pub fn World.draw_labels(w: World, ink: Inked, mut list: bloodmap.gfx.List) {
         if to > from { list.cmds.push(.Stamps { from, to, texture }) }
     }
     list.cmds.append_copy(ink.plates)
-    list.cmds.append_copy(ink.halos)
-    list.cmds.append_copy(ink.texts)
+    list.coat(ink.letters, ink.halos, ink.others)
+    list.coat(ink.letters, ink.texts, ink.others)
     for t in ink.tried { outline_space(t, mut list) }
+}
+
+/// Has the card draw one layer's symbols. Spaces that were tried are not among them.
+pub fn World.order_labels(w: World, ink: Inked, mut press: bloodmap.card.Press, mut out: bloodmap.card.Orders) {
+    if w.sprite is .Some(texture) { if !ink.icons.is_empty() { press.stamps(ink.icons.view_of(), texture, w.assets, mut out) } }
+    press.plates(ink.plates, w.assets, w.sprite, mut out)
+    press.coats(ink.letters, ink.halos, ink.others, w.assets, w.sprite, mut out)
+    press.coats(ink.letters, ink.texts, ink.others, w.assets, w.sprite, mut out)
 }
 
 test "symbols further down cover those further up" {
     let k = Inked.new()
     // Of two features in one row the first is on top, and of one feature the last symbol.
     for (y, first) in [(30.0f64, true), (10.0, true), (20.0, true), (20.0, false), (10.0, true)] {
-        k.texts.push(.Heat { field: k.texts.len(), lut: 0, opacity: 1.0 })
+        let n = k.texts.len().to_u32()
+        k.texts.push(bloodmap.gfx.Coat { from: n, to: n + 1, color: bloodmap.color.CLEAR })
         if first { k.turn() }
         k.note(y)
     }
     provide { std.tasks.Tasks.Deterministic } {
-        let s = k.downwards(100.0)
-        assert [if c is .Heat { field, .. } { field } else { 9 } for c in s.texts] == [4, 1, 2, 3, 0]
+        let s = (move k).downwards(100.0)
+        assert [c.from for c in s.texts] == [4, 1, 2, 3, 0]
+    }
+}
+
+test "letters get one coat for each colour, and a card draws of them what a list has" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"towns","type":"symbol","source":"g","layout":{"text-field":["format","ab",{},"b",{"text-color":"#ff0000"},"aa",{}],"text-font":["A"]},"paint":{"text-halo-color":"#ffffff","text-halo-width":2,"text-halo-blur":1}}]}"##))?
+    let w = World.new(move style)
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}"#)?))
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some((c - 97).to_u64()), w: 4.0, h: 6.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    for _ in 0..2 { w.assets.glyphs.push(bloodmap.gfx.Sdf { w: 4, h: 6, dist: Vec.filled(24, 200) }) }
+    provide { std.tasks.Tasks.Deterministic } {
+        for pitch in [0.0f64, 50.0] {
+            let cam = Camera { lng: 0.0, lat: 0.0, zoom: 16.0, width: 300, height: 200, pitch, bearing: 20.0 }
+            let stage = w.stage(cam)
+            w.lay_out(mut stage, [0])
+            let air = w.air(stage)
+            let shot = Shot { cam, ground: stage.ground, seen: stage.seen, stage: move stage, width: 300.0, height: 200.0, air, above: false }
+            let all = w.place_labels(shot, [0])
+            let .Some(ink) = all.get_view(0) else { fail std.Malformed { at: 0 } }
+            assert ink.letters.len() == 5 && ink.halos.len() == 1 && [(c.from, c.to) for c in ink.texts] == [(0, 2), (2, 3), (3, 5)]
+            let list = bloodmap.gfx.List.new(300, 200)
+            w.draw_labels(ink, mut list)
+            assert list.cmds.len() == 10
+            let (one, other) = (bloodmap.card.Press.new(), bloodmap.card.Press.new())
+            let out = bloodmap.card.Orders.new()
+            one.list(list, w.assets, w.sprite, mut out)
+            w.order_labels(ink, mut other, mut out)
+            let (a, b) = (one.marks.floats, other.marks.floats)
+            assert a.len() == 200 && b.len() == 200
+            for i in 0..a.len() { assert std.f32.abs(a[i] - b[i]) < 1.0e-3 }
+        }
     }
 }
