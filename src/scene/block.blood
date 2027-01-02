@@ -187,7 +187,7 @@ pub fn block(w: World, src: bloodmap.tile.Layer, s: Seen, how: Build, shot: Shot
     let lamp = how.lamp
     if shot.stage.ball is .Some(b) {
         let (x, y, z) = b.lit_from(middle_of(fit, s.bounds.within(fit.clip)), (lamp.x, lamp.y, lamp.z))
-        lamp = Lamp { x, y, z, side: 1.0 - 2.0 * b.round, ..lamp }
+        lamp = Lamp { x, y, z, ..lamp }
     }
     let topping = s.color
     if how.roof_color is .Some(t) { topping = bloodmap.color.Rgba { a: s.color.a, ..solid(t.at(cam.zoom, f, src)) } }
@@ -417,6 +417,6 @@ priv fn Shell.walls_in(h: Shell, ring: [bloodmap.tile.Pt], whole: [bloodmap.tile
 /// Makes a face of the outline just added to a wall.
 priv fn Shell.face(h: Shell, from: u64, belt: Belt, nx: f64, ny: f64, near: bloodmap.gfx.Plane, inv: bloodmap.gfx.Mat3, mut list: bloodmap.gfx.List) {
     if list.mark() == from { return }
-    let skin = h.skin(inv, nx * h.lamp.side, ny, 0.0, belt.shade, mut list)
-    list.skinned(from, h.air.through(h.lamp.lit(belt.color, nx * h.lamp.side, ny, 0.0, belt.shade), h.far), near, skin)
+    let skin = h.skin(inv, nx, ny, 0.0, belt.shade, mut list)
+    list.skinned(from, h.air.through(h.lamp.lit(belt.color, nx, ny, 0.0, belt.shade), h.far), near, skin)
 }
