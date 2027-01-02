@@ -8,12 +8,12 @@ needs no graphics card, no driver and no display. This page is for who calls it 
 Every [release](https://github.com/chungjung-d/blood-map/releases) has it as `libbloodmap-VERSION-PLATFORM.tar.gz`, with its
 header and a small example:
 
-| | needs |
-|---|---|
-| `macos-arm64` | macOS 15 on Apple silicon |
-| `linux-x64` | glibc 2.28, and a processor with AVX2 |
-| `linux-arm64` | glibc 2.28 |
-| `windows-x64` | Windows 10, the Visual C++ runtime (`VCRUNTIME140.dll`), and a processor with AVX2 |
+| | needs | is tried on |
+|---|---|---|
+| `macos-arm64` | macOS 15 on Apple silicon | macOS 26 |
+| `linux-x64` | glibc 2.28, and a processor with AVX2 | AlmaLinux 8, Ubuntu 24.04 |
+| `linux-arm64` | glibc 2.28 | AlmaLinux 8, Ubuntu 24.04 |
+| `windows-x64` | the Visual C++ runtime (`VCRUNTIME140.dll`), and a processor with AVX2 | Windows Server 2025 |
 
 With glibc 2.28 or newer come Debian 10, Ubuntu 20.04, RHEL 8 and Amazon Linux 2023. There is none for Alpine, which has
 another C library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends, so

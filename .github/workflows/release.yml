@@ -99,7 +99,8 @@ jobs:
             mkdir /work
             cd /work
             tar -x
-            PATH=/blood:$PATH .github/scripts/library.sh /library'
+            PATH=/blood:$PATH .github/scripts/library.sh /library
+            CC=clang bindings/c/try.sh /library /tried'
           ldd library/lib/libbloodmap.so
           objdump -T library/lib/libbloodmap.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
           sudo apt-get update -qq
