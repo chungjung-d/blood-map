@@ -33,7 +33,7 @@ pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
 
 /// The path `by` to the right of this one, and how far along it the place is that is beside `s`. Stretches
 /// that turn more tightly than that are left out.
-pub fn Path.beside(p: Path, by: f64, s: f64) -> Option<Road> {
+pub fn Path.beside(p: Path, by: f64, s: f64) -> Option<Lane> {
     // Where each stretch that is left starts, and where it goes.
     let pts: Vec<bloodmap.tile.Pt> = []
     let ways: Vec<bloodmap.tile.Pt> = []
@@ -71,7 +71,7 @@ pub fn Path.beside(p: Path, by: f64, s: f64) -> Option<Road> {
     let .Some(path) = Path.new(pts.view_of()) else { return .None }
     let (x, y, dir) = p.point(s)
     let (sin, cos) = std.f64.sin_cos(dir)
-    .Some(Road { at: nearest(path, x - sin * by, y + cos * by, s / p.at[n]), path })
+    .Some(Lane { at: nearest(path, x - sin * by, y + cos * by, s / p.at[n]), path })
 }
 
 /// The direction of stretch `i`.
@@ -84,10 +84,10 @@ priv fn Path.way(p: Path, i: u64) -> bloodmap.tile.Pt {
 /// Nothing is shown that is nearer to the camera than this, the centre being 1 away.
 const NEAREST: f64 = 0.1
 
-/// What of `path` is before the camera around the place `s` along it, as it is on screen, and how much of that comes
-/// before the place, from 0 to 1. `put` says where a point is on screen, times how far away it is, and how far away.
-priv fn project(path: Path, s: f64, put: bloodmap.tile.Pt -> (f64, f64, f64)) -> Option<(Path, f64)> {
-    let pts: Vec<bloodmap.tile.Pt> = []
+/// What of `path` is before the camera around the place `s` along it, as it is on screen, and from where to where along
+/// the path that is. `put` says where a point is on screen, times how far away it is, and how far away.
+priv fn project(path: Path, s: f64, put: bloodmap.tile.Pt -> (f64, f64, f64)) -> Option<(Path, f64, f64)> {
+    let pts: Vec<bloodmap.tile.Pt> = Vec.with_capacity(path.pts.len())
     let (from, to) = (0.0f64, 0.0f64)
     let last: (f64, f64, f64) = (0.0, 0.0, 0.0)
     for i in 0..path.pts.len() {
@@ -115,11 +115,15 @@ priv fn project(path: Path, s: f64, put: bloodmap.tile.Pt -> (f64, f64, f64)) ->
     }
     if s > to { return .None }
     let .Some(seen) = Path.new(pts.view_of()) else { return .None }
-    .Some((seen, (s - from) / (to - from)))
+    .Some((seen, from, to))
 }
 
 /// The line a symbol follows, and how far along it the symbol is.
-pub struct Road { path: Path, at: f64 }
+@derive(Copy)
+pub struct Road { path: view Path, at: f64 }
+
+/// The same with a line of its own.
+pub struct Lane { path: Path, at: f64 }
 
 /// Where a text or an icon stands: on what `mat` puts on screen of the tile, `far` away, its anchor at `(x, y)`.
 @derive(Copy)
@@ -127,6 +131,7 @@ pub struct Pose { mat: bloodmap.gfx.Mat3, x: f64, y: f64, far: f64 }
 
 /// Where a symbol goes: a point of the tile, and what that comes to for its text and for its icon.
 /// `clear` is how much of it the haze leaves.
+@derive(Copy)
 pub struct Anchor {
     at: bloodmap.tile.Pt
     text: Pose
@@ -138,19 +143,26 @@ pub struct Anchor {
     bent: Option<(bloodmap.gfx.Mat3, f64)>
     /// Which tile of the zoom level it would be in, when the data comes in one piece.
     cell: u64
-    /// The line on the ground, in tile units, and on screen.
-    flat: Option<Road>
-    seen: Option<Road>
-    /// Which of the lines of its symbol that is, and how far along it the place is.
+    /// Which of the lines of its symbol it is on, if it is on any, and how far along that, in tile units.
     along: Option<(u32, f64)> = .None
+    /// The number of that line as it is on screen, and how far along it is there.
+    seen: Option<(u32, f64)> = .None
     /// What was decided about it, if that is so already.
     told: Option<Ruling> = .None
 }
 
 pub fn Anchor.pose(a: Anchor, how: Stance) -> Pose { if how.icon { a.icon } else { a.text } }
 
-/// The line it follows, on the ground or on screen.
-pub fn Anchor.road(a: Anchor, how: Stance) -> Option<view Road> from { a } { if how.lies { if a.flat is .Some(r) { .Some(r) } else { .None } } else if a.seen is .Some(r) { .Some(r) } else { .None } }
+/// The line that `a` follows: one of those of its symbol on the ground, which are `flat`, or one of those on screen.
+fn Anchor.road(a: Anchor, how: Stance, flat: Option<view Vec<Path>>, seen: Vec<Path>) -> Option<Road> from { flat, seen } {
+    if how.lies {
+        let .Some((i, at)) = a.along else { return .None }
+        let .Some(all) = flat else { return .None }
+        return .Some(Road { path: all[i.to_u64()], at })
+    }
+    let .Some((i, at)) = a.seen else { return .None }
+    .Some(Road { path: seen[i.to_u64()], at })
+}
 
 /// How far `(x, y)` is inside the rings; negative outside.
 priv fn depth_in(src: bloodmap.tile.Layer, rings: (u64, u64), x: f64, y: f64) -> f64 {
@@ -382,7 +394,7 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
         bent = .Some((fit.to_world, if d.how.absolute { up } else { d.stage.height(w, at) + up }))
         unit *= d.stage.shrunk(v)
     }
-    .Some(Anchor { at: p, text, icon, clear, unit, bent, cell: 0, flat: .None, seen: .None })
+    .Some(Anchor { at: p, text, icon, clear, unit, bent, cell: 0 })
 }
 
 /// How many times as many units of the tile at `a` something takes at its row `y` to look as large.
@@ -408,12 +420,10 @@ priv fn Desk.pose(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> 
     .Some(Pose { mat, x, y, far })
 }
 
-/// Every point the symbol of feature `f` stands at.
-pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64) -> Vec<Anchor> {
+/// Adds every point the symbol of feature `f` stands at to `out`.
+pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, up: f64, mut out: Vec<Anchor>) {
     let feature = src.features[f]
     let part = feature.parts.0
-    // Most have one place.
-    let out: Vec<Anchor> = Vec.with_capacity(if feature.parts.1 == part + 1 && src.part(part).len() == 1 { 1 } else { 0 })
     while part < feature.parts.1 {
         let run = src.part(part)
         // A polygon and its holes are one place, a line one at its start.
@@ -429,20 +439,27 @@ pub fn points_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, fit: Fit, 
                 .Line => run[0]
                 .Point => run[i]
             }
-            match move d.anchor(w, fit, p, up) {
-                .Some(a) => out.push(move a)
-                .None => ()
-            }
+            if d.anchor(w, fit, p, up) is .Some(a) { out.push(a) }
         }
     }
-    out
 }
 
-/// The anchor at `p`, which is `s` along `path`, if it can be seen. The line is only looked at the way it is used.
-fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: Path, s: f64) -> Option<Anchor> {
+/// The line of a symbol that was last put on screen, by its number there and among those of the symbol, if all of it is.
+@derive(Copy)
+struct Whole { of: u32, seen: u32 }
+
+/// The anchor at `p`, which is `s` along `path`, number `n` of its symbol, if it can be seen. The line is only looked at the
+/// way it is used, and once for all anchors on it, which come one after another: on screen it is added to `roads`.
+fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: Path, n: u32, s: f64, mut last: Option<Whole>, mut roads: Vec<Path>) -> Option<Anchor> {
     let .Some(a) = d.anchor(w, fit, p, up) else { return .None }
-    let flat = d.text.lies || d.icon.lies
-    if !d.text.lies || !d.icon.lies {
+    a.along = .Some((n, s))
+    if d.text.lies && d.icon.lies { return .Some(a) }
+    let total = path.at[path.at.len() - 1]
+    if last is .Some(l) { if l.of == n {
+        a.seen = .Some((l.seen, nearest(roads[l.seen.to_u64()], a.text.x, a.text.y, s / total)))
+        return .Some(a)
+    } }
+    {
         let m = a.text.mat
         let found = if d.stage.is_flat() { project(path, s, { q => (m.a * q.x + m.b * q.y + m.c, m.d * q.x + m.e * q.y + m.f, m.w(q.x, q.y)) }) } else {
             let slid = fit.slid(d.text.by)
@@ -453,15 +470,16 @@ fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: 
             })
         }
         match move found {
-            .Some((path, part)) => {
+            .Some((seen, from, to)) => {
                 // Pitch bends lengths, so find the anchor on the projected path again.
-                let at = nearest(path, a.text.x, a.text.y, part)
-                a.seen = .Some(Road { path: move path, at })
+                let number = roads.len().to_u32()
+                a.seen = .Some((number, nearest(seen, a.text.x, a.text.y, (s - from) / (to - from))))
+                if from == 0.0 && to == total { last = .Some(Whole { of: n, seen: number }) }
+                roads.push(move seen)
             }
-            .None => if !flat { return .None }
+            .None => if !d.text.lies && !d.icon.lies { return .None }
         }
     }
-    if flat { a.flat = .Some(Road { path: path.clone(), at: s }) }
     .Some(a)
 }
 
@@ -531,17 +549,12 @@ fn string_along(src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.t
     out
 }
 
-/// Those of the places `s`, `up` metres above the ground or the sea, that can be seen.
-fn Desk.posts(d: Desk, w: World, fit: Fit, s: Strung, up: f64) -> Vec<Anchor> {
-    let out: Vec<Anchor> = []
+/// Adds those of the places `s`, `up` metres above the ground or the sea, that can be seen, to `out`.
+fn Desk.posts(d: Desk, w: World, fit: Fit, s: Strung, up: f64, mut out: Vec<Anchor>, mut roads: Vec<Path>) {
+    let last: Option<Whole> = .None
     for t in s.stations {
-        if move d.strung(w, fit, t.at, up, s.paths[t.path.to_u64()], t.along) is .Some(a) {
-            a.cell = t.cell
-            a.along = .Some((t.path, t.along))
-            out.push(move a)
-        }
+        if d.strung(w, fit, t.at, up, s.paths[t.path.to_u64()], t.path, t.along, mut last, mut roads) is .Some(a) { out.push(Anchor { cell: t.cell, ..a }) }
     }
-    out
 }
 
 /// How much larger than the ground something that lies on it is drawn: it shrinks with distance, but only half
@@ -641,8 +654,8 @@ test "a line that goes on behind the camera is followed as far as there" {
     let .Some(path) = Path.new([bloodmap.tile.Pt { x: 0.0, y: 0.0 }, bloodmap.tile.Pt { x: 25.0, y: 0.0 }, bloodmap.tile.Pt { x: 50.0, y: 0.0 }]) else { fail std.Malformed { at: 0 } }
     // It is behind the camera from 10.8 to 39.2.
     let put: fn(bloodmap.tile.Pt) -> (f64, f64, f64) = { q => (q.x, 0.0, std.f64.abs(q.x - 25.0) / 12.0 - 13.0 / 12.0) }
-    let .Some((first, part)) = project(path, 5.4, { q => put(q) }) else { fail std.Malformed { at: 1 } }
-    let .Some((_, end)) = project(path, 50.0, { q => put(q) }) else { fail std.Malformed { at: 2 } }
-    assert std.f64.abs(first.pts[first.pts.len() - 1].x - 108.0) < 0.01 && std.f64.abs(part - 0.5) < 1.0e-6 && end == 1.0
+    let .Some((first, from, to)) = project(path, 5.4, { q => put(q) }) else { fail std.Malformed { at: 1 } }
+    let .Some((_, back, end)) = project(path, 50.0, { q => put(q) }) else { fail std.Malformed { at: 2 } }
+    assert std.f64.abs(first.pts[first.pts.len() - 1].x - 108.0) < 0.01 && from == 0.0 && std.f64.abs(to - 10.8) < 1.0e-6 && back > 38.0 && end == path.at[path.at.len() - 1]
     assert project(path, 20.0, { q => put(q) }).is_none() && project(path, 38.0, { q => put(q) }).is_none()
 }

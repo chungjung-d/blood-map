@@ -526,7 +526,8 @@ pub struct Ready {
     phrase: u32
     /// The feature: its place, source layer and number.
     origin: (u32, u32, u32)
-    anchors: Vec<Anchor>
+    /// From where to where among the anchors there are its own.
+    anchors: (u64, u64)
     /// The number of its strand, and the lines they are on unless these are in the book.
     strand: u32
     lines: Vec<Path>
@@ -546,44 +547,74 @@ pub struct Ready {
     blur: f64
 }
 
-/// Works out one symbol, or `.None` when it has nothing to show or nowhere to go. `known` is its phrase if that is in the
-/// book; otherwise it goes `aside`. `fit` is for `src`, where its feature is.
-priv fn ready(w: World, d: Desk, wish: Wish, known: u32, src: bloodmap.tile.Layer, fit: Fit, mut aside: Vec<Phrase>) -> Option<Ready> {
+/// Symbols of a layer in the order they choose places, and what they have by number: the phrases that are not in the book,
+/// the anchors, and the lines they follow as these are on screen.
+struct Crowd { all: Vec<Ready>, aside: Vec<Phrase>, anchors: Vec<Anchor>, roads: Vec<Path> }
+
+/// None yet, but room for `many`, most of which stand in one place.
+fn Crowd.new(many: u64) -> Crowd { Crowd { all: Vec.with_capacity(many), aside: [], anchors: Vec.with_capacity(many), roads: [] } }
+
+/// Adds `more`.
+priv fn Crowd.join(mut c: Crowd, move more: Crowd) {
+    let (aside, anchors, roads) = (c.aside.len().to_u32(), c.anchors.len(), c.roads.len().to_u32())
+    for r in mut more.all {
+        if r.phrase >= ASIDE { r.phrase += aside }
+        r.anchors = (r.anchors.0 + anchors, r.anchors.1 + anchors)
+    }
+    if roads > 0 { for a in mut more.anchors { if a.seen is .Some((i, at)) { a.seen = .Some((i + roads, at)) } } }
+    c.all.append_move(std.mem.take(mut more.all))
+    c.aside.append_move(std.mem.take(mut more.aside))
+    c.anchors.append_copy(more.anchors)
+    c.roads.append_move(std.mem.take(mut more.roads))
+}
+
+/// Works out one symbol and adds it, unless it has nothing to show or nowhere to go. `known` is its phrase if that is in the
+/// book. `fit` is for `src`, where its feature is.
+priv fn World.add_point(w: World, d: Desk, wish: Wish, known: u32, src: bloodmap.tile.Layer, fit: Fit, mut c: Crowd) {
     let f = wish.feature.to_u64()
+    let from = c.anchors.len()
     // Most points are off screen; shaping them would be wasted.
-    let anchors: Vec<Anchor> = points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src))
-    if anchors.is_empty() { return .None }
-    let phrase = w.noted(d, known, f, src, mut aside)
-    let said = w.phrase_at(phrase, aside)
+    points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src), mut c.anchors)
+    if c.anchors.len() == from { return }
+    let phrase = w.noted(d, known, f, src, mut c.aside)
+    let Some((sign, homeless)) = w.shown_of(d, w.phrase_at(phrase, c.aside), f, src) else {
+        c.anchors.truncate(from)
+        return
+    }
+    c.all.push(d.made(phrase, (wish.place, wish.layer, wish.feature), src, fit, d.places[wish.place.to_u64()], (from, c.anchors.len()), NOWHERE, [], sign, homeless))
+}
+
+/// The icon of feature `f`, which says `said`, like `World.outfit`, or `.None` if nothing of it shows.
+priv fn World.shown_of(w: World, d: Desk, said: Phrase, f: u64, src: bloodmap.tile.Layer) -> Option<(Option<Sign>, bool)> {
     if !said.speaks || said.silent { return .None }
     let (sign, homeless) = w.outfit(d, said, f, src)
-    if said.options.is_empty() && sign.is_none() { return .None }
-    .Some(d.made(phrase, (wish.place, wish.layer, wish.feature), src, fit, d.places[wish.place.to_u64()], anchors, NOWHERE, [], sign, homeless))
+    if said.options.is_empty() && sign.is_none() { .None } else { .Some((sign, homeless)) }
 }
 
 /// The same for one that goes along strand `s`, which is that of `wish`.
-priv fn ready_along(w: World, d: Desk, wish: Wish, known: u32, s: Strand, src: bloodmap.tile.Layer, fit: Fit, mut aside: Vec<Phrase>) -> Option<Ready> {
+priv fn World.add_along(w: World, d: Desk, wish: Wish, known: u32, s: Strand, src: bloodmap.tile.Layer, fit: Fit, mut c: Crowd) {
     let f = wish.feature.to_u64()
     let place = d.places[wish.place.to_u64()]
     let up = d.how.height.at(d.cam.zoom, f, src)
-    let anchors: Vec<Anchor> = []
+    let (from, roads) = (c.anchors.len(), c.roads.len())
     // The places in the book are for the phrase in the book.
     let kept = known != NO_PHRASE && s.strung.is_some()
-    if kept { if s.strung is .Some(on) { anchors = d.posts(w, fit, on, up) } }
-    if kept && anchors.is_empty() { return .None }
-    let phrase = w.noted(d, known, f, src, mut aside)
-    let said = w.phrase_at(phrase, aside)
-    if !said.speaks || said.silent { return .None }
-    let (sign, homeless) = w.outfit(d, said, f, src)
-    if said.options.is_empty() && sign.is_none() { return .None }
+    if kept { if s.strung is .Some(on) { d.posts(w, fit, on, up, mut c.anchors, mut c.roads) } }
+    if kept && c.anchors.len() == from { return }
+    let phrase = w.noted(d, known, f, src, mut c.aside)
+    let .Some((sign, homeless)) = w.shown_of(d, w.phrase_at(phrase, c.aside), f, src) else {
+        c.anchors.truncate(from)
+        c.roads.truncate(roads)
+        return
+    }
     let lines: Vec<Path> = []
     if !kept {
-        let on = d.string(said, sign, s, src, place, fit)
-        anchors = d.posts(w, fit, on, up)
-        if anchors.is_empty() { return .None }
+        let on = d.string(w.phrase_at(phrase, c.aside), sign, s, src, place, fit)
+        d.posts(w, fit, on, up, mut c.anchors, mut c.roads)
+        if c.anchors.len() == from { return }
         lines = std.mem.take(mut on.paths)
     }
-    .Some(d.made(phrase, (wish.place, wish.layer, wish.feature), src, fit, place, anchors, wish.cell, lines, sign, homeless))
+    c.all.push(d.made(phrase, (wish.place, wish.layer, wish.feature), src, fit, place, (from, c.anchors.len()), wish.cell, lines, sign, homeless))
 }
 
 /// The number of what feature `f` says: `known`, or else of a new phrase `aside`.
@@ -602,7 +633,7 @@ fn World.outfit(w: World, d: Desk, said: Phrase, f: u64, src: bloodmap.tile.Laye
 }
 
 /// The symbol with phrase number `phrase` of the feature `origin`, which is one of `src` on `place`.
-fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.Layer, fit: Fit, place: Place, move anchors: Vec<Anchor>, strand: u32, move lines: Vec<Path>, sign: Option<Sign>, homeless: bool) -> Ready {
+fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.Layer, fit: Fit, place: Place, anchors: (u64, u64), strand: u32, move lines: Vec<Path>, sign: Option<Sign>, homeless: bool) -> Ready {
     let f = origin.2.to_u64()
     let cam = d.cam
     let print = d.how.print
@@ -631,9 +662,8 @@ fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.L
 /// Symbols prepared together by one thread.
 const SYMBOLS: u64 = 64
 
-/// A layer's symbols, with the phrases that are not in the book. When all of them may overlap they are placed already,
-/// and `boxes` is the room they take.
-enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
+/// A layer's symbols. When all of them may overlap they are placed already, and `boxes` is the room they take.
+enum Prepared { Waiting { crowd: Crowd, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
 
 /// Whether everything in the layer is shown no matter what it overlaps, and where it is is no matter either.
 priv fn is_loose(k: Manner) -> bool { !k.on_line && !k.varies && (!k.has_icon || k.icon_over is .Always) && (!k.has_text || k.text_over is .Always) }
@@ -664,6 +694,7 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
     let up = d.how.height.fixed
     let at: Option<(u32, u32)> = .None
     let fit = Fit { mat: bloodmap.gfx.IDENTITY, to_world: bloodmap.gfx.IDENTITY, clip: bloodmap.tile.Box2.empty(), view: bloodmap.tile.Box2.empty(), unit: 1.0, scale: 1.0 }
+    let anchors: Vec<Anchor> = []
     for wish in wanted {
         let place = d.places[wish.place.to_u64()]
         let .Some(tile) = w.tile_of(place) else { continue }
@@ -676,7 +707,9 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
         let feature = src.features[f]
         ink.turn()
         if !(feature.kind is .Point) {
-            for a in points_of(w, d, src, f, fit, up) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) }
+            anchors.clear()
+            points_of(w, d, src, f, fit, up, mut anchors)
+            for a in anchors { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) }
             continue
         }
         for part in feature.parts.0..feature.parts.1 { for p in src.part(part) { if d.anchor(w, fit, p, up) is .Some(a) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) } } }
@@ -684,32 +717,36 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
 }
 
 priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
-    let .Some(h) = hang(s, box, box, a, d) else { return }
+    let .Some(h) = hang(s, box, box, a, .None, d) else { return }
     if heeded && !d.icon.quiet { taken.spaces.push(Held { space: Space { box: h.room }, strict: d.how.icon_over is .Never }) }
     w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
     if order is .Down { ink.note(a.text.y) }
 }
 
 /// Leaves out symbols on lines that are too close to an earlier one with the same text.
-priv fn World.spread_out(w: World, mut all: Vec<Ready>, aside: Vec<Phrase>) {
+priv fn World.spread_out(w: World, mut c: Crowd) {
     let used: Map<(u32, u64, u64), Vec<bloodmap.tile.Pt>> = Map.new()
-    for i in 0..all.len() {
-        let text = w.phrase_at(all[i].phrase, aside).sound
+    for i in 0..c.all.len() {
+        let text = w.phrase_at(c.all[i].phrase, c.aside).sound
         if text == 0 { continue }
-        let (place, apart) = (all[i].origin.0, all[i].apart)
-        let close: Vec<u64> = []
-        for k in 0..all[i].anchors.len() {
-            let a = all[i].anchors[k]
+        let (place, apart) = (c.all[i].origin.0, c.all[i].apart)
+        let (from, to) = c.all[i].anchors
+        // Those that stay move up to where others were.
+        let end = from
+        for k in from..to {
+            let a = c.anchors[k]
             let key = (place, a.cell, text)
-            let near = if used.get_view(key) is .Some(at) { at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < apart }) } else { false }
-            if near { close.push(k) } else { used.push_entry(key, a.at) }
+            if used.get_view(key) is .Some(at) { if at.any({ p => std.f64.hypot(p.x - a.at.x, p.y - a.at.y) < apart }) { continue } }
+            used.push_entry(key, a.at)
+            if end < k { c.anchors[end] = a }
+            end += 1
         }
-        while close.try_pop() is .Some(k) { let _ = all[i].anchors.remove(k) catch { _ => continue } }
+        c.all[i].anchors = (from, end)
     }
 }
 
-/// How far down a symbol is, in steps of an eighth of a pixel.
-priv fn depth_down(r: Ready) -> i64 { if r.anchors.is_empty() { 0 } else { (r.anchors[0].text.y * 8.0).to_i64() } }
+/// How far down a symbol is that has those of `anchors`, in steps of an eighth of a pixel.
+priv fn depth_down(r: Ready, anchors: Vec<Anchor>) -> i64 { if r.anchors.0 == r.anchors.1 { 0 } else { (anchors[r.anchors.0].text.y * 8.0).to_i64() } }
 
 /// Every symbol of layer `l`, which `d` is for, that might show, in placement order; `cue` are these if they are known
 /// already. With `whole` they are kept apart even when none minds the others; when it is `alone`, no other layer minds them.
@@ -727,13 +764,12 @@ priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool)
     let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
     let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
-        let out: Vec<Ready> = Vec.with_capacity(if one.is_some() { 0 } else { std.num.min(SYMBOLS, wanted.len() - from) })
-        let aside: Vec<Phrase> = []
+        let out = Crowd.new(if one.is_some() { 0 } else { std.num.min(SYMBOLS, wanted.len() - from) })
         if one is .Some(s) {
             let ink = Inked.new()
             let taken = Taken.new(1.0, 1.0, 1.0e9)
             w.stamp_all(d, s, wanted[from..std.num.min(from + share, wanted.len())], order, !alone, mut taken, mut ink)
-            return (out, aside, ink, move taken.spaces)
+            return (out, ink, move taken.spaces)
         }
         let to = std.num.min(from + SYMBOLS, wanted.len())
         let i = from
@@ -747,46 +783,43 @@ priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool)
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
             if d.how.on_line {
                 let .Some(strands) = w.strands_at(d, cue.strands, at.to_u64()) else { continue }
-                for k in first..i { if move ready_along(w, d, wanted[k], known[k], strands.all[wanted[k].cell.to_u64()], src, fit, mut aside) is .Some(r) { out.push(move r) } }
-            } else { for k in first..i { if move ready(w, d, wanted[k], known[k], src, fit, mut aside) is .Some(r) { out.push(move r) } } }
+                for k in first..i { w.add_along(d, wanted[k], known[k], strands.all[wanted[k].cell.to_u64()], src, fit, mut out) }
+            } else { for k in first..i { w.add_point(d, wanted[k], known[k], src, fit, mut out) } }
         }
         let ink = Inked.new()
         let taken = Taken.new(1.0, 1.0, 1.0e9)
         if loose {
-            settle(w, out, aside, d, order, mut Rulings.new(false), mut taken, mut ink)
-            out = []
-            aside = []
+            settle(w, out, d, order, mut Rulings.new(false), mut taken, mut ink)
+            out = Crowd.new(0)
         }
-        (out, aside, ink, move taken.spaces)
+        (out, ink, move taken.spaces)
     })
     let (many, ready): (u64, u64) = (0, 0)
     for p in parts {
-        ready += p.0.len()
-        many += p.2.count()
+        ready += p.0.all.len()
+        many += p.1.count()
     }
-    let all: Vec<Ready> = Vec.with_capacity(ready)
+    let crowd = Crowd.new(if parts.len() > 1 { ready } else { 0 })
     let ink = Inked.new()
     let boxes: Vec<Held> = []
-    let aside: Vec<Phrase> = []
     ink.reserve(many)
-    for (some, new, more, held) in move parts {
-        let by = aside.len().to_u32()
-        if by > 0 { for i in 0..some.len() { if some[i].phrase >= ASIDE { some[i].phrase += by } } }
-        aside.append_move(move new)
-        all.append_move(move some)
+    for (some, more, held) in move parts {
+        if crowd.all.is_empty() { crowd = move some } else { crowd.join(move some) }
         ink.append(more)
         boxes.append_copy(held)
     }
-    if d.how.on_line && !d.how.centred { w.spread_out(mut all, aside) }
+    if d.how.on_line && !d.how.centred { w.spread_out(mut crowd) }
     // Asked for by name, this order is also that of placing them, tile by tile.
     if !loose && d.how.by_row {
-        all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b).cmp(depth_down(a)) } }
+        let all = std.mem.take(mut crowd.all)
+        all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b, crowd.anchors).cmp(depth_down(a, crowd.anchors)) } }
+        crowd.all = move all
     }
     if loose {
         if order is .Down { ink = (move ink).downwards(d.cam.height.to_f64() * d.cam.scale) }
         return .Placed { ink, boxes }
     }
-    .Waiting { all, aside, order }
+    .Waiting { crowd, order }
 }
 
 /// Whether nothing of symbol layer `l` shows now, whatever its features are.
@@ -852,9 +885,9 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
         let i = layers.len() - 1 - k
         taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
-            .Waiting { all: some, aside, order } => {
+            .Waiting { crowd, order } => {
                 let ink = Inked.new()
-                settle(w, some, aside, desks[i], order, mut past[twins[i]], mut taken, mut ink)
+                settle(w, crowd, desks[i], order, mut past[twins[i]], mut taken, mut ink)
                 past[twins[i]].followed = true
                 ink.tried = std.mem.take(mut taken.tried)
                 if std.mem.take(mut taken.seats) is .Some(some) {
@@ -890,9 +923,9 @@ pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Ve
         let i = layers.len() - 1 - k
         taken.party = w.party(layers[i])
         match move std.mem.replace(mut all[i], .Nothing) {
-            .Waiting { all: some, aside, order } => {
+            .Waiting { crowd, order } => {
                 let ink = Inked.new()
-                settle(w, some, aside, desks[i], order, mut past[twins[i]], mut taken, mut ink)
+                settle(w, crowd, desks[i], order, mut past[twins[i]], mut taken, mut ink)
                 past[twins[i]].followed = true
                 out.insert(layers[i], std.mem.take(mut taken.notes))
             }

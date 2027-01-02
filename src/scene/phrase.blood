@@ -296,7 +296,9 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
             let new = News { wish: left[k], place: wish.place, feature: wish.feature, phrase: .None, strand: wish.cell, strung: .None }
             if !d.how.on_line {
                 // What cannot be seen may say what it likes.
-                if points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src)).is_empty() { continue }
+                let anchors: Vec<Anchor> = []
+                points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src), mut anchors)
+                if anchors.is_empty() { continue }
                 new.phrase = .Some(w.phrase(d, f, src))
                 out.push(move new)
                 continue
