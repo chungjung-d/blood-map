@@ -27,7 +27,7 @@
           <div title="How long the middle one of the last pictures took, without what the graphics card does after it was told"><dt>Picture</dt><dd class="ms">–</dd></div>
           <div title="The work of all its threads. 100% is one core"><dt>Processor</dt><dd class="core">–</dd></div>
           <div title="What it holds, on the graphics card too"><dt>Memory</dt><dd class="memory">–</dd></div>
-          <div><dt>Drawn by</dt><dd class="by">–</dd></div>
+          <div class="by"><dt>Drawn by</dt><dd role="group" aria-label="blood-map is drawn by"><button id="ours-gpu" type="button" aria-pressed="false">GPU</button><button id="ours-cpu" type="button" aria-pressed="false">CPU</button></dd></div>
         </dl>
       </section>
       <section id="theirs" aria-label="MapLibre GL JS">
@@ -37,7 +37,7 @@
           <div title="How long the middle one of the last pictures kept the page busy, without what the graphics card does after it was told"><dt>Picture</dt><dd class="ms">–</dd></div>
           <div title="Its work on the thread of the page. 100% is one core. What its workers add cannot be read from here"><dt>Processor</dt><dd class="core">–</dd></div>
           <div title="A page cannot read what it holds"><dt>Memory</dt><dd class="memory">not told</dd></div>
-          <div><dt>Drawn by</dt><dd class="by">–</dd></div>
+          <div title="It draws with WebGL, which a page cannot move from the GPU to the CPU"><dt>Drawn by</dt><dd id="theirs-by">–</dd></div>
         </dl>
       </section>
       <button id="spin" type="button" title="Turns both by the same amount. They share this computer while they do"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 11-2.2-5.1M19 4v4h-4"/></svg><span>Turn both</span></button>

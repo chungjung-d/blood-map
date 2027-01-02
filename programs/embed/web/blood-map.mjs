@@ -275,7 +275,9 @@ export class BloodMap extends EventTarget {
     const { cam, margin, plain, picture } = this.seen
     // What stands on the ground would bend if the picture was moved with that. If the next is on its way, better wait.
     const waits = !picture || plain && cam[6] === this.cam[6] && cam[7] === this.cam[7] && !(performance.now() - this.behind > LATE)
-    const m = (!waits && this.core.over(this.cam, cam, margin, this.round)) || [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
+    const laid = !waits && this.core.over(this.cam, cam, margin, this.round)
+    const m = laid || [1, 0, -margin, 0, 1, -margin, 0, 0, 1]
+    this.lies = laid ? this.cam : cam
     const [a, b, c, d, e, f, g, h, i] = m.map(v => v / m[8])
     this.canvas.style.transform = `matrix3d(${[a, d, 0, g, b, e, 0, h, 0, 0, 1, 0, c, f, 0, i].join()})`
     // What stands on the map goes along. At rest it does so on whole pixels, to be sharp.
@@ -383,6 +385,14 @@ export class BloodMap extends EventTarget {
       return { center, zoom, bearing, pitch }
     }
     const [lng, lat, zoom, bearing, pitch] = this.cam
+    return { center: [lng, lat], zoom, bearing, pitch }
+  }
+
+  /** The view that is on the screen. While a map with something tall on it moves, that is a picture behind `view`, so this is
+   * what something next to it or above it should go by. It changes with every `move` and every `picture`. */
+  get shown() {
+    if (!this.lies) return this.view
+    const [lng, lat, zoom, bearing, pitch] = this.lies
     return { center: [lng, lat], zoom, bearing, pitch }
   }
 

@@ -14,18 +14,21 @@ button { border: 0; background: none; cursor: pointer; padding: 0; -webkit-tap-h
 :focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
 .panel { background: var(--panel); border-radius: 10px; box-shadow: var(--shade); transition: background .3s, color .3s; }
 
-#maps, #other, .layer { position: fixed; inset: 0; min-width: 300px; }
-.layer { opacity: 0; transition: opacity .45s; pointer-events: none; }
-.layer.shown { opacity: 1; pointer-events: auto; }
+/* Above the window there is as much more of the map as it takes to have its middle between the instruments. */
+#maps, #other { position: fixed; inset: calc(-2 * var(--lift, 0px)) 0 0; min-width: 300px; }
+.layer { position: absolute; inset: 0; visibility: hidden; }
+.layer.shown { visibility: visible; }
 /* The page says whose data it is itself, so that the line stays whole next to MapLibre GL JS. */
 .layer > div > div:last-child { display: none; }
 #credit { position: fixed; right: 0; bottom: 0; max-width: 100vw; padding: 4px 8px 2px; border-radius: 6px 0 0 0; background: var(--panel); color: var(--dim); font-size: 11px; line-height: 1.3; }
 #credit:empty { display: none; }
 #credit a { color: inherit; text-decoration: none; }
 #credit a:hover { color: var(--ink); text-decoration: underline; }
-body.both #maps { clip-path: inset(0 calc(100% - var(--cut, 50%)) 0 0); }
-#other { display: none; }
+/* A hand on this side moves the map below, and this one follows. */
+#other { display: none; pointer-events: none; }
 body.both #other { display: block; clip-path: inset(0 0 0 var(--cut, 50%)); }
+#other .layer { background: var(--ground); }
+body.round #other .layer { background: #090b14; }
 #cut { position: fixed; top: 0; bottom: 0; left: var(--cut, 50%); width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; }
 #cut::before { content: ''; position: absolute; inset: 0 auto 0 21px; width: 2px; background: #ff3a4f; }
 #cut i { position: absolute; top: 50%; left: 50%; width: 40px; height: 40px; margin: -20px; border-radius: 50%; background: #ff3a4f; box-shadow: 0 2px 10px #0006; }
@@ -65,9 +68,13 @@ body.both #other { display: block; clip-path: inset(0 0 0 var(--cut, 50%)); }
 #dash dt { color: var(--dim); font-size: .86rem; }
 #dash dd { margin: 0; text-align: right; font: 400 .86rem/1.3 var(--figures); white-space: nowrap; }
 #dash .by { align-items: center; padding-bottom: 7px; }
-#dash .by dd { display: inline-flex; justify-self: end; padding: 2px; border-radius: 7px; background: var(--hover); }
-#dash .by button { min-width: 46px; padding: 5px 9px 3px; border-radius: 5px; font: 400 .82rem/1.3 var(--figures); color: var(--dim); }
-#dash .by [aria-pressed=true] { background: var(--on); color: var(--onink); }
+.by dd { display: inline-flex; justify-self: end; padding: 2px; border-radius: 7px; background: var(--hover); }
+.by button { min-width: 46px; padding: 5px 9px 3px; border-radius: 5px; font: 400 .82rem/1.3 var(--figures); color: var(--dim); }
+.by [aria-pressed=true] { background: var(--on); color: var(--onink); }
+#race .by { align-items: center; }
+#race .by dd { background: #f4ebe814; margin-right: -4px; }
+#race .by button { min-width: 38px; padding: 4px 6px 2px; color: #b3a4a1; }
+#race .by [aria-pressed=true] { background: #ff3a4f; color: #1b0407; }
 #dash small { grid-column: 1 / -1; text-align: right; color: var(--dim); font: 400 .76rem/1.2 var(--figures); }
 #dash small:empty { display: none; }
 #dash canvas { grid-column: 1 / -1; display: block; width: 100%; height: 30px; margin: 4px 0 4px; }
@@ -138,8 +145,10 @@ dialog .main:hover { background: color-mix(in srgb, var(--on) 88%, #fff); }
   #race h2 { font-size: .78rem; letter-spacing: -.01em; }
   #race p { font-size: .76rem; }
   #race p b { font-size: 1.9rem; }
-  #race dl div:nth-child(n+3) { display: none; }
+  #race dl div:nth-child(3), #race .by dt, #theirs div:nth-child(4) { display: none; }
+  #race .by { justify-content: center; }
+  #race .by dd { margin: 2px 0; }
   #race dt, #race dd { font-size: .72rem; }
 }
 @media (max-height: 560px) { .tools { grid-auto-flow: column; align-items: start; } .tools .panel { grid-auto-flow: column; width: auto; } .tools button { width: 46px; } .tools button + button { border-top: 0; } #styles { display: none; } }
-@media (prefers-reduced-motion: reduce) { .layer, #load, .panel, #say { transition: none; } #spin svg { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { #load, .panel, #say { transition: none; } #spin svg { animation: none !important; } }
