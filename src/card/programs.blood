@@ -32,6 +32,8 @@ pub const PROGRAM_OPEN_WALL: u32 = 21
 pub const PROGRAM_OPEN_LID: u32 = 22
 /// The same as `PROGRAM_DOT` for points on a tile.
 pub const PROGRAM_SPOT: u32 = 23
+/// The same as `PROGRAM_LINE`, and much quicker, for lines that have nothing but a colour and a width, and no haze over them.
+pub const PROGRAM_PLAIN_LINE: u32 = 24
 
 /// Has a program draw on what `squeeze` says of the picture: what heights on the screen are multiplied by, and what is added,
 /// both as shares of half the picture. Where nothing is squeezed that is 1 and 0. Fragments get the row they are on from
@@ -48,5 +50,6 @@ pub fn programs() -> Vec<Program> {
     all.append_move(grounds())
     for at in [PROGRAM_WALL, PROGRAM_LID] { all.push(Program { vertex: all[at.to_u64()].vertex.clone(), fragment: all[at.to_u64()].fragment.replace("stay();", "") }) }
     all.push(spot().on_strips())
+    all.push(plain().on_strips())
     all
 }
