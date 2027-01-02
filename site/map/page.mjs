@@ -409,8 +409,9 @@ class Side {
     if (last?.frame === frame) last.took = took
     else this.frames.push({ frame, took })
   }
-  /** Writes down the last second, with `share` of a core that it worked. Pictures of a map that rests do not count. */
-  score(share, moves) {
+  /** Writes down the last second, with `share` of a core that it worked. Pictures of a map that rests do not count.
+   * `gpu` says whether a graphics card still has to draw what was timed, which a page cannot time. */
+  score(share, moves, gpu) {
     const now = document.timeline.currentTime
     this.frames = moves ? this.frames.filter(f => now - f.frame < 1000) : []
     const n = this.frames.length
@@ -418,7 +419,7 @@ class Side {
     this.box.classList.toggle('rests', !moves)
     if (!moves) return
     this.put('.fps b', Math.round(((n - 1) * 1000) / (this.frames[n - 1].frame - this.frames[0].frame)))
-    this.put('.ms', `${this.frames.map(f => f.took).sort((a, b) => a - b)[n >> 1].toFixed(1)} ms`)
+    this.put('.ms', `${this.frames.map(f => f.took).sort((a, b) => a - b)[n >> 1].toFixed(1)} ms${gpu ? ' + GPU' : ''}`)
     this.put('.core', `${Math.round(share * 100)}%`)
   }
 }
@@ -427,8 +428,8 @@ let scored = performance.now()
 /** Both sides, twice a second. `share` is what ours worked. */
 function score(share) {
   const now = performance.now(), moves = now - moved.last < 150
-  ours.score(share, moves)
-  theirs.score(theirs.work / (now - scored), moves)
+  ours.score(share, moves, map?.used?.gpu ?? true)
+  theirs.score(theirs.work / (now - scored), moves, true)
   theirs.work = 0
   scored = now
   if (!map?.used) return
