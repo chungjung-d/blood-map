@@ -459,6 +459,17 @@ priv fn ball_like(name: str, zoom: f64) -> f64 {
     }
 }
 
+/// Adds the heights of `s` that are here for what `on` shows.
+priv fn Land.learn(mut l: Land, w: World, s: bloodmap.style.Source, on: Stage) {
+    for p in w.found(s, covered_land(s, on)) {
+        let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
+        l.found.insert(packed_id(p.id.z, p.id.column(), p.id.y.to_u64()), at)
+        l.peak = std.f64.max(l.peak, w.dems[at].high * l.lift)
+        if !l.levels.contains(p.id.z) { l.levels.push(p.id.z) }
+    }
+    l.levels.sort_by { a, b => b.cmp(a) }
+}
+
 /// The ground as `cam` sees it, with whatever elevation has arrived.
 pub fn World.stage(w: World, cam1: Camera) -> Stage {
     let cam0 = Camera { chart: w.style.chart(), ..cam1 }.sane()
@@ -476,15 +487,11 @@ pub fn World.stage(w: World, cam1: Camera) -> Stage {
     out.aloft = cam.altitude != 0.0
     if out.aloft { out.base = cam.altitude }
     let .Some(s) = w.source(source) else { return out }
-    for p in w.found(s, covered_land(s, out)) {
-        let .Some(at): Option<u64> = w.reliefs.get_cloned(p.key) else { continue }
-        land.found.insert(packed_id(p.id.z, p.id.column(), p.id.y.to_u64()), at)
-        land.peak = std.f64.max(land.peak, w.dems[at].high * lift)
-        if !land.levels.contains(p.id.z) { land.levels.push(p.id.z) }
-    }
-    land.levels.sort_by { a, b => b.cmp(a) }
+    land.learn(w, s, out)
     if !out.aloft { out.base = land.height(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)) ?? 0.0 }
     out.low = std.f64.min(land.lowest(w, bloodmap.tile.place(cam.chart, cam.lng, cam.lat)), 0.0)
+    // From high up one sees farther than it seemed.
+    if out.ball.is_none() && out.haze() > FAR { land.learn(w, s, out) }
     // From inside a mountain there is nothing to see.
     let up = above_ground(out.cam, out.base, out.metre, land.height(w, out.cam.foot()) ?? out.unknown())
     if up is .Some(higher) {
@@ -1048,6 +1055,31 @@ test "a hill hides what is behind it" {
         seen[if hidden { 1 } else { 0 }] += 1
     }
     assert seen[0] > 40 && seen[1] > 40
+}
+
+test "from high up the ground is known as far as it is seen" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"terrain":{"source":"up"},"sources":{"up":{"type":"raster-dem","tiles":["x"],"tileSize":256}},"layers":[]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(move style)
+    let cam = Camera { lng: 7.6, lat: 46.0, zoom: 14.0, bearing: 30.0, pitch: 70.0, width: 400, height: 300 }
+    // Everything that is asked for arrives, as it does in a map.
+    for _ in 0..4u64 {
+        let all = covered_land(w.source("up") ?? fail std.Malformed { at: 0 }, w.stage(cam))
+        for t in all {
+            if w.reliefs.contains_str(tile_key("up", t)) { continue }
+            let px: Vec<u8> = []
+            for _ in 0..16u64 { for v in [200u8, 0, 0, 255] { px.push(v) } }
+            let d = bloodmap.tile.Dem.from_rgba(4, 4, px, bloodmap.style.Heights { red: 20.0, green: 0.0, blue: 0.0, base: 0.0 }) ?? bloodmap.tile.Dem.none()
+            let r = d.relief(t.z, t.y)
+            w.add_dem("up", t, move d, move r)
+        }
+    }
+    let s = w.stage(cam)
+    let land = s.land ?? fail std.Malformed { at: 0 }
+    assert s.base == 4000.0 && s.haze() > FAR * 2.0
+    for t in s.mesh() {
+        let side = 1.0 / std.f64.exp2(t.z.to_f64())
+        assert land.height(w, bloodmap.tile.Pt { x: (t.x.to_f64() + 0.5) * side, y: (t.y.to_f64() + 0.5) * side }) == .Some(4000.0)
+    }
 }
 
 test "what is high enough shows from behind a ball" {
