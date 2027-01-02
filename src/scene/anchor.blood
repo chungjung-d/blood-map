@@ -285,7 +285,7 @@ priv fn stations(p: Path, start: bloodmap.tile.Pt, r: Row, box: bloodmap.tile.Bo
     let continued = start.x == box.x0 || start.x == box.x1 || start.y == box.y0 || start.y == box.y1
     let step = if r.spacing - r.label < r.spacing / 4.0 { r.label + r.spacing / 4.0 } else { r.spacing }
     if step <= 0.0 { return out }
-    let first = std.f64.rem_euclid(if continued { step / 2.0 * r.over } else { r.label / 2.0 + r.before }, step)
+    let first = std.f64.rem_euclid(if continued { step / 2.0 * r.over } else { (r.label / 2.0 + r.before) * r.over }, step)
     for from in [first, total / 2.0] {
         let s = from
         while s < total {

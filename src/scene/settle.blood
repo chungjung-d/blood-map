@@ -196,11 +196,14 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     let path = road.path
     let middle = road.at
     let total = path.at[path.at.len() - 1]
-    let from = middle + s.x0 * k
-    let to = middle + s.x1 * k
+    // It is enough if the line goes on to the middle of the outermost characters, which is where they are put.
+    let (start, end) = s.reach()
+    let from = middle + start * k
+    let to = middle + end * k
     if from < 0.0 || to > total { return .None }
-    let (sx, sy, _) = path.point(from)
-    let (ex, ey, _) = path.point(to)
+    // Which way it goes there is in both ends of the text, which with a single character are not the same place.
+    let (sx, sy, _) = path.point(std.f64.max(middle + s.x0 * k, 0.0))
+    let (ex, ey, _) = path.point(std.f64.min(middle + s.x1 * k, total))
     let first = d.plane(a, plane, sx, sy)
     let last = d.plane(a, plane, ex, ey)
     if first.w(sx, sy) < 0.05 || last.w(ex, ey) < 0.05 { return .None }
@@ -220,7 +223,7 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     if s.drop != 0.0 && !how.steps && !down {
         if path.beside(s.drop * k, middle) is .Some(r) {
             let at = r.at + ahead
-            let (from, to) = (at + s.x0 * sign, at + s.x1 * sign)
+            let (from, to) = (at + start * sign, at + end * sign)
             if std.f64.min(from, to) < 0.0 || std.f64.max(from, to) > r.path.at[r.path.at.len() - 1] { return .None }
             return .Some(Walk { middle: at, moved: .Some(r.path), sign, down, more, drop: s.drop })
         }

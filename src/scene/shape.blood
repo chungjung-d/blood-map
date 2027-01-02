@@ -117,6 +117,14 @@ pub struct Spot {
 /// much of how far to the right and down it is was asked for.
 pub struct Shaped { pub spots: Vec<Spot>, pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64, pub down: bool, pub slide: f64, pub drop: f64 }
 
+/// From the middle of the first character to that of the last. A text that no font can write has none.
+fn Shaped.reach(s: Shaped) -> (f64, f64) { if s.spots.is_empty() { (s.x0, s.x1) } else { (s.spots[0].mid, s.spots[s.spots.len() - 1].mid) } }
+
+test "a text without characters goes from its one end to the other" {
+    let none = Shaped { spots: [], x0: -3.0, y0: 0.0, x1: 3.0, y1: 0.0, down: false, slide: 0.0, drop: 0.0 }
+    assert none.reach() == (-3.0, 3.0)
+}
+
 /// Alignment as fractions: 0 puts the left or top edge at the anchor, 1 the right or bottom.
 pub fn anchor_of(name: str) -> (f64, f64) {
     let h: f64 = if name.contains("left") { 0.0 } else if name.contains("right") { 1.0 } else { 0.5 }

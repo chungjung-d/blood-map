@@ -182,18 +182,41 @@ pub fn from_source(s: bloodmap.style.Source, j: std.json.Value) -> Tile {
         }
         l.features = kept
     }
-    if s.clustering is .Some(how) { l.cluster(how) } else {
+    if s.clustering is .Some(how) {
+        if s.chart.repeats() { l.bring_home() }
+        l.cluster(how)
+    } else {
         if s.chart.repeats() { l.wrap_around() }
         l.build_index()
     }
     Tile.new([move l])
 }
 
+/// Moves the points that are beyond the edge of the world, or on its eastern one, to where they are in it.
+priv fn Layer.bring_home(mut l: Layer) {
+    for f in 0..l.features.len() {
+        let b = l.features[f].bounds
+        let by = -std.f64.floor(b.x0 / l.extent) * l.extent
+        if by == 0.0 || !(l.features[f].kind is .Point) { continue }
+        for part in l.features[f].parts.0..l.features[f].parts.1 {
+            for i in l.parts[part]..l.parts[part + 1] { l.pts[i].x += by }
+        }
+        l.features[f].bounds = Box2 { x0: b.x0 + by, x1: b.x1 + by, ..b }
+    }
+}
+
+/// How near to the edge of the world, as a part of it, lines may be seen from beyond: they are as wide as that.
+const BRINK: f64 = 0.0625
+
 /// Puts what reaches over the edge of the world back in at the other side.
 priv fn Layer.wrap_around(mut l: Layer) {
     for f in 0..l.features.len() {
         let b = l.features[f].bounds
-        for (is_out, by) in [(b.x1 > l.extent, -l.extent), (b.x0 < 0.0, l.extent)] {
+        let is_dot = l.features[f].kind is .Point
+        let reach = if is_dot { 0.0 } else { l.extent * BRINK }
+        // The world begins at its western edge, which a point on the eastern one is on.
+        let is_east = b.x1 > l.extent - reach || (is_dot && b.x1 == l.extent)
+        for (is_out, by) in [(is_east, -l.extent), (b.x0 < reach, l.extent)] {
             if !is_out { continue }
             let from = l.parts.len() - 1
             for part in l.features[f].parts.0..l.features[f].parts.1 {
@@ -204,6 +227,7 @@ priv fn Layer.wrap_around(mut l: Layer) {
                 l.end_part()
             }
             l.features.push(Feature { parts: (from, l.parts.len() - 1), bounds: Box2 { x0: b.x0 + by, x1: b.x1 + by, ..b }, ..l.features[f] })
+            l.twins.push(f.to_u32())
         }
     }
 }

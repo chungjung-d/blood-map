@@ -356,13 +356,15 @@ pub fn Pen.stroke(mut p: Pen, mut out: List, line: [bloodmap.tile.Pt], s: Stroke
     if closed { corner(mut p, mut out, line[0], dir.0, dir.1, first.0, first.1, s) }
 }
 
-/// The line `by` units to the right of `line`, corners mitred unless they are sharp.
-pub fn offset(line: [bloodmap.tile.Pt], by: f64) -> Vec<bloodmap.tile.Pt> {
+/// The line `by` units to the right of `line`, corners mitred unless they are sharp. With `ring` it still ends where it
+/// starts if `line` does.
+pub fn offset(line: [bloodmap.tile.Pt], by: f64, ring: bool) -> Vec<bloodmap.tile.Pt> {
     let n = line.len()
+    let closed = ring && n > 3 && line[0].x == line[n - 1].x && line[0].y == line[n - 1].y
     let out: Vec<bloodmap.tile.Pt> = []
     for i in 0..n {
-        let before = line[if i > 0 { i - 1 } else { 0 }]
-        let after = line[if i + 1 < n { i + 1 } else { n - 1 }]
+        let before = line[if i > 0 { i - 1 } else if closed { n - 2 } else { 0 }]
+        let after = line[if i + 1 < n { i + 1 } else if closed { 1 } else { n - 1 }]
         let at = line[i]
         let (ax, ay) = unit(at.x - before.x, at.y - before.y)
         let (bx, by_) = unit(after.x - at.x, after.y - at.y)
@@ -370,7 +372,7 @@ pub fn offset(line: [bloodmap.tile.Pt], by: f64) -> Vec<bloodmap.tile.Pt> {
         let along = if ax == 0.0 && ay == 0.0 { 1.0 } else if bx == 0.0 && by_ == 0.0 { 1.0 } else { tx * ax + ty * ay }
         // A sharp corner is cut off rather than drawn out to a point far away.
         if along < 0.5 {
-            out.push(pt(at.x - ay * by, at.y + ax * by))
+            if i > 0 || !closed { out.push(pt(at.x - ay * by, at.y + ax * by)) }
             out.push(pt(at.x - by_ * by, at.y + bx * by))
             continue
         }
@@ -459,4 +461,11 @@ priv fn Pen.dash(mut p: Pen, mut out: List, piece: Vec<bloodmap.tile.Pt>, s: Str
 
 test "circles larger than any screen have no more points than that takes" {
     assert round_step(1.0e300) == round_step(1.0e6) && round_step(1.0e6) > 1.0e-4 && round_step(20.0) > 0.1
+}
+
+test "a ring that is set aside still ends where it starts" {
+    let square = [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0), pt(0.0, 10.0), pt(0.0, 0.0)]
+    let (ring, line) = (offset(square, 1.0, true), offset(square, 1.0, false))
+    assert ring.len() == 5 && ring[0].x == ring[4].x && ring[0].y == ring[4].y && std.f64.abs(ring[0].x - 1.0) < 1.0e-9
+    assert line[0].x == 0.0 && line[4].y == 0.0
 }

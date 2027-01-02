@@ -257,8 +257,10 @@ priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64
                 let k = all[i]
                 if box.x1 < k.box.x0 - reach * cam.scale || x > k.box.x1 + reach * cam.scale || box.y1 < k.box.y0 - reach * cam.scale || y > k.box.y1 + reach * cam.scale { continue }
                 let key = places[k.place.to_u64()].key
-                if !known.insert((key.clone(), k.sheet.to_u64(), k.feature.to_u64())) { continue }
-                if w.tiles.get_view(key) is .Some(t) { flat[n].push(hit_of(l.id, l.source, l.source_layer, t.layers[k.sheet.to_u64()], k.feature.to_u64())) }
+                let .Some(t) = w.tiles.get_view(key) else { continue }
+                let src = t.layers[k.sheet.to_u64()]
+                let f = src.original(k.feature.to_u64())
+                if known.insert((key.clone(), k.sheet.to_u64(), f)) { flat[n].push(hit_of(l.id, l.source, l.source_layer, src, f)) }
             }
             continue
         }
@@ -292,7 +294,7 @@ priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64
                         let half = (if gap > 0.0 { gap / 2.0 + width } else { width / 2.0 }) / fit.unit
                         let aside = props.num("line-offset", 0.0, f, src) / fit.unit
                         let hit = false
-                        for part in feature.parts.0..feature.parts.1 { hit = hit || w.paves(shot, fit, src.part(part), aside, half, box) }
+                        for part in feature.parts.0..feature.parts.1 { hit = hit || w.paves(shot, fit, src.part(part), feature.kind is .Polygon, aside, half, box) }
                         hit
                     }
                     .Circle | .Heatmap => {
@@ -323,19 +325,19 @@ priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64
                         if u < fit.clip.x0 || v < fit.clip.y0 || u >= fit.clip.x1 || v >= fit.clip.y1 { continue }
                         let here = bloodmap.tile.Box2 { x0: u, y0: v, x1: u, y1: v }
                         if l.kind is .Fill {
-                            feature.bounds.grow(slack).meets(here) && (inside_of(src, feature.parts, u, v) || (slack > 0.0 && close_to(src, feature.parts, 0.0, u, v, slack)))
+                            feature.bounds.grow(slack).meets(here) && (inside_of(src, feature.parts, u, v) || (slack > 0.0 && close_to(src, feature, 0.0, u, v, slack)))
                         } else {
                             let gap = props.num("line-gap-width", 0.0, f, src)
                             let width = props.num("line-width", 1.0, f, src)
                             let aside = props.num("line-offset", 0.0, f, src) / unit
                             let half = (if gap > 0.0 { gap / 2.0 + width } else { width / 2.0 }) / unit + slack
                             // Around sharp corners a line set aside reaches twice as far.
-                            feature.bounds.grow(half + std.f64.abs(aside) * 2.0).meets(here) && close_to(src, feature.parts, aside, u, v, half)
+                            feature.bounds.grow(half + std.f64.abs(aside) * 2.0).meets(here) && close_to(src, feature, aside, u, v, half)
                         }
                     }
                 }
-                if !found || !known.insert((s.key.clone(), s.layer, f)) { continue }
-                let hit = hit_of(l.id, l.source, l.source_layer, src, f)
+                if !found || !known.insert((s.key.clone(), s.layer, src.original(f))) { continue }
+                let hit = hit_of(l.id, l.source, l.source_layer, src, src.original(f))
                 if l.kind is .Extrusion { solid.push((near, n, hit)) } else { flat[n].push(hit) }
             }
         }
@@ -430,8 +432,8 @@ priv fn crosses(runs: Vec<Vec<(f64, f64, f64)>>, closed: bool, box: bloodmap.gfx
 }
 
 /// Whether a line is in the box that is `half` tile units wide to either side of where `aside` puts it.
-priv fn World.paves(w: World, shot: Shot, fit: Fit, run: [bloodmap.tile.Pt], aside: f64, half: f64, box: bloodmap.gfx.Bounds) -> bool {
-    let (left, right) = (w.sighted(shot, fit, bloodmap.gfx.offset(run, aside - half), .None), w.sighted(shot, fit, bloodmap.gfx.offset(run, aside + half), .None))
+priv fn World.paves(w: World, shot: Shot, fit: Fit, run: [bloodmap.tile.Pt], ring: bool, aside: f64, half: f64, box: bloodmap.gfx.Bounds) -> bool {
+    let (left, right) = (w.sighted(shot, fit, bloodmap.gfx.offset(run, aside - half, ring), .None), w.sighted(shot, fit, bloodmap.gfx.offset(run, aside + half, ring), .None))
     for i in 1..std.num.min(left.len(), right.len()) { if spans([left[i - 1], left[i], right[i], right[i - 1]], box) { return true } }
     false
 }
@@ -470,10 +472,10 @@ priv fn World.built_in(w: World, shot: Shot, fit: Fit, src: bloodmap.tile.Layer,
     0.0
 }
 
-/// Whether some line or ring among the parts, set `aside` by so much, comes within `by` of `(x, y)`.
-priv fn close_to(src: bloodmap.tile.Layer, parts: (u64, u64), aside: f64, x: f64, y: f64, by: f64) -> bool {
-    for part in parts.0..parts.1 {
-        let run = if aside == 0.0 { src.part(part).to_vec() } else { bloodmap.gfx.offset(src.part(part), aside) }
+/// Whether some line or ring of `f`, set `aside` by so much, comes within `by` of `(x, y)`.
+priv fn close_to(src: bloodmap.tile.Layer, f: bloodmap.tile.Feature, aside: f64, x: f64, y: f64, by: f64) -> bool {
+    for part in f.parts.0..f.parts.1 {
+        let run = if aside == 0.0 { src.part(part).to_vec() } else { bloodmap.gfx.offset(src.part(part), aside, f.kind is .Polygon) }
         for i in 1..run.len() { if apart((run[i - 1].x, run[i - 1].y), (run[i].x, run[i].y), x, y) <= by { return true } }
     }
     false
@@ -572,6 +574,18 @@ test "a line is where it is drawn, and heat as far as it reaches" {
     // The point is 36 pixels further up.
     let heat = r#""layers":[{"id":"heat","type":"heatmap","source":"g","paint":{"heatmap-radius":20}}]"#
     assert names(at(heat, j, cam, 100.0, 50.0)) == "heat" && at(heat, j, cam, 100.0, 90.0).is_empty()
+}
+
+test "what is at the edge of the world is there from both sides, and once" {
+    let layers = r#""layers":[{"id":"dot","type":"circle","source":"g","filter":["==",["geometry-type"],"Point"],"paint":{"circle-radius":8}},
+        {"id":"road","type":"line","source":"g","filter":["==",["geometry-type"],"LineString"],"paint":{"line-width":20}}]"#
+    let j = r#"[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[180,0]}},{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[180,-30],[180,-60]]}}]"#
+    let cam = Camera { lng: 180.0, lat: 0.0, zoom: 2.0, width: 200, height: 200 }
+    for x in [96.0f64, 104.0] {
+        let hits = at(layers, j, cam, x, 100.0)
+        assert names(hits) == "dot" && hits[0].shape == [[(180.0, 0.0)]]
+        assert names(at(layers, j, Camera { lat: -45.0, ..cam }, x, 100.0)) == "road"
+    }
 }
 
 test "a land that is built up fills the view of a globe whose middle is elsewhere" {
