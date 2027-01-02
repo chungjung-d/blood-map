@@ -1,6 +1,6 @@
 Package {
     name: "bloodmap.render"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "bloodmap.render.main"
     deps: [
         Dep { name: "bloodmap", caps: [.Fs, .Scheduler] },

@@ -65,7 +65,7 @@
 ### 웹 페이지
 
 ```sh
-npm install https://github.com/chungjung-d/blood-map/releases/download/v0.5.0/blood-map-web.tgz
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.6.0/blood-map-web.tgz
 ```
 
 ```js
@@ -89,7 +89,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 [mise](https://mise.jdx.dev)로 설치합니다. macOS(Apple Silicon), Linux(x64, arm64), Windows(x64)에서 됩니다.
 
 ```sh
-mise use -g github:chungjung-d/blood-map@0.5.0
+mise use -g github:chungjung-d/blood-map@0.6.0
 ```
 
 ```sh
@@ -114,7 +114,7 @@ Wayland나 X11, 그리고 Vulkan 드라이버가 있어야 합니다. 그림을 
 ### Blood 프로그램
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.5.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.6.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
