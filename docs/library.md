@@ -87,9 +87,9 @@ or is in use elsewhere is no mistake but answers 0. Broken styles, tiles, fonts 
 without them, and `trouble` and `notes` of `map_state` tell.
 
 **Threads.** Any thread may call, and maps do not get into each other's way. For the same map it is one call at a time; if a
-second one comes, it finds no map. Drawing is shared among as many threads as there are processors, for all maps together.
-The environment variable `BLOOD_THREADS` sets another number, and has to be there before the first call. In a container that
-may use less than the computer has, set it.
+second one comes, it finds no map. Drawing is shared among as many threads as there are processors, for all maps together;
+in a container with fewer (`docker run --cpus 2`) it is that many. The environment variable `BLOOD_THREADS` sets another
+number, and has to be there before the first call.
 
 **After a fork** the child can open maps of its own.
 
