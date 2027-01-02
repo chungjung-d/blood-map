@@ -207,7 +207,12 @@ pub fn Engine.set_global_state(mut e: Engine, key: str, j: std.json.Value) {
 
 /// Adds a picture (PNG, JPEG or WebP) as icon `name`. `options` as in a sprite's index.
 pub fn Engine.add_image(mut e: Engine, name: str, bytes: [u8], options: std.json.Value) fails { ControlError } {
-    match move texture(bytes) {
+    e.add_pixels(name, picture_in(bytes), options)?
+}
+
+/// The same with a picture that is decoded already.
+pub fn Engine.add_pixels(mut e: Engine, name: str, move picture: Option<Pixels>, options: std.json.Value) fails { ControlError } {
+    match move texture_of(move picture) {
         .Some(t) => e.world.add_image(name, t, options)
         .None => fail .Bad("the picture `$name`")
     }

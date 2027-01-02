@@ -2,14 +2,18 @@
 // calls fetches what `asks` names. Runs in pages, workers and Node.
 
 /** Makes the module at `source`, a compiled `WebAssembly.Module` or its bytes, ready. */
-export async function load(source) {
+export const load = async source => new Maps(await start(source))
+
+/** The functions of such a module. */
+export async function start(source) {
   const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source)
   const { exports } = await WebAssembly.instantiate(module, {})
   exports.__wasm_call_ctors?.()
-  return new Core(exports)
+  return exports
 }
 
-class Core {
+/** What it takes to call them. */
+export class Core {
   constructor(exports) {
     this.x = exports
     this.text = new TextEncoder()
@@ -37,6 +41,9 @@ class Core {
     }
   }
 
+}
+
+class Maps extends Core {
   /** A copy of `n` numbers at `p`. */
   numbers(p, n) {
     return Array.from(new Float64Array(this.x.memory.buffer, p, n))
@@ -171,7 +178,7 @@ class Map_ {
     this.x.map_look(this.h, lng, lat, zoom, bearing, pitch, roll)
   }
 
-  /** The addresses to fetch that were not named before. */
+  /** The addresses to fetch that were not named before. Those that begin with `set:` are for `set` of `files.mjs`. */
   asks(now) {
     const n = this.x.map_asks(this.h, now)
     return n ? this.answer(n).split('\n') : []
@@ -182,9 +189,20 @@ class Map_ {
     return this.core.lend([url], (u, n) => this.x.map_wants(this.h, u, n)) === 1
   }
 
-  /** What came from `url`. `status` is 0 if nothing did. */
+  /** What there is at such a `url`: 1 for a picture, 2 for one whose colours are numbers, and 0 for anything else. */
+  kind(url) {
+    return this.core.lend([url], (u, n) => this.x.map_kind(this.h, u, n))
+  }
+
+  /** What came from `url`. `status` is 0 if nothing did. Pictures are for `picture`, as there is nothing here to decode
+   * them: `pictures.mjs` does, or `files.mjs`. */
   give(url, bytes, status) {
     this.core.lend([url, bytes], (u, n, b, m) => this.x.map_give(this.h, u, n, b, m, status))
+  }
+
+  /** The picture that came from `url`, decoded, four bytes of `data` a pixel. */
+  picture(url, { width, height, data }) {
+    this.core.lend([url, data], (u, n, d, m) => this.x.map_picture(this.h, u, n, d, m, width, height))
   }
 
   /** Works some of what was fetched into the map, for a few milliseconds at most. False if there is nothing to do. */
@@ -267,9 +285,9 @@ class Map_ {
     if (n) throw new Error(this.answer(n))
   }
 
-  /** Takes the bytes of a PNG, JPEG or WebP as icon `name`. `options` are as in the index of a sprite. */
-  image(name, bytes, options = {}) {
-    const n = this.core.lend([name, bytes, JSON.stringify(options)], (a, n, b, m, c, k) => this.x.map_image(this.h, a, n, b, m, c, k))
+  /** Takes a decoded picture as icon `name`. `options` are as in the index of a sprite. */
+  image(name, { width, height, data }, options = {}) {
+    const n = this.core.lend([name, data, JSON.stringify(options)], (a, n, b, m, c, k) => this.x.map_icon(this.h, a, n, b, m, width, height, c, k))
     if (n) throw new Error(this.answer(n))
   }
 

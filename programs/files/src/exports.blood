@@ -1,0 +1,88 @@
+/// `bloodmap.files`: what the map in a web page can do without most of the time, as WebAssembly of its own that is only
+/// loaded when it is called for. That is reading pictures, which browsers do better, unless they keep a page from seeing what
+/// came of it, and font files, which few styles bring along. What is kept has a number, and 0 stands for nothing.
+namespace bloodmap.files
+
+priv fn kept(move bytes: Vec<u8>) -> u64 {
+    match std.hot.try_box_new_shared(move bytes) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// What is kept as `h`, and stays so.
+priv fn at(h: u64) -> Option<Vec<u8>> {
+    let taken: Option<Vec<u8>> = std.hot.try_box_take<Vec<u8>>(h)
+    let .Some(bytes) = move taken else { return .None }
+    let _ = std.hot.try_box_put(h, bytes.clone())
+    .Some(bytes)
+}
+
+/// Decodes the PNG, JPEG, WebP or GIF file `bytes` and keeps it until `file_pixels`. 0 when it is none, or is damaged.
+@export("file_picture")
+pub fn file_picture(bytes: [u8]) -> u64 {
+    let .Some(p) = bloodmap.host.picture_in(bytes) else { return 0 }
+    match std.hot.try_box_new_shared(move p) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+/// How many pixels picture `h` has to a row, and how many rows.
+@export("file_size")
+pub fn file_size(h: u64, mut out: [u32]) {
+    let kept: Option<bloodmap.host.Pixels> = std.hot.try_box_take<bloodmap.host.Pixels>(h)
+    let .Some(p) = move kept else { return }
+    out[0] = p.w.to_u32()
+    out[1] = p.h.to_u32()
+    let _ = std.hot.try_box_put(h, move p)
+}
+
+/// Copies them out, four bytes each, red, green, blue and alpha, row by row from the top, and forgets the picture.
+@export("file_pixels")
+pub fn file_pixels(h: u64, mut out: [u8]) {
+    let kept: Option<bloodmap.host.Pixels> = std.hot.try_box_take<bloodmap.host.Pixels>(h)
+    if move kept is .Some(p) { let _ = out.copy_bytes(p.rgba) }
+    let _ = std.hot.try_box_drop<bloodmap.host.Pixels>(h)
+}
+
+/// Keeps the TTF, OTF, WOFF or WOFF2 file `bytes`, for as long as this runs.
+@export("file_font")
+pub fn file_font(bytes: [u8]) -> u64 { kept(bloodmap.font.unpacked(bytes.to_vec())) }
+
+/// The characters `from` up to `from + 255` out of `fonts`, the best one first, as a glyph server would send them. `ranges`
+/// has three numbers for every range of characters that a font is for: which of them it is, and both ends.
+@export("file_letters")
+pub fn file_letters(fonts: [u64], ranges: [u32], from: u32) -> u64 {
+    let faces: Vec<bloodmap.font.Face> = [bloodmap.font.Face { bytes: at(h) ?? [], ranges: [] } for h in fonts]
+    for i in 0..ranges.len() / 3 {
+        let k = ranges[i * 3].to_u64()
+        if k < faces.len() { faces[k].ranges.push((ranges[i * 3 + 1], ranges[i * 3 + 2])) }
+    }
+    // Past the last character there is none.
+    kept(if from > 0x10_ff00 { [] } else { bloodmap.font.letters(faces, from) })
+}
+
+/// The one shape of `text`, which is a syllable, a word or a character, as `bloodmap.font.Drawn.bytes` has it. Nothing if
+/// `font` lacks something for it.
+@export("file_shape")
+pub fn file_shape(font: u64, text: [u8]) -> u64 {
+    let read: Option<str> = try std.bytes.to_str(text)
+    let .Some(t) = read else { return 0 }
+    let .Some(bytes) = at(font) else { return 0 }
+    let script: Option<bloodmap.script.Script> = .None
+    for c in t.chars() { if script.is_none() { script = bloodmap.script.script_of(c) } }
+    let shapes = bloodmap.font.groups(bytes, 0, script, [t])
+    if shapes[0] is .Some(d) { kept(d.bytes()) } else { 0 }
+}
+
+/// How many bytes are kept as `h`.
+@export("file_length")
+pub fn file_length(h: u64) -> u32 { (at(h) ?? []).len().to_u32() }
+
+/// Copies them out, and forgets them.
+@export("file_bytes")
+pub fn file_bytes(h: u64, mut out: [u8]) {
+    if at(h) is .Some(b) { let _ = out.copy_bytes(b) }
+    let _ = std.hot.try_box_drop<Vec<u8>>(h)
+}

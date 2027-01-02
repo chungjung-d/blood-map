@@ -134,6 +134,9 @@ It is tried in current versions of Chrome, Firefox and WebKit, the engine of Saf
 processor draws. Threads have to be able to load modules, which Firefox can since version 114, Safari since 15 and Chrome
 since 80.
 
+The browser itself reads the pictures of a map. `blood-map-files.wasm` does where a browser adds noise to what pages read, as
+some do against tracking, and it reads the font files of a style that has any. Other maps never load it.
+
 ## With a bundler
 
 Vite, webpack 5 and Next.js find the threads and the WebAssembly by themselves. Only the development server of Vite 7

@@ -8,7 +8,26 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 import * as browsers from 'playwright-core'
+
+/** A PNG of `width` times `height` pixels, with what `at` says for each, and other parts before these. */
+function png(width, height, at, parts = []) {
+  const part = (type, data) => {
+    const all = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)])
+    all.writeUInt32BE(data.length)
+    all.writeUInt32BE(crc32(all.subarray(4, -4)), all.length - 4)
+    return all
+  }
+  const head = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 0])
+  head.writeUInt32BE(width)
+  head.writeUInt32BE(height, 4)
+  const rows = Array.from({ length: height }, (_, y) => [0, ...Array.from({ length: width }, (_, x) => at(x, y)).flat()]).flat()
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), part('IHDR', head), ...parts.map(([type, data]) => part(type, Buffer.from(data))), part('IDAT', deflateSync(Buffer.from(rows))), part('IEND', Buffer.alloc(0))])
+}
+/** Says that colours are to be shown brighter than they are in the file, which is nothing that heights should go by. */
+const BRIGHT = ['gAMA', [0, 1, 134, 160]]
+const plain = (...colour) => png(4, 4, () => colour)
 
 const TYPES = { '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' }
 const FILES = {
@@ -22,7 +41,36 @@ const FILES = {
     ],
   }),
   '/land.json': JSON.stringify({ type: 'Feature', properties: { name: '땅' }, geometry: { type: 'Polygon', coordinates: [[[0, -60], [90, -60], [90, 60], [0, 60], [0, -60]]] } }),
+  // Every kind of picture that a style can name, each in another quarter of the view.
+  '/pictures.json': JSON.stringify({
+    version: 8, center: [0, 0], zoom: 1, sprite: `icons`,
+    sources: {
+      hills: { type: 'raster-dem', encoding: 'terrarium', tiles: ['hills/{z}/{x}/{y}.png'] },
+      red: { type: 'raster', bounds: [-180, 0, 0, 85], tiles: ['red/{z}/{x}/{y}.png'] },
+      broken: { type: 'raster', tiles: ['broken/{z}/{x}/{y}.png'] },
+      yellow: { type: 'image', url: 'yellow.png', coordinates: [[0, 0], [90, 0], [90, -60], [0, -60]] },
+      here: { type: 'geojson', data: { type: 'Point', coordinates: [-35, -25] } },
+    },
+    layers: [
+      { id: 'hills', type: 'color-relief', source: 'hills', paint: { 'color-relief-color': ['interpolate', ['linear'], ['elevation'], 0, '#000000', 100, '#00ff00', 200, '#000000'] } },
+      { id: 'broken', type: 'raster', source: 'broken' },
+      { id: 'red', type: 'raster', source: 'red', paint: { 'raster-fade-duration': 0 } },
+      { id: 'yellow', type: 'raster', source: 'yellow', paint: { 'raster-fade-duration': 0 } },
+      { id: 'here', type: 'symbol', source: 'here', layout: { 'icon-image': 'blue' } },
+    ],
+  }),
+  // 100 metres: 128 times 256 and 100, less 32768.
+  '/hills.png': png(16, 16, () => [128, 100, 0, 255], [BRIGHT]),
+  '/red.png': plain(255, 0, 0, 255),
+  '/broken.png': plain(255, 0, 0, 255).subarray(0, 20),
+  '/yellow.png': plain(255, 255, 0, 255),
+  '/icons.json': JSON.stringify({ blue: { x: 0, y: 0, width: 40, height: 40, pixelRatio: 1 } }),
+  '/icons.png': png(40, 40, () => [0, 0, 255, 255]),
 }
+const TESTS = await readFile(new URL('../../../src/font/font_tests.blood', import.meta.url), 'utf8')
+/** One of the small fonts that the tests of the library have. */
+const font = name => Buffer.from(TESTS.match(new RegExp(`const ${name}: .*?= \\[(.*?)\\]`, 's'))[1].replace(/[^\w+/=]/g, ''), 'base64')
+Object.assign(FILES, { '/squares.woff2': font('SQUARES_2'), '/hindi.woff2': font('HINDI') })
 let asked = [] // what pages wanted
 let lost // what the server fails to hand out the next time
 let held = () => false // whether the map itself has to wait
@@ -31,13 +79,23 @@ const server = createServer(async ({ url, headers }, res) => {
   while (url === '/blood-map.wasm' && held()) await new Promise(done => setTimeout(done, 10))
   if (url === lost) return (lost = undefined), res.writeHead(503).end()
   const kept = url === '/kept/land.json' && headers['x-key'] === 'a' && FILES['/land.json']
-  const body = kept || FILES[url] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
+  const body = kept || FILES[url.replace(/(\/\d+){3}/, '')] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
   res.writeHead(body ? 200 : 404, { 'access-control-allow-origin': '*', 'content-type': TYPES[extname(url)] ?? 'text/html; charset=utf-8' }).end(body)
 })
 await new Promise(done => server.listen(0, done))
 const home = `http://localhost:${server.address().port}/`
 
 const close = (a, b, by = 1) => assert.ok(a && a.every((v, i) => Math.abs(v - b[i]) <= by), `${a} should be ${b}`)
+
+/** The colour at a point of a page as it is on screen. */
+async function colourOf(page, x, y) {
+  const shot = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString('base64')
+  return page.evaluate(async shot => {
+    const ink = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d')
+    ink.drawImage(await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob()), 0, 0)
+    return [...ink.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+  }, shot)
+}
 
 /** Everything that is tried, on a page with a map of 400 by 300 where land is east of the middle and sea west of it. */
 async function tries(page, gpu) {
@@ -63,16 +121,7 @@ async function tries(page, gpu) {
     await rest()
   }, gpu)
   const view = () => page.evaluate(() => rest().then(() => map.view))
-  /** The colour at a point as it is on screen. */
-  const colour = async (x, y) => {
-    await view()
-    const png = (await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString('base64')
-    return page.evaluate(async png => {
-      const ink = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d')
-      ink.drawImage(await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), 0, 0)
-      return [...ink.getImageData(0, 0, 1, 1).data.slice(0, 3)]
-    }, png)
-  }
+  const colour = async (x, y) => (await view(), colourOf(page, x, y))
 
   // Colours may pass through the profile of a screen.
   close(await colour(100, 150), [0, 0, 255], 40)
@@ -390,17 +439,17 @@ async function early(page) {
 /** Has threads read something else from a canvas than what is on it, off by `most` of 255 at most, as some browsers do so that
  * nobody is told apart by it. */
 const lies = (page, most) => page.route('**/worker.mjs', async route => route.fulfill({
-  contentType: 'text/javascript',
-  body: `{
-    const { prototype } = OffscreenCanvasRenderingContext2D
-    const { getImageData } = prototype
-    prototype.getImageData = function (...all) {
-      const read = getImageData.apply(this, all)
-      read.data.forEach((v, i) => (read.data[i] = v + (Math.random() * 2 - 1) * ${most}))
-      return read
-    }
-  }${await readFile(new URL('worker.mjs', import.meta.url))}`,
+  contentType: 'text/javascript', body: lie(most) + (await readFile(new URL('worker.mjs', import.meta.url))),
 }))
+const lie = most => `{
+  const { prototype } = OffscreenCanvasRenderingContext2D
+  const { getImageData } = prototype
+  prototype.getImageData = function (...all) {
+    const read = getImageData.apply(this, all)
+    read.data.forEach((v, i) => (read.data[i] = v + (Math.random() * 2 - 1) * ${most}))
+    return read
+  }
+}`
 
 /** Letters that the browser draws, unless it does not say what they look like. Then they come from the server. */
 async function letters(page) {
@@ -419,6 +468,66 @@ async function letters(page) {
     })
     assert.deepEqual(asked.filter(url => url.startsWith('/fonts/')).sort(), files.map(name => `/fonts/Any/${name}`))
   }
+}
+
+/** Pictures: decoded by the browser, and by what comes along for it where the browser adds noise to what a page reads. */
+async function pictures(page, gpu) {
+  const many = png(32, 32, (x, y) => [x * 8, y * 8, (x * y) % 256, 255], [BRIGHT])
+  for (const noisy of [false, true]) {
+    await page.unrouteAll()
+    if (noisy) await lies(page, 1)
+    await page.goto(home)
+    asked = []
+    if (noisy) await page.evaluate(lie(1))
+    const read = await page.evaluate(async bytes => {
+      const { picture } = await import('./pictures.mjs')
+      const { width, height, data } = await picture(new Uint8Array(bytes), true)
+      return { width, height, data: [...data], none: (await picture(new Uint8Array(bytes.slice(0, 20)))) ?? 'none' }
+    }, [...many])
+    assert.deepEqual([read.width, read.height, read.none], [32, 32, 'none'])
+    for (let y = 0, i = 0; y < 32; y++) for (let x = 0; x < 32; x++, i += 4) assert.deepEqual(read.data.slice(i, i + 4), [x * 8, y * 8, (x * y) % 256, 255])
+    assert.equal(asked.filter(url => url === '/blood-map-files.wasm').length, noisy ? 1 : 0)
+    await page.evaluate(async gpu => {
+      const { BloodMap } = await import('./blood-map.mjs')
+      window.map = new BloodMap(document.querySelector('#map'), { style: 'pictures.json', gpu })
+      await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || setTimeout(done, 400)))
+    }, gpu)
+    for (const [x, y, colour] of [[300, 75, [0, 255, 0]], [100, 75, [255, 0, 0]], [300, 225, [255, 255, 0]], [100, 223, [0, 0, 255]], [20, 280, [0, 255, 0]]]) close(await colourOf(page, x, y), colour, 40)
+    assert.equal(asked.filter(url => url === '/blood-map-files.wasm').length, noisy ? 2 : 0)
+    assert.equal(new Set(asked.filter(url => url.endsWith('.png'))).size, asked.filter(url => url.endsWith('.png')).length)
+  }
+}
+
+/** Letters out of font files of the style, which come once, and again if they did not. */
+async function fonts(page) {
+  await page.unrouteAll()
+  await page.goto(home)
+  asked = []
+  lost = '/hindi.woff2'
+  await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const text = (name, at) => ({ type: 'Feature', properties: { name }, geometry: { type: 'Point', coordinates: at } })
+    const features = [text('A', [-40, 30]), text('B', [-40, -30]), text('हिन्दी', [40, 30]), text('हि', [40, -30])]
+    const map = new BloodMap(document.querySelector('#map'), { style: {
+      version: 8, center: [0, 0], zoom: 1,
+      'font-faces': { Any: [{ url: 'hindi.woff2', 'unicode-range': ['U+900-97F'] }, { url: 'squares.woff2', 'unicode-range': ['U+0-FF'] }, { url: 'nowhere.woff2', 'unicode-range': ['U+0-FF'] }] },
+      sources: { here: { type: 'geojson', data: { type: 'FeatureCollection', features } } },
+      layers: [
+        { id: 'sea', type: 'background', paint: { 'background-color': '#ffffff' } },
+        { id: 'here', type: 'symbol', source: 'here', layout: { 'text-field': ['get', 'name'], 'text-font': ['Any'], 'text-size': 60 }, paint: { 'text-color': '#ff0000' } },
+      ],
+    } })
+    await new Promise(done => map.addEventListener('picture', e => e.detail.waiting || setTimeout(done, 400)))
+  })
+  const all = await page.evaluate(async shot => {
+    const ink = Object.assign(document.createElement('canvas'), { width: 400, height: 300 }).getContext('2d')
+    ink.drawImage(await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob()), 0, 0, 400, 300)
+    // How many pixels of every quarter are red.
+    return [[0, 0], [0, 150], [200, 0], [200, 150]].map(([x, y]) => ink.getImageData(x, y, 200, 150).data.reduce((n, v, i) => n + (i % 4 === 1 && v < 128), 0))
+  }, (await page.screenshot({ clip: { x: 0, y: 0, width: 400, height: 300 } })).toString('base64'))
+  // Two squares of 30 pixels, and two words of which the longer one has more to it.
+  assert.ok(all.slice(0, 2).every(n => Math.abs(n - 900) < 60) && all[3] > 300 && all[2] > all[3] * 1.3, `${all}`)
+  assert.deepEqual(asked.filter(url => url.endsWith('.woff2')).sort(), ['/hindi.woff2', '/hindi.woff2', '/nowhere.woff2', '/squares.woff2'])
 }
 
 /** Two fingers, as Chrome lets one send them. */
@@ -466,6 +575,8 @@ for (const name of process.argv.slice(2)) {
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await letters(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await fonts(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  for (const gpu of [true, false]) await pictures(await browser.newPage({ viewport: { width: 400, height: 300 } }), gpu)
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }

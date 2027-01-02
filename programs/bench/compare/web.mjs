@@ -30,6 +30,7 @@ await page.goto(`http://localhost:${server.address().port}/`)
 const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) => {
   const { load } = await import('/web/map.mjs')
   const { Card } = await import('/web/gl.mjs')
+  const { picture } = await import('/web/pictures.mjs')
   const core = await load(await (await fetch('/web/blood-map.wasm')).arrayBuffer())
   // As in the package, but on the thread of the page, where the other renderer is as well.
   const canvas = document.body.appendChild(document.createElement('canvas'))
@@ -63,9 +64,13 @@ const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) =
   let flying = 0
   const bring = async (url) => {
     flying++
+    const kind = map.kind(url)
     const r = await fetch(url).catch(() => undefined)
     if (!r?.ok) errors.push(`${url}: ${r?.status}`)
-    map.give(url, r ? new Uint8Array(await r.arrayBuffer()) : new Uint8Array(), r?.status ?? 0)
+    const bytes = r ? new Uint8Array(await r.arrayBuffer()) : new Uint8Array()
+    const drawn = kind && r?.ok ? await picture(bytes, kind === 2) : undefined
+    if (drawn) map.picture(url, drawn)
+    else map.give(url, bytes, r?.status ?? 0)
     flying--
   }
   const pause = () => new Promise((ok) => setTimeout(ok, 0))

@@ -10,7 +10,7 @@ trap 'rm -rf "$made"' EXIT
 
 cp -R programs/embed/web "$made/package"
 cp LICENSE THIRD-PARTY.md "$made/package"
-chmod 644 "$made/package/blood-map.wasm"
+chmod 644 "$made/package/"*.wasm
 tgz=$(cd "$made/package" && npm pack --silent --pack-destination "$out")
 
 mkdir "$made/try"
@@ -21,7 +21,9 @@ node -e "import('blood-map').then(m => { if (!m.BloodMap) process.exit(1) })"
 node --input-type=module -e "
 import { load } from 'blood-map/map.mjs'
 import { readFile } from 'node:fs/promises'
-await load(await readFile(new URL(import.meta.resolve('blood-map/blood-map.wasm'))))"
+await load(await readFile(new URL(import.meta.resolve('blood-map/blood-map.wasm'))))
+const { files } = await import('blood-map/files.mjs')
+await files(await readFile(new URL(import.meta.resolve('blood-map/blood-map-files.wasm'))))"
 cat > try.ts <<'TS'
 import { BloodMap, type View } from 'blood-map'
 const map = new BloodMap(document.body, { style: 'style.json', center: [1, 2], gpu: false })
