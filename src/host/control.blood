@@ -467,3 +467,52 @@ test "only a picture of level ground from above looks the same from another plac
     e.set_projection(std.json.Value.parse(r#"{"type":"globe"}"#)?)
     assert e.world.is_deep(bloodmap.scene.Camera { zoom: 2.0, ..cam })
 }
+
+/// How many corners the shapes have that a card was given.
+priv fn corners_in(o: bloodmap.card.Orders) -> u64 {
+    let n: u64 = 0
+    for l in o.loads { if l.layout == bloodmap.card.LAYOUT_FILL || l.layout == bloodmap.card.LAYOUT_WIDE_FILL { n += l.words.len() } }
+    n
+}
+
+test "shapes are made again when a property that they are made by changes" {
+    for (kind, key) in [("fill", "fill-rounded-corner-distance"), ("fill-extrusion", "fill-extrusion-rounded-corner-distance")] {
+        let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"transition":{"duration":300},"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"KIND","source":"g","paint":{"KIND-color":"red"}}]}"##.replace("KIND", kind))) catch { _ => fail std.Malformed { at: 0 } }
+        if kind == "fill-extrusion" { style.layers[0].set("fill-extrusion-height", .Lit(.Num(20.0)), (0.0, 0.0), 0.0) }
+        let e = Engine.around("", move style)
+        e.world.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Feature\",\"properties\":{},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]]]}}")?))
+        let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 16.0, pitch: 40.0, width: 200, height: 200 }
+        let (stock, out) = (bloodmap.scene.Stock.new(), bloodmap.card.Orders.new())
+        let seen: Vec<u64> = []
+        provide { std.tasks.Tasks.Deterministic } {
+            for now in [0.0f64, 1000.0, 1100.0, 2000.0] {
+                e.tick(now)
+                if now == 1000.0 { e.set_property("l", key, std.json.Value.parse("10")?) catch { _ => fail std.Malformed { at: 1 } } }
+                e.world.order(cam, bloodmap.color.CLEAR, mut stock, mut out)
+                seen.push(corners_in(out))
+            }
+        }
+        // The last ones that came are those that it was asked for.
+        let last: u64 = 0
+        for n in seen { if n > 0 { last = n } }
+        assert seen[0] > 0 && last > seen[0] * 2 && seen[3] == 0
+    }
+}
+
+test "outlines that somebody wants later come" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"l","type":"fill","source":"g","paint":{"fill-color":"red"}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("", move style)
+    let t = bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Feature\",\"properties\":{},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[[0,0],[0.001,0],[0.001,0.001],[0,0.001],[0,0]]]}}")?)
+    // As when a tile comes: what a layer shows of it is settled then.
+    t.picks.insert(e.world.style.layers[0].serial, [0])
+    e.world.put("g/0/0/0", move t)
+    let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 16.0, width: 200, height: 200 }
+    let (stock, out) = (bloodmap.scene.Stock.new(), bloodmap.card.Orders.new())
+    provide { std.tasks.Tasks.Deterministic } {
+        e.world.order(cam, bloodmap.color.CLEAR, mut stock, mut out)
+        e.set_property("l", "fill-outline-color", std.json.Value.parse("\"blue\"")?) catch { _ => fail std.Malformed { at: 1 } }
+        e.tick(5000.0)
+        e.world.order(cam, bloodmap.color.CLEAR, mut stock, mut out)
+        assert out.loads.any({ l => l.layout == bloodmap.card.LAYOUT_LINE || l.layout == bloodmap.card.LAYOUT_WIDE_LINE })
+    }
+}
