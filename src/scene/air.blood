@@ -34,6 +34,9 @@ pub struct Air {
 pub const EDGE: f64 = 0.85
 /// How far away that is on level ground, the centre of the view being 1 away.
 pub const LIMIT: f64 = 1.0 / 0.15
+/// A camera that is lower than this many metres sees as much farther as it is lower, so that whoever stands in a street
+/// sees the far end of it.
+const STREET: f64 = 100.0
 
 priv fn smooth(x0: f64) -> f64 {
     let x = std.f64.clamp(x0, 0.0, 1.0)
@@ -86,7 +89,8 @@ pub fn World.air(w: World, stage: Stage) -> Air {
     let p = Props.of(w.style.sky, w.style.sky_fades, m, w.nowhere)
     let round = w.roundness(cam)
     let near = stage.to_sea()
-    let far = stage.to_low() / near * LIMIT
+    // Haze over hills stays where it is.
+    let far = stage.to_low() / near * LIMIT * if stage.land.is_some() { 1.0 } else { cam.reach() }
     let air = Air { near, far, sky: blue, horizon: white, fog: white, start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true, round }
     if w.style.sky.is_empty() && !w.dressed { return Air { start: 1.0, haze: 0.0, open: false, ..air } }
     if w.style.sky.is_empty() {
@@ -131,10 +135,18 @@ pub fn Air.dome(a: Air, cam: Camera) -> Option<bloodmap.gfx.Dome> {
     })
 }
 
+/// How many times as far as others this camera sees, for being close to the ground.
+pub fn Camera.reach(cam: Camera) -> f64 {
+    let high = cam.altitude + cam.distance() * std.f64.cos(cam.pitch * std.f64.PI / 180.0) / cam.per_metre()
+    if high <= 0.0 { 1.0 } else { std.f64.clamp(STREET / high, 1.0, STREET) }
+}
+
 /// Where the sky begins over flat ground, in device pixels above the middle of the map.
 priv fn Camera.skyline(cam: Camera) -> f64 {
     let up = (90.0 - cam.pitch) * std.f64.PI / 180.0
-    cam.distance() * cam.scale * std.f64.min(std.f64.tan(up - 0.75 * std.f64.PI / 180.0), EDGE * std.f64.tan(up))
+    let whole = std.f64.tan(up)
+    let share = std.f64.min(std.f64.tan(up - 0.75 * std.f64.PI / 180.0), EDGE * whole)
+    cam.distance() * cam.scale * (whole - (whole - share) / cam.reach())
 }
 
 /// Lays haze over the level ground drawn so far, and the sky above it. When the list knows where the
@@ -155,11 +167,12 @@ pub fn Air.paint(a: Air, cam: Camera, bare: bool, mut list: bloodmap.gfx.List) {
     let down = step / cam.scale
     let horizon = cam.skyline()
     // The top row is the farthest one can see.
-    if 1.0 - middle + most * down <= a.start * EDGE && most < horizon { return }
+    let edge = 1.0 - (1.0 - EDGE) / cam.reach()
+    if 1.0 - middle + most * down <= a.start * edge && most < horizon { return }
     let rows: Vec<bloodmap.color.Rgba> = []
     for y in 0..count {
         let up = most - y.to_f64() - 0.5
-        let depth = (1.0 - middle + up * down) / EDGE
+        let depth = (1.0 - middle + up * down) / edge
         if up < horizon {
             rows.push(bloodmap.color.Rgba { a: a.cover(depth), ..a.tint(std.f64.max(depth, 0.0)) })
             continue
@@ -175,6 +188,16 @@ pub fn Air.paint(a: Air, cam: Camera, bare: bool, mut list: bloodmap.gfx.List) {
 
 priv fn plain() -> Air {
     Air { sky: bloodmap.color.from_hex(0x0000ff), horizon: bloodmap.color.from_hex(0xffffff), fog: bloodmap.color.from_hex(0xff0000), start: 0.5, turn: 0.8, rise: 0.8, haze: 1.0, open: true }
+}
+
+test "who stands in a street sees the ground up to the horizon" {
+    let c = Camera { lng: 35.38, lat: 31.55, zoom: 20.0, pitch: 81.5, width: 256, height: 256 }
+    let whole = c.distance() * std.f64.tan(8.5 * std.f64.PI / 180.0)
+    assert c.reach() > 20.0 && whole - c.skyline() < 0.5
+    let high = Camera { zoom: 12.0, ..c }
+    assert high.reach() == 1.0 && std.f64.abs(high.skyline() / whole - EDGE) < 1.0e-9
+    // And no less the closer it is.
+    for i in 1..40u64 { assert Camera { zoom: 12.0 + i.to_f64() * 0.25, ..c }.skyline() >= Camera { zoom: 11.75 + i.to_f64() * 0.25, ..c }.skyline() }
 }
 
 test "haze starts past the middle distance and is solid at the horizon" {

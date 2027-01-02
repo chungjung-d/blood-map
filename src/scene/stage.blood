@@ -748,7 +748,7 @@ pub fn Stage.cover(s: Stage, tile_size: f64, min_zoom: u64, max_zoom: u64, use: 
 }
 
 /// How many times as far away as the centre flat ground is still seen: the higher the camera, the farther.
-priv fn Stage.haze(s: Stage) -> f64 { std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * 1.1, 150.0)) }
+priv fn Stage.haze(s: Stage) -> f64 { std.f64.max(FAR, std.f64.min(s.to_low() * LIMIT * s.cam.reach() * 1.1, 150.0)) }
 
 /// How much more ground than fits a flat screen, as a share of its height, hills can bring into view.
 const HILLS: f64 = 0.35
