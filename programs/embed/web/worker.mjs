@@ -3,6 +3,7 @@ import { load } from './map.mjs'
 import { Card } from './gl.mjs'
 import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
+import './thread.mjs' // which `crew.mjs` needs, to come along with the others
 
 /** At least so many pixels are drawn beyond every edge of the view while it moves, for the page to move the picture by. */
 const MARGIN = 64
@@ -63,6 +64,8 @@ let speed = [0, 0, 0] // degrees of longitude and latitude and levels a millisec
 let looked = { when: 0 } // the view that is measured from
 let home // the address of the style
 let given // the style itself, if the page has it
+let coming // what the page fetches from its address, and what to do when that is here
+let came
 let opened = false // whether it is there
 let said // why it is not, as the page was last told
 let asks // whether the page wants to say what is fetched for an address
@@ -83,12 +86,13 @@ const started = performance.now()
 const now = () => performance.now() - started
 
 const actions = {
-  async open({ module, url, style, requests, options, gpu, ideographs, lang, width, height, scale, canvas }) {
+  async open({ module, url, style, comes, requests, options, gpu, ideographs, lang, width, height, scale, canvas }) {
     code = module
     surface = canvas
     direct = !!canvas
     home = url
     given = style
+    coming = comes && new Promise(done => (came = done))
     asks = requests
     const core = await load(module)
     try {
@@ -102,6 +106,9 @@ const actions = {
     if (gpu) hire()
     else chances = 0
     soon()
+  },
+  style({ bytes, status }) {
+    came(bytes && { arrayBuffer: () => bytes, status })
   },
   surface({ canvas }) {
     surface = canvas
@@ -182,7 +189,7 @@ addEventListener('error', e => caught(e, e.error))
 addEventListener('unhandledrejection', e => caught(e, e.reason))
 
 onmessage = ({ data }) => {
-  if (data.kind === 'open' || map) actions[data.kind](data)
+  if (data.kind === 'open' || data.kind === 'style' || map) actions[data.kind](data)
   else setTimeout(() => onmessage({ data }), 5)
 }
 
@@ -288,6 +295,11 @@ function fetchMore() {
 /** Fetches what belongs to an address of the map. */
 async function bring(url) {
   if (given !== undefined && url === home) return new Response(given)
+  if (coming && url === home) {
+    const style = await coming
+    coming = undefined
+    if (style) return style
+  }
   if (!asks) return fetch(url)
   const to = await new Promise((resolve, reject) => {
     answers.set(++asked, { resolve, reject })

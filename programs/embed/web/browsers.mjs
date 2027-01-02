@@ -25,8 +25,10 @@ const FILES = {
 }
 let asked = [] // what pages wanted
 let lost // what the server fails to hand out the next time
+let held = () => false // whether the map itself has to wait
 const server = createServer(async ({ url, headers }, res) => {
   asked.push(url)
+  while (url === '/blood-map.wasm' && held()) await new Promise(done => setTimeout(done, 10))
   if (url === lost) return (lost = undefined), res.writeHead(503).end()
   const kept = url === '/kept/land.json' && headers['x-key'] === 'a' && FILES['/land.json']
   const body = kept || FILES[url] || (await readFile(new URL(`.${url}`, import.meta.url)).catch(() => undefined))
@@ -362,6 +364,27 @@ async function recovers(page) {
   assert.equal(asked.filter(url => url === '/land.json').length, 2)
 }
 
+/** What can come along with the map itself does not wait for it, and comes once. The same goes for a thread that does not
+ * start at first, and for a page that takes the map from another server. */
+async function early(page) {
+  for (const [from, fails, threads] of [[home, undefined, 1], [home, '/worker.mjs', 2], [home.replace('localhost', '127.0.0.1'), undefined, 1]]) {
+    await page.goto(from)
+    asked = []
+    lost = fails
+    held = () => !['/worker.mjs', '/style.json'].every(url => asked.includes(url)) || lost
+    const ready = page.evaluate(async home => {
+      const { BloodMap } = await import(`${home}blood-map.mjs`)
+      const map = new BloodMap(document.querySelector('#map'), { style: 'style.json' })
+      await map.ready
+      map.remove()
+    }, home)
+    await Promise.race([ready, new Promise((_, fail) => setTimeout(() => fail(new Error(`only these were asked for: ${asked}`)), 15000).unref())])
+    assert.equal(asked.filter(url => url === '/worker.mjs').length, threads)
+    assert.equal(asked.filter(url => url === '/style.json').length, threads)
+    held = () => false
+  }
+}
+
 /** Two fingers, as Chrome lets one send them. */
 async function fingers(browser) {
   const page = await (await browser.newContext({ viewport: { width: 400, height: 300 }, hasTouch: true })).newPage()
@@ -405,6 +428,7 @@ for (const name of process.argv.slice(2)) {
   await files(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   if (name === 'chrome') await fingers(browser)
   await browser.close()
 }
