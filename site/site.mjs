@@ -130,9 +130,9 @@ near(document.querySelector('.lanes'), '300px', yes => {
 
 const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with its buildings', '10,000 circles', '10,000 buildings', '100,000 buildings']
 const TIMES = {
-  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[14.3, 52.4, 134], [22.6, 81.8, 163], [45.7, 162, 234], [7.3, 47, 93.7], [22.3, 67.6, 116], [50.1, 127, 186]] },
-  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[36.3, 121, 343], [54.6, 174, 437], [112, 380, 617], [16.1, 120, 223], [49.5, 146, 284], [118, 303, 486]] },
-  bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro. GL JS is quicker on all six.', rows: [[1.37, 1.17], [1.96, 1.64], [4.52, 3.74], [0.43, 0.3], [0.56, 0.34], [1.52, 0.48]] },
+  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[17.4, 65.2, 182], [28.2, 106, 231], [56.3, 204, 327], [9.6, 58.6, 133], [29.1, 90.7, 166], [66.9, 172, 271]] },
+  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[45.6, 143, 452], [71.9, 227, 582], [146, 483, 834], [21.4, 148, 317], [66.8, 186, 400], [157, 387, 669]] },
+  bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro, with all names chosen anew for every picture. On a page names stay for a while, and there GL JS is quicker on the maps of Seoul, too.', rows: [[1.17, 1.2], [1.61, 1.66], [3.79, 3.85], [0.43, 0.29], [0.57, 0.33], [1.52, 0.48]] },
 }
 const ms = (x, digits) => `${x < 100 ? x.toFixed(digits) : x} ms`
 const chart = id => {
@@ -322,7 +322,7 @@ near(field, '600px', async yes => {
 // ——— Where it runs ———
 
 const CODE = {
-  'Web page': `// npm install https://github.com/chungjung-d/blood-map/releases/download/v0.6.0/blood-map-web.tgz
+  'Web page': `// npm install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood-map-web.tgz
 import { BloodMap } from 'blood-map'
 
 const map = new BloodMap(document.querySelector('#map'), {
@@ -333,14 +333,14 @@ const map = new BloodMap(document.querySelector('#map'), {
 map.addEventListener('click', async ({ detail }) =>
   console.log(await map.featuresAt(detail.x, detail.y)))`,
   'Command line': `# macOS, Linux and Windows, with mise (mise.jdx.dev)
-mise use -g github:chungjung-d/blood-map@0.6.0
+mise use -g github:chungjung-d/blood-map@0.7.0
 
 # A picture
 blood-map --center 126.978,37.5665 -z 15 --pitch 60 -o seoul.png
 
 # A window
 blood-map-window --center 2.35,48.86 -z 14 --pitch 60`,
-  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.6.0 --name bloodmap --caps Fs,Scheduler
+  Blood: `// blood pkg add github:chungjung-d/blood-map@v0.7.0 --name bloodmap --caps Fs,Scheduler
 
 let engine = bloodmap.host.Engine.open("style.json")?
 let camera = bloodmap.scene.Camera {

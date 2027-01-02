@@ -42,8 +42,12 @@ const got = await page.evaluate(async ({ WIDTH, HEIGHT, SCALE, TURN, frames }) =
   const map = core.open('/style', { scale: SCALE, letters: false, eastern: false })
   map.size(WIDTH, HEIGHT, SCALE)
   const card = new Card(ctx, map.programs(), 2)
-  const now = () => performance.now() - t0
+  // GL JS is told not to fade, and then chooses its labels anew for every picture. blood-map keeps them for up to 45 ms
+  // while the camera moves. So for it there are 50 ms from each picture to the next.
+  let ahead = 0
+  const now = () => performance.now() - t0 + ahead
   const draw = () => {
+    ahead += 50
     const { words, floats } = map.order(now(), 0, (shape) => card.keep(shape))
     card.draw(words, floats, canvas.width, canvas.height)
   }

@@ -98,7 +98,7 @@ const actions = {
     try {
       pen = new Pen(ideographs, lang)
     } catch {
-      // A browser that cannot draw out of sight. Then the letters come from the server.
+      // A browser that cannot draw out of sight, or does not say what came of it. Then the letters come from the server.
     }
     map = core.open(url, { ...options, scale, letters: !!pen, eastern: !!pen && ideographs !== false })
     view = { width, height, scale }
