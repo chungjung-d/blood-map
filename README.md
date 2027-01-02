@@ -68,7 +68,7 @@ Built on it: [blood-mapshot](https://github.com/chungjung-d/blood-mapshot), a se
 ### In a web page
 
 ```sh
-npm install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood-map-web.tgz
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.8.0/blood-map-web.tgz
 ```
 
 ```js
@@ -103,7 +103,7 @@ rest: changing the map, events, and what a Content Security Policy has to allow.
 With [mise](https://mise.jdx.dev), on macOS (Apple silicon), Linux (x64, arm64) and Windows (x64):
 
 ```sh
-mise use -g github:chungjung-d/blood-map@0.7.0
+mise use -g github:chungjung-d/blood-map@0.8.0
 ```
 
 ```sh
@@ -130,7 +130,7 @@ any mistake is not drawn, but every mistake listed. Downloads are kept in
 ### In a Blood program
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.7.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.8.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
@@ -147,7 +147,7 @@ For pictures on a server or in a notebook, without a graphics card. Every releas
 `manylinux_2_28_aarch64`, `macosx_15_0_arm64` and `win_amd64`:
 
 ```sh
-pip install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood_map_renderer-0.7.0-py3-none-manylinux_2_28_x86_64.whl
+pip install https://github.com/chungjung-d/blood-map/releases/download/v0.8.0/blood_map_renderer-0.8.0-py3-none-manylinux_2_28_x86_64.whl
 ```
 
 ```python
@@ -191,23 +191,23 @@ window on Linux it takes [some libraries](https://github.com/anomalyco/blood/tre
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-  <img src="docs/speed-light.svg" alt="Milliseconds a picture for three maps of Seoul. The whole centre: blood-map 17.4, MapLibre Native 65.2, MapLibre GL JS 182. Streets: 28.2, 106, 231. Tilted, with its buildings: 56.3, 204, 327." width="860">
+  <img src="docs/speed-light.svg" alt="Milliseconds a picture for three maps of Seoul. The whole centre: blood-map 21.0, MapLibre Native 85.1, MapLibre GL JS 215. Streets: 34.1, 137, 277. Tilted, with its buildings: 66.8, 259, 404." width="860">
 </picture>
 
-*A server without a GPU, four CPUs of an AMD EPYC 9V74, 2400x1600 pixels, the same style, data and view for all.*
+*A server without a GPU, four CPUs of an AMD EPYC 7763, 2400x1600 pixels, the same style, data and view for all.*
 
 Not every place that shows a map has a GPU: servers, containers and virtual machines often do without, and a browser may
 have it switched off. MapLibre's renderers are written for one, so there the processor has to play the GPU. blood-map was
 written to draw on the processor, and most of the work on its speed went there.
 
-- **On one CPU** it draws these maps 3.1 to 3.3 times as fast as MapLibre Native.
-- **The first picture** is there 34 to 96 ms after it starts to read the style, with four CPUs. MapLibre Native takes 243
-  to 429 ms.
+- **On one CPU** it draws these maps 3.5 to 3.7 times as fast as MapLibre Native.
+- **The first picture** is there 40 to 125 ms after it starts to read the style, with four CPUs. MapLibre Native takes 302
+  to 514 ms.
 - **Nothing to set up**: no graphics driver, no virtual display.
 
 That keeps a live map moving, in a window or on a page, and it can be used to make pictures of maps on a server just as
-well. With a GPU, GL JS is the quicker one on a page, and 3.2 times as quick with 100,000 buildings. Where both choose all names
-anew for every picture, the two are even on these maps.
+well. With a GPU, GL JS is the quicker one on a page, most of all with many buildings. Where both choose all names anew for
+every picture, the two are even on these maps.
 [docs/benchmarks.md](docs/benchmarks.md) has those numbers too, how all of them were measured, and what they leave out.
 
 <details>
@@ -219,12 +219,12 @@ The same server, in milliseconds a picture:
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 17.4 | 65.2 | 182 |
-| Seoul, streets | 28.2 | 106 | 231 |
-| Seoul, tilted, with its buildings | 56.3 | 204 | 327 |
-| 10,000 circles | 9.6 | 58.6 | 133 |
-| 10,000 buildings | 29.1 | 90.7 | 166 |
-| 100,000 buildings | 66.9 | 172 | 271 |
+| Seoul, the whole centre | 21.0 | 85.1 | 215 |
+| Seoul, streets | 34.1 | 137 | 277 |
+| Seoul, tilted, with its buildings | 66.8 | 259 | 404 |
+| 10,000 circles | 12.2 | 94.1 | 155 |
+| 10,000 buildings | 36.4 | 110 | 201 |
+| 100,000 buildings | 81.9 | 210 | 340 |
 
 More features, on the CPU of an Apple M5 Pro (15 cores), again in milliseconds for 2400x1600 pixels:
 

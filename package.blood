@@ -1,6 +1,6 @@
 Package {
     name: "bloodmap"
-    version: "0.7.0"
+    version: "0.8.0"
     deps: [
         Dep { name: "brotli", source: .Blood },
         Dep { name: "image", source: .Blood },
