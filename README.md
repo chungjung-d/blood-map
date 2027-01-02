@@ -29,7 +29,7 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 
 - **Any MapLibre style.** Every layer type and all expressions, terrain, globe, sky, and text in every script.
 - **On the GPU or the CPU.** Web pages, the apps and the window draw with the graphics card where there is one.
-  Everywhere else several threads share the work.
+  Everywhere else several threads share the work. [Switch your GPU off](https://chungjung-d.github.io/blood-map/) and see.
 - **In many places.** Web pages, a window or a picture on macOS, Linux and Windows, and apps for iPhones and Android.
 - **All of it is here.** It does not use, wrap or port MapLibre: tiles, expressions, labels, terrain, globe and
   rasterizer are its own.
@@ -40,24 +40,20 @@ A map renderer for [MapLibre styles](https://maplibre.org/maplibre-style-spec/),
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/seoul.jpg" alt="Seoul, tilted, with its buildings"></td>
-    <td width="33%"><img src="docs/terrain.jpg" alt="The mountains north of Seoul"></td>
-    <td width="33%"><img src="docs/globe.jpg" alt="The globe with its air"></td>
+    <td width="50%"><img src="docs/seoul.jpg" alt="Seoul, tilted, with its buildings"></td>
+    <td width="50%"><img src="docs/terrain.jpg" alt="The Matterhorn, with Turin on the horizon"></td>
   </tr>
   <tr>
-    <td align="center">Buildings, labels and haze</td>
-    <td align="center">Terrain</td>
+    <td align="center">Buildings and labels</td>
+    <td align="center">Terrain, sky and haze</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/globe.jpg" alt="The globe with its air"></td>
+    <td width="50%"><img src="docs/cairo.jpg" alt="Cairo, with Arabic labels"></td>
+  </tr>
+  <tr>
     <td align="center">A globe with its air</td>
-  </tr>
-  <tr>
-    <td><img src="docs/cairo.jpg" alt="Cairo, with Arabic labels"></td>
-    <td><img src="docs/roofs.jpg" alt="Roofs of many shapes with their shadows"></td>
-    <td><img src="docs/markers.jpg" alt="A hundred thousand markers over Seoul"></td>
-  </tr>
-  <tr>
     <td align="center">Every script</td>
-    <td align="center">Roofs, shadows, soft corners</td>
-    <td align="center">100,000 markers</td>
   </tr>
 </table>
 
@@ -416,8 +412,8 @@ about maps, and nothing below `host` knows where bytes come from.
 
 The programs load tiles, fonts and icons from OpenFreeMap by default: © [OpenMapTiles](https://openmaptiles.org),
 data from [OpenStreetMap](https://www.openstreetmap.org/copyright). Show the attribution of whatever style you
-use; sources carry it in `attribution`. The mountains in the picture above come from the
-[Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS.
+use; sources carry it in `attribution`. The mountains in the picture above come from
+[Mapterhorn](https://mapterhorn.com/attribution).
 
 ## Contributing
 
