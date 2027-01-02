@@ -301,12 +301,14 @@ struct Looks {
     /// Whether there is a table at all, and whether the features have an order of their own.
     tabled: bool
     sorted: bool
+    /// Which shapes there are to be, if that is not always the same.
+    form: u64
     worn: Worn
     zoom: f64
 }
 
 /// `keys` are the properties that the table of `l` is made of.
-fn World.looks_of(w: World, l: bloodmap.style.Layer, props: Props, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, sorted: props.has("$prefix-sort-key"), zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
+fn World.looks_of(w: World, l: bloodmap.style.Layer, props: Props, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, sorted: props.has("$prefix-sort-key"), form: 0, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
 
 /// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table, which
 /// goes with the shape of that number.
@@ -325,7 +327,7 @@ fn World.kept(
     let .Some(t) = w.tile_on(s) else { return NONE_KEPT }
     let src = t.layers[s.layer]
     // Which features there are goes by the whole zoom level, unless that was settled when the tile came.
-    let level: (f64, u64) = if !looks.sorted && t.picks.contains(l.serial) { (-1.0, 0u64) } else { (std.f64.floor(shot.cam.zoom), w.said) }
+    let level: (f64, u64) = if !looks.sorted && t.picks.contains(l.serial) { (-1.0, looks.form) } else { (std.f64.floor(shot.cam.zoom), w.said) }
     // As a rule it is all there.
     if stock.tiles.get_view(t.edition) is .Some(shelf) { if shelf.all.get_cloned(l.serial) is .Some(one) { if one.made == level && (!looks.tabled || one.worn == looks.worn) { return one } } }
     let shelf = stock.tiles.take_or(t.edition, Shelf_ { key: w.key_on(s), all: Map.new() })
@@ -403,7 +405,7 @@ priv fn icon_ink(i: Option<Icon>, c: bloodmap.color.Rgba, opacity: f64) -> blood
 
 priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool {
     let bend = props.num("fill-rounded-corner-distance", 0.0, 0, w.nowhere)
-    if bend > 0.0 && w.is_zoomed(l, "fill-rounded-corner-distance") { return false }
+    if bend > 0.0 && w.is_moving(l, ["fill-rounded-corner-distance"]) { return false }
     let patterned = props.has("fill-pattern")
     if patterned && w.sprite.is_none() { return true }
     let tint = props.tint("fill-color", bloodmap.color.BLACK)
@@ -418,6 +420,7 @@ priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     if patterned { looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition }
     // How round corners are to be goes by the size on screen.
     looks.sorted = looks.sorted || bend > 0.0
+    looks.form = if lined { 1 } else { 0 }
     // A picture is as large as it should be for the whole zoom level, and grows from there.
     let per = if patterned { 512.0 * std.f64.exp2(std.f64.floor(shot.cam.zoom)) } else { 0.0 }
     let pieces: Vec<(Piece, u32)> = []
@@ -703,8 +706,9 @@ priv fn order_shade(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot,
     for p in pieces { out.tell([bloodmap.card.ORDER_DRAW, p.kept.shape, 0, p.own]) }
 }
 
-/// Whether a property of `l` changes with the zoom level. What shapes are made by must not.
-priv fn World.is_zoomed(w: World, l: bloodmap.style.Layer, key: str) -> bool { if l.props.get_view(key) is .Some(e) { e.reads_view().0 } else { false } }
+/// Whether any of the properties `keys` of `l` may be another one in the next picture, by the zoom level or as it glides to what it
+/// is to be. What shapes are made by must not.
+priv fn World.is_moving(w: World, l: bloodmap.style.Layer, keys: Vec<str>) -> bool { l.is_fading(w.now) || keys.any({ k => if l.props.get_view(k) is .Some(e) { e.reads_view().0 } else { false } }) }
 
 /// With hills the ground with what lies on it, as far as `layers` has that, comes before the first building.
 priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, mut layers: Layers, mut stock: Stock, mut out: bloodmap.card.Orders) -> bool needs { std.tasks.Tasks } {
@@ -712,7 +716,7 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
     let hilly = shot.is_hilly()
     if how.patterned || how.shaped || how.layered { return false }
     // Each piece of a globe stands another way, and corners that are rounder from closer up are made anew all the time.
-    if shot.stage.ball.is_some() || (how.bend > 0.0 && w.is_zoomed(l, "fill-extrusion-rounded-corner-distance")) { return false }
+    if shot.stage.ball.is_some() || (how.bend > 0.0 && w.is_moving(l, ["fill-extrusion-rounded-corner-distance"])) { return false }
     // Whether each has its own, and then the layer has none.
     let sheer = !how.opacity.is_fixed()
     let opacity = if sheer { 1.0 } else { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) }
