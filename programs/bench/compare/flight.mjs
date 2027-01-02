@@ -10,8 +10,12 @@
 // for. What it does not have it gets from OpenFreeMap, about 50 MB in all, and keeps it until the end. Runs in which that
 // happened do not count, so that the network has no say in the numbers. Every run begins with an empty cache.
 //
+// A picture is complete when the map says with it that no tile is missing. Labels of GL JS may still be on their way then,
+// as they fade in over 0.3 seconds. blood-map does not count as done before its own are there.
+//
 // Chrome without a window draws 60 times a second. With `--hz` both get a clock of ours instead of Chrome's, for screens
 // that are faster. `--window` shows a window, which has to stay in sight, and goes by the screen.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http2 from 'node:http2'
 import os from 'node:os'
@@ -40,6 +44,9 @@ const types = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 
 const secret = fs.mkdtempSync(path.join(os.tmpdir(), 'flight-'))
 const [key, cert] = ['key.pem', 'cert.pem'].map((name) => path.join(secret, name))
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+// Chrome is told that this one is right. It keeps no files of a server whose certificate it only lets pass, and then GL JS
+// would have to wait again for tiles that it gives back and wants once more.
+const pin = crypto.createHash('sha256').update(new crypto.X509Certificate(fs.readFileSync(cert)).publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
 const server = http2.createSecureServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) })
 fs.rmSync(secret, { recursive: true })
 
@@ -100,14 +107,14 @@ server.on('request', (ask, reply) => {
 await new Promise((ok) => server.listen(0, 'localhost', ok))
 const here = `https://localhost:${server.address().port}`
 
-const browser = await chromium.launch({ channel: 'chrome', headless: !o.window, args: ['--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1300,900'] })
+const browser = await chromium.launch({ channel: 'chrome', headless: !o.window, args: ['--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1300,900', `--ignore-certificate-errors-spki-list=${pin}`] })
 const system = await browser.newBrowserCDPSession()
 /** Milliseconds that the processors were at it so far, for all of the browser. */
 const spent = async () => (await system.send('SystemInfo.getProcessInfo')).processInfo.reduce((sum, p) => sum + p.cpuTime * 1000, 0)
 
 /** One run on a page of its own, with nothing in the cache. */
 async function run(who) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, ignoreHTTPSErrors: true })
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
   const page = await context.newPage()
   page.on('pageerror', (e) => console.error(`${who}: ${e.message}`))
   if (hz) await page.addInitScript(clock(hz))
@@ -130,9 +137,10 @@ async function run(who) {
     } else {
       const { Map } = await import('/gljs/maplibre-gl.mjs')
       map = new Map({ container, style, ...view })
-      map.on('render', picture)
+      let waiting = true
+      map.on('render', () => { waiting = !map.isStyleLoaded() || !map.areTilesLoaded(); picture() })
       await new Promise((ok) => map.once('style.load', ok))
-      whole = () => map.loaded() && map.areTilesLoaded()
+      whole = () => !waiting
     }
     // blood-map draws on another thread, and the first picture after a jump may be one that was on its way.
     const old = who === 'blood-map' ? 1 : 0
@@ -142,7 +150,7 @@ async function run(who) {
       if (view) map.jumpTo(view)
       while (pictures.length <= before || !whole()) {
         await frame()
-        if (performance.now() - since > 20000) throw new Error('the map is not done after 20 seconds')
+        if (performance.now() - since > 60000) throw new Error(`${who} is not done after a minute`)
       }
       return performance.now() - since
     }
