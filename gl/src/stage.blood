@@ -1,0 +1,87 @@
+/// Drawing with a graphics card for programs that have no context of OpenGL: on Macs, Linux and Windows.
+namespace bloodmap.gl
+
+/// A painter, and a context for it that no window belongs to. Any thread may use it, but only one at a time.
+pub struct Stage {
+    context: u64
+    painter: Painter
+    /// What windows on a Mac show.
+    panes: Vec<Pane>
+}
+
+/// With so many `samples` to a pixel, 0 for hard edges. A `real` one does not do without a graphics card, which is slow.
+pub fn Stage.new(samples: i32, real: bool) -> Stage needs { Gl, Mac, Desk } fails { Trouble } {
+    if std.os.target() is .MacOs { return Stage { context: mac_context(real)?, painter: Painter.new(false, samples), panes: [] } }
+    if std.os.target() is .Linux | .Windows {
+        let (context, es) = desk_context(real)?
+        return Stage { context, painter: Painter.new(es, samples), panes: [] }
+    }
+    fail Trouble { what: "this is not there on this system" }
+}
+
+/// Has its context be current. Without one here nothing else can be done.
+fn Stage.enter(s: Stage) -> bool needs { Mac, Desk } {
+    if std.os.target() is .MacOs { return Mac.enter(s.context) == 0 }
+    if std.os.target() is .Linux | .Windows { return Desk.enter(s.context) != 0 }
+    false
+}
+
+/// Draws `w` as `cam` sees it, on `paper` where there is nothing, and keeps that until the next time.
+pub fn Stage.draw(mut s: Stage, w: bloodmap.scene.World, cam: bloodmap.scene.Camera, paper: bloodmap.color.Rgba) needs { std.tasks.Tasks, Gl, Mac, Desk } fails { Trouble } {
+    if !s.enter() { fail Trouble { what: "the context of OpenGL is gone" } }
+    s.painter.draw(w, cam, paper) { _ => }?
+}
+
+/// Carries out `o`, which makes a picture of `width` by `height` pixels.
+pub fn Stage.carry_out(mut s: Stage, o: bloodmap.card.Orders, width: u64, height: u64) needs { Gl, Mac, Desk } fails { Trouble } {
+    if !s.enter() { fail Trouble { what: "the context of OpenGL is gone" } }
+    s.painter.card.draw(o, width, height) { _ => }?
+}
+
+/// Forgets what it knows of the world it drew, so that it can draw another.
+pub fn Stage.turn_over(mut s: Stage) needs { Gl, Mac, Desk } { if s.enter() { s.painter.turn_over() } }
+
+/// The last picture as pixels like those of `bloodmap.gfx.Frame`, which takes a while: the card has to be done with it.
+pub fn Stage.pixels(s: Stage) -> Vec<u32> needs { Gl, Mac, Desk } { if s.enter() { s.painter.pixels() } else { [] } }
+
+/// The same as red, green, blue and opacity of every pixel, in the memory of `room`.
+pub fn Stage.bytes(mut s: Stage, move room: Vec<u8>) -> Vec<u8> needs { Gl, Mac, Desk } { if s.enter() { s.painter.card.bytes(move room) } else { [] } }
+
+/// Whether `surface` has pictures that windows can show without a copy in the memory of the program.
+pub fn has_surfaces() -> bool { std.os.target() is .MacOs }
+
+/// The last picture as an `IOSurface` of a Mac, once the card is done with it. Nothing else is drawn on that before whoever
+/// shows it called `seen`, and has stopped using it.
+pub fn Stage.surface(mut s: Stage) -> u64 needs { Gl, Mac, Desk } fails { Trouble } {
+    if !(std.os.target() is .MacOs) { fail Trouble { what: "only Macs have surfaces" } }
+    let _ = Mac.enter(s.context)
+    let .Some(from) = s.painter.card.surfaces.get_cloned(0) else { fail Trouble { what: "nothing was drawn yet" } }
+    let free: Option<Pane> = .None
+    let rest: Vec<Pane> = []
+    for p in s.panes {
+        if Mac.is_held(p.surface) != 0 { rest.push(p) } else if free.is_none() && p.width == from.width && p.height == from.height { free = .Some(p) } else { p.drop() }
+    }
+    s.panes = rest
+    let p = if free is .Some(have) { have } else { Pane.new(s.context, from.width, from.height)? }
+    s.panes.push(p)
+    // Here the first row is at the top.
+    s.painter.card.copy_to(p.on.frame, true)
+    Gl.finish()
+    Mac.hold(p.surface)
+    p.surface
+}
+
+/// Tells that a surface is in use by whoever shows it, or not needed.
+pub fn seen(surface: u64) needs { Mac } { if std.os.target() is .MacOs { Mac.let_go(surface) } }
+
+/// Gives everything back.
+pub fn Stage.free(mut s: Stage) needs { Gl, Mac, Desk } {
+    if !s.enter() { return }
+    s.painter.free()
+    if std.os.target() is .MacOs {
+        for p in s.panes { p.drop() }
+        let _ = Mac.enter(0)
+        let _ = Mac.forget(s.context)
+    }
+    if std.os.target() is .Linux | .Windows { Desk.close(s.context) }
+}

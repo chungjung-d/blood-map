@@ -255,6 +255,24 @@ fn Card.copy_to(c: Card, into: u32, turned: bool) needs { Gl } {
     Gl.blit(0, 0, s.width, s.height, 0, if turned { s.height } else { 0 }, s.width, if turned { 0 } else { s.height }, COLOR_BIT, NEAREST)
 }
 
+/// The last picture as four bytes to a pixel, its first row at the top, in the memory of `room`.
+fn Card.bytes(mut c: Card, move room: Vec<u8>) -> Vec<u8> needs { Gl } {
+    let .Some(s) = c.surfaces.get_cloned(0) else { return [] }
+    // The card turns it around much sooner than the processor would.
+    let fits = if c.turned is .Some(t) { t.width == s.width && t.height == s.height } else { false }
+    if !fits {
+        c.drop_turned()
+        c.turned = .Some(Turned { width: s.width, height: s.height, on: c.sheet(s.width, s.height, 1) })
+    }
+    let .Some(t) = c.turned else { return [] }
+    c.copy_to(t.on.frame, true)
+    Gl.bind_frame(FRAME, t.on.frame)
+    let n = s.width.to_u64() * s.height.to_u64() * 4
+    let out = if room.len() == n { move room } else { Vec.filled(n, 0) }
+    Gl.read_bytes(0, 0, s.width, s.height, RGBA, BYTE, mut out)
+    out
+}
+
 /// The last picture, its first row at the top.
 pub fn Card.pixels(c: Card) -> Vec<u32> needs { Gl } {
     let .Some(s) = c.surfaces.get_cloned(0) else { return [] }
