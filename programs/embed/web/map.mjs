@@ -213,6 +213,11 @@ class Map_ {
     this.x.map_look(this.h, lng, lat, zoom, bearing, pitch, roll)
   }
 
+  /** Where the map will be before long, or nothing if nobody knows: what it takes to show that is asked for as well, last. */
+  expect([lng, lat, zoom, bearing, pitch, roll] = [0, 0, NaN, 0, 0, 0]) {
+    this.x.map_expect(this.h, lng, lat, zoom, bearing, pitch, roll)
+  }
+
   /** The addresses to fetch that were not named before. Those that begin with `set:` are for `set` of `files.mjs`. */
   asks(now) {
     const n = this.x.map_asks(this.h, now)

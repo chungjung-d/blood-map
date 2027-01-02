@@ -34,7 +34,9 @@ pub struct Page {
     todo: Vec<bloodmap.host.Need>
     wanted: bloodmap.scene.Camera
     /// The view that `todo` is for, and when that was worked out. Nothing once the map has changed since.
-    sure: Option<(bloodmap.scene.Camera, f64)>
+    sure: Option<(bloodmap.scene.Camera, Option<bloodmap.scene.Camera>, f64)>
+    /// Where the view will be before long, if anybody knows.
+    soon: Option<bloodmap.scene.Camera>
     /// What time the host said it was.
     clock: f64
     /// The view that was last asked for, and when that was new.
@@ -146,6 +148,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         todo: []
         wanted: bloodmap.scene.Camera { lng: 0.0, lat: 0.0, width: 1, height: 1, zoom: 0.0 }
         sure: .None
+        soon: .None
         clock: 0.0
         seen: (0.0, 0.0, 0.0)
         since: -STEADY
@@ -269,7 +272,7 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
             p.sure = .None
         }
         // Hosts ask after every picture, and most of the time nothing is new.
-        if p.sure is .Some((cam, since)) { if cam == p.cam && now >= since && now < since + SURE {
+        if p.sure is .Some((cam, soon, since)) { if cam == p.cam && soon == p.soon && now >= since && now < since + SURE {
             p.engine = .Some(move e)
             return ""
         } }
@@ -278,8 +281,10 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
             p.seen = here
             p.since = now
         }
-        p.sure = .Some((p.cam, now))
+        p.sure = .Some((p.cam, p.soon, now))
+        e.hasten(p.cam)
         p.todo = e.wants(p.cam)
+        if p.soon is .Some(c) { p.todo.append_move(e.foresees(bloodmap.scene.Camera { width: p.cam.width, height: p.cam.height, scale: p.cam.scale, ..c }, p.todo)) }
         p.wanted = p.cam
         for n in p.todo { for u in p.sources_of(n) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
@@ -295,6 +300,9 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
     }
     std.text.join(fresh, "\n")
 }
+
+/// Notes where the view will be before long, if anybody knows. What it needs there is asked for after all that it needs now.
+pub fn Page.expect(mut p: Page, cam: Option<bloodmap.scene.Camera>) { p.soon = if p.still { .None } else { cam } }
 
 /// Whether the view still has a use for what is at `url`, which was asked for and nobody has begun to fetch. If not, it
 /// is asked for again once it has.
@@ -785,6 +793,37 @@ test "what a view needs stays, however little room there is" {
         }
         assert all.len() > 10 && p.asks(6000.0) == "" && p.state().waiting == 0
     }
+}
+
+test "what a map needs soon is asked for after what it needs now" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[5.6,5.6],"zoom":5}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 100, height: 100, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        let _ = p.asks(0.0)
+        p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{"a":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"]}},"layers":[{"id":"a","type":"fill","source":"a","source-layer":"b"}]}"##), 200)
+        let cam = p.cam
+        assert p.asks(1.0) == "https://m.org/5/16/15" && p.state().waiting == 1
+        // The next tile to the east, which nobody misses yet.
+        p.expect(.Some(bloodmap.scene.Camera { lng: 16.9, ..cam }))
+        assert p.asks(2.0) == "https://m.org/5/17/15" && p.state().waiting == 1 && p.still_wants("https://m.org/5/17/15")
+        // It comes first, and is held back. Once the view gets there it is what the map waits for.
+        p.give("https://m.org/5/17/15", [], 200)
+        while p.ready() is .Some((needs, given)) { provide { Given(given) } { p.take(needs) } }
+        p.cam = bloodmap.scene.Camera { lng: 16.9, ..cam }
+        p.expect(.None)
+        let _ = p.asks(3.0)
+        assert p.engine is .Some(e) && !e.world.has_idle()
+        // Nobody goes there any more.
+        p.expect(.Some(bloodmap.scene.Camera { lng: 39.4, ..cam }))
+        assert p.asks(4.0).contains("https://m.org/5/19/15") && p.state().waiting == 1
+        p.expect(.None)
+        let _ = p.asks(5.0)
+        assert !p.still_wants("https://m.org/5/19/15")
+    }
+    // Who makes pictures has nothing before it.
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[10,10],"zoom":5,"still":true}"#)?)
+    p.expect(.Some(p.cam))
+    assert p.soon.is_none()
 }
 
 test "a host that has fonts draws the letters of the east" {

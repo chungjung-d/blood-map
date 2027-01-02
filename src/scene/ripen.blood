@@ -68,6 +68,20 @@ pub fn World.hurry(mut w: World) {
     }
 }
 
+/// Whether anything is held back that the view could do without when it came.
+pub fn World.has_idle(w: World) -> bool { w.green.any({ g => g.idle }) }
+
+/// The view cannot do without the tiles `keys` any more: if they are held back they come first now.
+pub fn World.hasten(mut w: World, keys: Set<str>) {
+    let (now, later): (Vec<Green>, Vec<Green>) = ([], [])
+    for g in move std.mem.take(mut w.green) {
+        let idle = g.idle && !keys.contains(g.key)
+        if idle { later.push(Green { idle, ..g }) } else { now.push(Green { idle, ..g }) }
+    }
+    now.append_move(move later)
+    w.green = move now
+}
+
 /// Lets tile `key` be seen.
 priv fn World.show(mut w: World, key: str) {
     w.editions += 1

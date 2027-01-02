@@ -63,6 +63,15 @@ pub fn map_look(h: u64, lng: f64, lat: f64, zoom: f64, bearing: f64, pitch: f64,
     back(h, move p)
 }
 
+/// Notes where the map will be before long: where it flies to, or where it gets to if it goes on like that. Tiles for that are
+/// asked for after those for the view. A `zoom` that is no number says that nobody knows, as does a map that is at rest.
+@export("map_expect")
+pub fn map_expect(h: u64, lng: f64, lat: f64, zoom: f64, bearing: f64, pitch: f64, roll: f64) {
+    let .Some(p) = held(h) else { return }
+    p.expect(if zoom != zoom { .None } else { .Some(bloodmap.scene.Camera { lng, lat, zoom, bearing, pitch, roll, altitude: 0.0, ..p.cam }.sane()) })
+    back(h, move p)
+}
+
 /// What came from `url`: `status` is what the server said, 0 if there was no answer.
 @export("map_give")
 pub fn map_give(h: u64, url: [u8], bytes: [u8], status: u32) {
