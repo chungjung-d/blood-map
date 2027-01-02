@@ -91,15 +91,17 @@ pub fn map_wants(h: u64, url: [u8]) -> u32 {
     if yes { 1 } else { 0 }
 }
 
-/// Works one of the things that were fetched into the map. 0 when there was none.
+/// Works some of what was fetched into the map, which takes a few milliseconds at most. 0 when there is nothing to do.
 @export("map_take")
 pub fn map_take(h: u64) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    let out: u32 = 0
-    if p.ready() is .Some((needs, given)) {
+    // What was begun comes first, as nobody can see it yet.
+    let ripe = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.ripen() } } else { provide { std.tasks.PoolTasks } { p.ripen() } }
+    let out: u32 = if ripe { 1 } else { 0 }
+    if !ripe { if p.ready() is .Some((needs, given)) {
         if std.os.target() is .Wasm { provide { Given(given), std.tasks.Tasks.Deterministic } { p.take(needs) } } else { provide { Given(given), std.tasks.PoolTasks } { p.take(needs) } }
         out = 1
-    }
+    } }
     back(h, move p)
     out
 }
@@ -159,7 +161,8 @@ pub fn drawer_draw(h: u64, words: [u32], part: u32, of: u32, mut out: [u8]) {
     let _ = std.hot.try_box_put(h, move d)
 }
 
-/// Works out what to tell a graphics card to draw the map. How many orders, numbers and shapes that takes is put into `sizes`.
+/// Works out what to tell a graphics card to draw the map. How many orders, numbers and shapes that takes is put into
+/// `sizes`, and how many shapes the picture has to do without, as it would have come too late with them.
 @export("map_order")
 pub fn map_order(h: u64, now: f64, margin: u32, mut sizes: [u32]) {
     let .Some(p) = held(h) else { return }
@@ -167,6 +170,7 @@ pub fn map_order(h: u64, now: f64, margin: u32, mut sizes: [u32]) {
     sizes[0] = p.orders.words.len().to_u32()
     sizes[1] = p.orders.floats.len().to_u32()
     sizes[2] = p.orders.loads.len().to_u32()
+    sizes[3] = p.stock.lacking().to_u32()
     back(h, move p)
 }
 

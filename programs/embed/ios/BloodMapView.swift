@@ -257,8 +257,10 @@ private final class Painter {
     /// If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to
     /// where the view has come to: that would bend buildings.
     private static let brief = 0.03
-    /// Seconds of work on what came in, and as long again on letters, before anything else gets a turn.
+    /// Seconds of work on what came in, and as long again on letters, before anything else gets a turn; and how many while
+    /// the graphics card draws a map that moves, of which some screens show 120 pictures a second.
     private static let turn = 0.012
+    private static let glance = 0.002
     /// While a map loads, this many times as long as a picture takes goes by before the next: what arrives counts
     /// for more than pictures of half a map.
     private static let patience = 3.0
@@ -436,23 +438,24 @@ private final class Painter {
         if let cam { map_look(map, cam[0], cam[1], cam[2], cam[3], cam[4], cam[5]) }
         // Work what came into the map, but let others be heard now and then.
         let start = CACurrentMediaTime()
+        let most = moving && card != nil ? Self.glance : Self.turn
         var more = false
         while map_take(map) == 1 {
             news = true
-            if CACurrentMediaTime() - start > Self.turn { more = true; break }
+            if CACurrentMediaTime() - start > most { more = true; break }
         }
         let asks = answer(map_asks(map, now)).split(separator: "\n").map(String.init)
         // What the newest view needs comes first.
         waiting = asks.filter { !Pen.draws($0) } + waiting
         fetch()
         letters += asks.filter(Pen.draws)
-        while !letters.isEmpty, CACurrentMediaTime() - start < Self.turn * 2 {
+        while !letters.isEmpty, CACurrentMediaTime() - start < most * 2 {
             let letter = letters.removeFirst()
             give(letter, pen.draw(letter), 200)
             more = true
         }
         more = more || !letters.isEmpty
-        let state = (try? JSONSerialization.jsonObject(with: Data(answer(map_state(map)).utf8))) as? [String: Any] ?? [:]
+        let state = self.state()
         if !open {
             guard state["open"] as? Bool == true else {
                 if let what = state["trouble"] as? String, !what.isEmpty, what != told {
@@ -478,7 +481,7 @@ private final class Painter {
         // What changes by itself does so no more often than one can see. Who moves the map is not kept waiting.
         let due = dirty || animated || (news && rest <= 0)
         let draws = seen?.cam != view || (still && !full) || (due && CACurrentMediaTime() >= begun + Self.frame)
-        if draws { draw(view, still, state) }
+        if draws, draw(view, still, state) > 0 { more = true }
         if more { return soon() }
         // Once the map rests there should be a better picture than those of the way there.
         var next = Double.infinity
@@ -494,7 +497,13 @@ private final class Painter {
         if next < .infinity { soon(in: next) }
     }
 
-    private func draw(_ view: [Double], _ still: Bool, _ state: [String: Any]) {
+    /// How the map is doing.
+    private func state() -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(answer(map_state(map)).utf8))) as? [String: Any] ?? [:]
+    }
+
+    /// Draws the map, and says how much the picture lacks. That may be here already, and only have taken too long.
+    private func draw(_ view: [Double], _ still: Bool, _ state: [String: Any]) -> Int {
         // For a card, pictures of another size are more work than the pixels that nobody sees.
         let margin = still && card == nil ? 0 : Self.margin
         // A picture that takes long is drawn with fewer pixels while the map turns or changes its size.
@@ -521,9 +530,11 @@ private final class Painter {
         news = false
         drawn = CACurrentMediaTime()
         seen = (view, scale, margin)
-        guard let image else { return }
-        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: state["waiting"] as? Int ?? 0, spots: spots(view))
+        let lacking = self.state()["waiting"] as? Int ?? 0
+        guard let image else { return lacking }
+        let shot = Shot(image: image, cam: view, margin: margin, round: state["round"] as? Double ?? 0, plain: quick && state["deep"] as? Bool ?? false, when: when, credit: state["credit"] as? String ?? "", waiting: lacking, spots: spots(view))
         DispatchQueue.main.async { [drew] in drew?(shot) }
+        return lacking
     }
 
     /// The map as all cores draw it.

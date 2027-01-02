@@ -184,6 +184,11 @@ pub fn World.rehearse(mut w: World, cam0: Camera) needs { std.tasks.Tasks } {
     if symbols.is_empty() { return }
     w.lay_out(mut stage, shown)
     let air = w.air(stage)
+    w.rehearse_for(stage, air, symbols)
+}
+
+/// The same for the layers `symbols` and what is laid out on `stage`.
+fn World.rehearse_for(mut w: World, stage: Stage, air: Air, symbols: Vec<u64>) needs { std.tasks.Tasks } {
     let found = std.tasks.par_map_dynamic(symbols.view_of(), 1, { i => w.learn(w.style.layers[i], stage, air) })
     for k in 0..symbols.len() {
         let (news, keys, reading) = std.mem.replace(mut found[k], ([], [], Reading {}))

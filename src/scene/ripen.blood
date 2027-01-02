@@ -1,0 +1,220 @@
+/// Getting tiles ready before they are seen.
+///
+/// What a card keeps of a tile and what its labels say takes a while to work out, longer than there is from one picture to
+/// the next. Where `World.gentle` is set a tile that comes is held back until all of that is done, a little at a time, and
+/// whatever stood in for it stays until then.
+namespace bloodmap.scene
+
+/// A tile that is here but not to be seen yet.
+pub struct Green {
+    key: str
+    source: str
+    id: TileId
+    /// Whether the view itself can do without it.
+    idle: bool
+    /// The serial numbers of the layers of the style that are still to be worked out, the next one last.
+    left: Vec<u64>
+    /// What the filters of those before had to know.
+    known: Vec<Likes>
+}
+
+/// How much is worked out at a time, in points of shapes.
+const BITE: u64 = 1500
+
+/// How many points a layer of `kind` makes shapes of for the features `ids` of `src`, with what each of them takes.
+fn points_in(src: bloodmap.tile.Layer, ids: Vec<u32>, kind: bloodmap.style.LayerKind) -> u64 {
+    if kind is .Symbol { return ids.len() * SAYING }
+    let each: u64 = match kind { .Fill | .Extrusion => CUTTING, _ => 1 }
+    let out: u64 = 0
+    for f in ids {
+        let (from, to) = src.features[f.to_u64()].parts
+        out += (src.parts[to] - src.parts[from]) * each
+    }
+    out
+}
+
+/// A point of a polygon that has to be cut into triangles takes as long as so many of a line, and a label as so many.
+const CUTTING: u64 = 3
+const SAYING: u64 = 30
+
+/// Whether tile `key` is here but not to be seen yet.
+pub fn World.is_green(w: World, key: str) -> bool { w.green.any { g => g.key == key } }
+
+/// How many tiles are held back, and how many of them the view needs.
+pub fn World.held_back(w: World) -> (u64, u64) { (w.green.len(), w.green.count({ g => !g.idle })) }
+
+/// How many shapes the last picture had to do without.
+pub fn Stock.lacking(s: Stock) -> u64 { s.owed.len() }
+
+/// Holds back tile `id` of `source`, which is there as `key`. One that is `idle` has to wait for those that the view needs.
+pub fn World.hold_back(mut w: World, key: str, source: str, id: TileId, idle: bool) {
+    w.green.retain { g => g.key != key }
+    let left: Vec<u64> = []
+    for i in 0..w.style.layers.len() {
+        let l = w.style.layers[w.style.layers.len() - 1 - i]
+        if l.source == source { left.push(l.serial) }
+    }
+    let at = if idle { w.green.len() } else { w.green.find_index({ g => g.idle }) ?? w.green.len() }
+    w.green.insert(at, Green { key: key.clone(), source: source.clone(), id, idle, left, known: [] }) catch { _ => {} }
+}
+
+/// Shows all tiles that were held back as they are, and holds back no more, for who draws without a card.
+pub fn World.hurry(mut w: World) {
+    w.gentle = false
+    for g in move std.mem.take(mut w.green) {
+        let known = g.known
+        for serial in g.left { let _ = w.pick(g.key, serial, mut known) }
+        w.show(g.key)
+    }
+}
+
+/// Lets tile `key` be seen.
+priv fn World.show(mut w: World, key: str) {
+    w.editions += 1
+    if w.tiles.remove(key) is .Some(t) {
+        t.news = w.editions
+        w.tiles.insert(key.clone(), move t)
+    }
+}
+
+/// Settles which features of tile `key` the layer with number `serial` shows, if nobody has, and says how many points these
+/// have in all. Nothing if there is no such tile.
+priv fn World.pick(mut w: World, key: str, serial: u64, mut known: Vec<Likes>) -> Option<u64> {
+    let .Some(i) = w.style.layers.find_index({ l => l.serial == serial }) else { return .Some(0) }
+    let .Some(t) = w.tiles.remove(key) else { return .None }
+    if sift_of(w.style.layers[i]) is .Some(s) { s.sort(mut t, mut known) }
+    let points: u64 = 0
+    if source_layer(t, w.style.layers[i].source_layer) is .Some(at) { if t.picks.get_view(serial) is .Some(ids) { points = points_in(t.layers[at], ids, w.style.layers[i].kind) } }
+    w.tiles.insert(key.clone(), move t)
+    .Some(points)
+}
+
+/// Goes on with getting ready what was held back, for a card that keeps `stock` and the view of `cam0`, about as much as
+/// takes a millisecond. False if there was nothing to do.
+pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs { std.tasks.Tasks } {
+    if w.green.is_empty() && stock.owed.is_empty() { return false }
+    let stage = w.stage(cam0)
+    let shown = w.shown(stage.cam)
+    let air = w.air(stage)
+    let telling = w.telling(shown, stage.cam)
+    let done: u64 = 0
+    // What the last picture lacked comes first.
+    while done < BITE && !stock.owed.is_empty() {
+        let (key, serial) = stock.owed.remove(0) catch { _ => return true }
+        let .Some(i) = shown.find_index({ i => w.style.layers[i].serial == serial }) else { continue }
+        let l = w.style.layers[shown[i]]
+        let all = w.places(l.source, stage)
+        let .Some(at) = all.find_index({ p => p.key == key }) else { continue }
+        done += 20 + (w.pick(key, serial, mut []) ?? 0)
+        stage.laid.insert(l.source.clone(), [all[at].clone()])
+        w.keep(l, stage.cam.zoom, stage, air, mut stock)
+        stage.laid = Map.new()
+        w.show(key)
+    }
+    while done < BITE && !w.green.is_empty() {
+        let g = w.green.remove(0) catch { _ => return true }
+        let place = Place { key: g.key.clone(), id: g.id, part: WHOLE }
+        stage.laid = Map.new()
+        stage.laid.insert(g.source.clone(), [place])
+        let here = true
+        while done < BITE && here && !g.left.is_empty() {
+            let .Some(serial) = g.left.try_pop() else { break }
+            let .Some(points) = w.pick(g.key, serial, mut g.known) else {
+                here = false
+                break
+            }
+            done += 20 + points
+            let .Some(i) = w.style.layers.find_index({ l => l.serial == serial }) else { continue }
+            let l = w.style.layers[i]
+            if telling.contains(i) { w.rehearse_for(stage, air, [i]) }
+            // Layers that come into view before other tiles do would all do so at once.
+            let last = if w.source(g.source) is .Some(s) { if g.id.z >= s.max_zoom { 24.0 } else { g.id.z.to_f64() + 1.0 } } else { 0.0 }
+            if l.min_zoom >= last || l.max_zoom <= stage.cam.zoom { continue }
+            if shown.contains(i) { w.keep(l, stage.cam.zoom, stage, air, mut stock) }
+            if !stock.has(g.key, serial) { w.keep(l, std.f64.min(l.max_zoom, last) - 0.01, stage, air, mut stock) }
+        }
+        if !here { continue }
+        if g.left.is_empty() { w.show(g.key) } else { w.green.insert(0, move g) catch { _ => {} } }
+    }
+    true
+}
+
+/// Whether there are shapes of tile `key` for the layer with number `serial`, or nothing to make them of.
+priv fn Stock.has(s: Stock, key: str, serial: u64) -> bool { if s.tiles.get_view(key) is .Some(shelf) { shelf.all.contains(serial) } else { false } }
+
+/// Has `stock` keep the shapes that `l` shows at `zoom` of what is laid out on `stage`.
+priv fn World.keep(w: World, l: bloodmap.style.Layer, zoom: f64, stage: Stage, air: Air, mut stock: Stock) needs { std.tasks.Tasks } {
+    if !(l.kind is .Fill || l.kind is .Line || l.kind is .Extrusion) { return }
+    let (width, height) = (stage.cam.width.to_f64() * stage.cam.scale, stage.cam.height.to_f64() * stage.cam.scale)
+    let shot = Shot { cam: Camera { zoom, ..stage.cam }, ground: stage.ground, seen: stage.seen, stage: stage.clone(), width, height, air, above: false }
+    let out = std.mem.replace(mut stock.early, bloodmap.card.Orders.new())
+    w.keep_shapes(l, shot, mut stock, mut out)
+    // What was to be drawn with them is not wanted yet.
+    out.words.clear()
+    out.floats.clear()
+    stock.early = move out
+}
+
+/// A world of a vector source with two layers that fill, one of which comes into view a little closer, and lines; the view
+/// of one tile of it; and that tile, with a ring of `points`.
+priv fn field(points: u64) -> (World, Camera, bloodmap.tile.Tile) fails { std.Malformed, std.json.Bad } {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"]},"p":{"type":"geojson","data":""}},"layers":[
+        {"id":"land","type":"fill","source":"v","source-layer":"x"},{"id":"wood","type":"fill","source":"v","source-layer":"x","paint":{"fill-color":"lime"}},
+        {"id":"near","type":"fill","source":"v","source-layer":"x","minzoom":1.5},{"id":"rim","type":"line","source":"v","source-layer":"x"}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let ring: Vec<str> = []
+    for i in 0..points + 1 {
+        let a = (i % points).to_f64() * 2.0 * std.f64.PI / points.to_f64()
+        ring.push("[${20.0 * std.f64.cos(a) - 90.0},${10.0 * std.f64.sin(a) + 60.0}]")
+    }
+    let t = bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"Polygon\",\"coordinates\":[[${std.text.join(ring, ",")}]]}")?)
+    t.layers[0].name = "x"
+    let w = World.new(move style)
+    w.gentle = true
+    (w, Camera { lng: -90.0, lat: 60.0, zoom: 1.2, width: 64, height: 64, scale: 1.0 }, t)
+}
+
+/// How many shapes the card is told to keep for a picture of `w` from `cam`.
+priv fn shapes(w: World, cam: Camera, mut stock: Stock) -> u64 {
+    let out = bloodmap.card.Orders.new()
+    provide { std.tasks.Tasks.Deterministic } { w.order(cam, bloodmap.color.CLEAR, mut stock, mut out) }
+    let kinds: Vec<u32> = [bloodmap.card.LAYOUT_FILL, bloodmap.card.LAYOUT_LINE, bloodmap.card.LAYOUT_WIDE_FILL, bloodmap.card.LAYOUT_WIDE_LINE]
+    [l.id for l in out.loads if kinds.contains(l.layout)].len()
+}
+
+test "a tile that comes is seen once all of it is ready, a part at a time" {
+    let (w, cam, t) = field(200)?
+    let stock = Stock.new()
+    let id = TileId { z: 1, x: 0, y: 0 }
+    let key = tile_key("v", id)
+    w.put(key.clone(), t.clone())
+    w.hold_back(key, "v", id, false)
+    assert !w.holds(.Vector, key) && w.held_back() == (1, 1) && shapes(w, cam, mut stock) == 0
+    let turns: u64 = 0
+    provide { std.tasks.Tasks.Deterministic } { while w.ripen(cam, mut stock) { turns += 1 } }
+    // Six hundred points to cut for each layer that fills, and two hundred for the lines.
+    assert turns == 2 && w.held_back() == (0, 0) && w.holds(.Vector, key)
+    // The layer that comes into view at the next zoom level is ready as well.
+    assert shapes(w, cam, mut stock) == 4 && stock.lacking() == 0
+    assert shapes(w, Camera { zoom: 1.6, ..cam }, mut stock) == 0 && stock.lacking() == 0
+    // Who draws without a card does not wait.
+    w.put(key.clone(), move t)
+    w.hold_back(key, "v", id, true)
+    assert w.held_back() == (1, 0)
+    w.hurry()
+    assert w.held_back() == (0, 0) && w.holds(.Vector, key) && !w.gentle
+}
+
+test "a picture is not late for shapes that are a lot of work" {
+    for (gentle, first, second) in [(true, 2u64, 2u64), (false, 4, 0)] {
+        let (w, cam, t) = field(300)?
+        w.gentle = gentle
+        cam.zoom = 1.6
+        let stock = Stock.new()
+        // All layers have been seen before the tile is there.
+        assert shapes(w, cam, mut stock) == 0
+        w.put(tile_key("v", TileId { z: 1, x: 0, y: 0 }), move t)
+        assert shapes(w, cam, mut stock) == first && stock.lacking() == second
+        provide { std.tasks.Tasks.Deterministic } { while w.ripen(cam, mut stock) {} }
+        assert stock.lacking() == 0 && shapes(w, cam, mut stock) == second && stock.lacking() == 0
+    }
+}

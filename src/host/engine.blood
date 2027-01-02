@@ -339,11 +339,15 @@ pub struct Recipe { sifts: Vec<bloodmap.scene.Sift>, sources: Vec<bloodmap.style
 
 pub fn Recipe.empty() -> Recipe { Recipe { sifts: [], sources: [], fonts: [] } }
 
-pub fn Engine.recipe(e: Engine) -> Recipe {
-    let sources: Vec<bloodmap.style.Source> = []
-    for s in e.world.style.sources { if s.data.is_none() { sources.push(s.clone()) } }
-    Recipe { sifts: e.world.sifts(), sources, fonts: e.fonts.clone() }
+pub fn Engine.recipe(e: Engine) -> Recipe { Recipe { sifts: e.world.sifts(), ..e.plain_recipe() } }
+
+/// The same for no more than `needs`.
+pub fn Engine.recipe_for(e: Engine, needs: Vec<Need>) -> Recipe {
+    // What is held back gets sorted while it is.
+    if needs.any({ n => n.what is .Source || (n.what is .Tile && !e.world.gentle) }) { e.recipe() } else { e.plain_recipe() }
 }
+
+priv fn Engine.plain_recipe(e: Engine) -> Recipe { Recipe { sifts: [], sources: [s.clone() for s in e.world.style.sources if s.data.is_none()], fonts: e.fonts.clone() } }
 
 /// Font files at hand, unpacked, so that the next letters do not load them again. Whoever calls `fetch` over and
 /// over keeps one.
@@ -742,7 +746,7 @@ priv fn Engine.want_tile(e: Engine, s: bloodmap.style.Source, t0: bloodmap.scene
     let t = t0
     for _ in 0..11 {
         let key = bloodmap.scene.tile_key(s.name, t)
-        if e.world.holds(s.kind, key) || done.contains(key) { return }
+        if e.world.holds(s.kind, key) || e.world.is_green(key) || done.contains(key) { return }
         if !e.failed.contains(key) {
             done.insert(key.clone())
             let what: What = if s.kind is .Raster { .Picture } else if s.kind is .Dem { .Heights } else { .Tile }
@@ -768,6 +772,7 @@ pub fn Engine.accept(mut e: Engine, n: Need, move got: Loaded) {
             e.world.settle(n.source, n.id, mut t)
             e.hold(n.key, t.size())
             e.world.put(n.key.clone(), t)
+            if e.world.gentle { e.world.hold_back(n.key, n.source, n.id, n.idle) }
         }
         .Picture(t) => {
             e.hold(n.key, t.px.len() * 4)

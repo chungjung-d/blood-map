@@ -310,9 +310,20 @@ pub fn Page.take(mut p: Page, needs: Vec<bloodmap.host.Need>) needs { bloodmap.h
     if p.files { for n in needs { if n.what is .Group(g) && n.urls.is_empty() { for f in p.fonts_for(g.family) { brought.push(bloodmap.style.FontFile { url: f.url.clone(), ranges: [] }) } } } }
     let all = needs.clone()
     if !brought.is_empty() { all.push(bloodmap.host.Need { key: "", urls: [], what: .Words(""), fonts: brought }) }
-    let got = bloodmap.host.fetch(all, e.recipe(), mut p.fonts)
+    let got = bloodmap.host.fetch(all, e.recipe_for(needs), mut p.fonts)
     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
     p.engine = .Some(move e)
+}
+
+/// Goes on with what it takes to show the tiles that came, for about a millisecond. False if there was nothing to do.
+pub fn Page.ripen(mut p: Page) -> bool needs { std.tasks.Tasks } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return false }
+    let before = e.world.held_back()
+    let did = if p.cards.is_empty() { e.world.ripen(p.cam, mut p.stock) } else { p.cards[0].ripen(mut e.world, p.cam) }
+    // Labels that can be seen now may need letters.
+    if e.world.held_back() != before { p.sure = .None }
+    p.engine = .Some(move e)
+    did
 }
 
 /// Draws the map as the camera sees it, with `margin` more CSS pixels all around, into `out`, four bytes a pixel. Whether
@@ -320,6 +331,7 @@ pub fn Page.take(mut p: Page, needs: Vec<bloodmap.host.Need>) needs { bloodmap.h
 pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) -> bool needs { std.tasks.Tasks } {
     let .Some(e) = std.mem.take(mut p.engine) else { return false }
     let cam = p.cam.grown(margin)
+    e.world.hurry()
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
@@ -354,6 +366,7 @@ pub fn Page.post(mut p: Page, now: f64, margin: u64, anew: bool) needs { std.tas
     p.mail.clear()
     let .Some(e) = std.mem.take(mut p.engine) else { return }
     let cam = p.cam.grown(margin)
+    e.world.hurry()
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
@@ -387,6 +400,7 @@ pub fn Drawer.draw(mut d: Drawer, mail: [u32], share: bloodmap.soft.Share, mut o
 pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } {
     let .Some(e) = std.mem.take(mut p.engine) else { return }
     let cam = p.cam.grown(margin)
+    e.world.gentle = true
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
@@ -405,6 +419,7 @@ pub fn Page.order(mut p: Page, now: f64, margin: u64) needs { std.tasks.Tasks } 
 pub fn Page.paint(mut p: Page, now: f64, margin: u64, into: u32, waste: [u32] -> ()) -> str needs { std.tasks.Tasks, bloodmap.gl.Gl } {
     let .Some(e) = std.mem.take(mut p.engine) else { return "there is no map" }
     let cam = p.cam.grown(margin)
+    e.world.gentle = true
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
@@ -457,6 +472,7 @@ pub fn Page.state(p: Page) -> State {
     let s = State { lng: c.lng, lat: c.lat, zoom: c.zoom, bearing: c.bearing, pitch: c.pitch, roll: c.roll, round: 0.0, deep: false, open: false, waiting: if p.engine.is_none() && p.late { 1 } else { p.todo.count({ n => !n.idle }) }, moving: false, due: 0.0, credit: "", trouble: p.trouble.clone(), notes: [] }
     if p.engine is .Some(e) {
         s.open = true
+        s.waiting += e.world.held_back().1 + if p.cards.is_empty() { p.stock.lacking() } else { p.cards[0].lacking() }
         s.round = e.world.roundness(c)
         s.deep = e.world.is_deep(c)
         let owing = if p.cards.is_empty() { p.stock.owing() } else { p.cards[0].owing() }
@@ -629,6 +645,32 @@ test "once a globe rests there is a better picture, though nothing else is new" 
             if draws { p.order(now, 0) }
         }
         assert next == [(false, 0.0), (false, 0.0), (false, 120.0), (false, 60.0), (true, 0.0), (false, 0.0)]
+    }
+}
+
+test "a tile still counts as missing until a card can draw it at once" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[0,0],"zoom":0}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 200, height: 100, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        assert p.asks(0.0) == "https://m.org/style.json"
+        p.give("https://m.org/style.json", std.bytes.of_str(r#"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"]}},"layers":[{"id":"land","type":"fill","source":"v","source-layer":"x"}]}"#), 200)
+        p.order(0.0, 0)
+        for held in [true, false] {
+            assert p.asks(10.0) == "https://m.org/0/0/0" && p.state().waiting == 1 && !p.ripen()
+            p.give("https://m.org/0/0/0", [], 200)
+            let .Some((needs, given)) = p.ready() else { fail std.Malformed { at: 0 } }
+            provide { Given(given) } { p.take(needs) }
+            // It is not asked for again meanwhile.
+            assert p.asks(20.0) == "" && p.state().waiting == if held { 1 } else { 0 }
+            assert p.ripen() == held && !p.ripen() && p.state().waiting == 0
+            // Without a card there is no reason to wait.
+            let out: Vec<u8> = Vec.filled(200 * 100 * 4, 0)
+            p.draw(30.0, 0, mut out.view_of_mut())
+            let .Some(e) = std.mem.take(mut p.engine) else { fail std.Malformed { at: 1 } }
+            e.forget_tiles("v")
+            p.engine = .Some(move e)
+            p.sure = .None
+        }
     }
 }
 

@@ -9,8 +9,11 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
     let width = std.f64.max(std.f64.round(cam.width.to_f64() * cam.scale), 1.0)
     let height = std.f64.max(std.f64.round(cam.height.to_f64() * cam.scale), 1.0)
     out.clear()
+    out.loads.append_move(std.mem.take(mut stock.early.loads))
     let before = stock.turn_to(cam0, w.now)
     stock.sweep(w, mut out)
+    stock.owed.clear()
+    stock.left = if w.gentle { .Some(BITE) } else { .None }
     stock.press.begin(width, height, w.assets, mut out)
     out.tell([bloodmap.card.ORDER_CLEAR, out.here()])
     out.ink(paper)
@@ -102,6 +105,8 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
         if layers.again || layers.at <= bloodmap.card.CLOTHS { stock.cloth = .Some(Cloth { on: layers.on, ..it.cloth }) }
     }
     if rim == shown.len() { w.order_heaven(shot, mut stock, mut out) }
+    stock.left = .None
+    for l in w.style.layers { let _ = stock.known.insert(l.serial) }
     let list = stock.lists.another(width.to_u64(), height.to_u64())
     w.mark(shot, mut list)
     w.hand_on(move list, mut stock, mut out)
@@ -191,6 +196,17 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
     if whole { stock.press.close(mut out) }
     if !done { out.words.truncate(start) }
     done
+}
+
+/// Has `stock` keep what it takes to draw `l`, with what there is to draw on the side.
+fn World.keep_shapes(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: Stock, mut out: bloodmap.card.Orders) {
+    let props = Props.new(l, w.moment(shot.cam), w.nowhere)
+    let layers = Layers { at: 0, open: false, again: false, on: [], strips: [], rows: 1.0 }
+    let _ = match l.kind {
+        .Fill => order_fill(w, l, props, shot, mut stock, mut out)
+        .Line => order_line(w, l, props, shot, mut stock, mut out)
+        _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
+    }
 }
 
 /// How many numbers are set for shapes of tiles, in fours: those of the program, and the air.
@@ -291,6 +307,16 @@ priv fn World.kept(
     if made || (looks.tabled && one.worn != looks.worn) {
         let ids = w.all_of(s, l, props, looks.prefix, shot)
         if made {
+            // Something that was asked for just now does not wait, nor does data that changes all the time.
+            if stock.left is .Some(left) { if stock.known.contains(l.serial) && !w.is_whole(l) {
+                let points = points_in(src, ids, l.kind)
+                if points > left && left < BITE {
+                    stock.owed.push((s.key.clone(), l.serial))
+                    stock.tiles.insert(s.key.clone(), move shelf)
+                    return one
+                }
+                stock.left = .Some(left - std.num.min(points, left))
+            } }
             if ids.is_empty() {
                 for id in [one.shape, one.more, one.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } }
                 one = NONE_KEPT
