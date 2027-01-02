@@ -60,7 +60,7 @@ test "what is high above ground that is out of view shows, whether that was rehe
     }
 }
 
-priv fn bloodmap.gfx.List.glyph_boxes(l: bloodmap.gfx.List) -> Vec<bloodmap.gfx.Bounds> {
+fn bloodmap.gfx.List.glyph_boxes(l: bloodmap.gfx.List) -> Vec<bloodmap.gfx.Bounds> {
     let out: Vec<bloodmap.gfx.Bounds> = []
     for c in l.cmds { if c is .Glyph { bounds, .. } { out.push(bounds) } }
     out

@@ -145,6 +145,14 @@ priv fn bounds_of(mat: bloodmap.gfx.Mat3, w: f64, h: f64) -> Option<bloodmap.gfx
     })
 }
 
+/// The box around `b` once that is turned by `by` around where 0 and 0 are.
+priv fn swung(b: bloodmap.gfx.Bounds, by: f64) -> bloodmap.gfx.Bounds {
+    let (sin, cos) = std.f64.sin_cos(by)
+    let (ax, bx, ay, by) = (b.x0 * cos, b.x1 * cos, b.x0 * sin, b.x1 * sin)
+    let (cx, dx, cy, dy) = (-b.y0 * sin, -b.y1 * sin, b.y0 * cos, b.y1 * cos)
+    bloodmap.gfx.Bounds { x0: std.f64.min(ax, bx) + std.f64.min(cx, dx), y0: std.f64.min(ay, by) + std.f64.min(cy, dy), x1: std.f64.max(ax, bx) + std.f64.max(cx, dx), y1: std.f64.max(ay, by) + std.f64.max(cy, dy) }
+}
+
 priv fn pad(b: bloodmap.gfx.Bounds, by: f64) -> bloodmap.gfx.Bounds {
     bloodmap.gfx.Bounds { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by }
 }
@@ -285,8 +293,11 @@ priv fn Laid.letters(l: Laid, r: Ready, s: Shaped, a: Anchor, way: Option<Road>,
     walk.letters(s, road, a, d, l.base, b, r.turn, mut ink)
 }
 
-/// How many pixels off the screen a symbol still counts.
+/// How many CSS pixels off the screen a symbol still counts.
 pub const AROUND: f64 = 100.0
+
+/// How many device pixels that is beyond the edges of the picture.
+fn Camera.around(c: Camera) -> f64 { (AROUND - c.spare) * c.scale }
 
 /// How many straight pieces a text along a line on a globe counts as.
 const BENDS: u64 = 12
@@ -316,7 +327,8 @@ priv fn beads(road: Road, s: Shaped, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3
         if path.at[k] > from { out.pts.push(path.pts[k]) }
     } }
     out.pts.push(path.on(path.stretch(to, i), to))
-    let near = bloodmap.tile.Box2 { x0: -AROUND, y0: -AROUND, x1: width + AROUND, y1: height + AROUND }
+    let around = d.cam.around()
+    let near = bloodmap.tile.Box2 { x0: -around, y0: -around, x1: width + around, y1: height + around }
     let inside = true
     for i in 0..out.pts.len() {
         let p = out.pts[i]
@@ -384,19 +396,24 @@ priv fn lay_text(r: Ready, s: Shaped, tall: Option<view Shaped>, free: bool, a: 
             return .Some(Laid { base: plane, grain, walk: .Some(walk) })
         }
     }
-    let turn = if s.down { r.turn + QUARTER } else { r.turn }
-    let (base, grain) = d.base(a, how, turn, r.size)
-    let held = if r.held == r.size { base } else { d.base(a, how, turn, r.held).0 }
+    let quarter = if s.down { QUARTER } else { 0.0 }
+    let (base, grain) = d.base(a, how, r.turn + quarter, r.size)
+    let held = if r.held == r.size && r.turn == 0.0 { base } else { d.base(a, how, quarter, r.held).0 }
     let k = if how.lies && free { 1.0 / grown(a.pose(how)) } else { 1.0 }
     // What lies on the map has its padding there as well.
     let more = if how.lies { r.text_pad / r.held / d.cam.scale } else { 0.0 }
-    let .Some(box) = bounds_of(shift(held, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
+    let own = bloodmap.gfx.Bounds { x0: (s.x0 - more) * k, y0: (s.y0 - more) * k, x1: (s.x1 + more) * k, y1: (s.y1 + more) * k }
+    // Like in the reference, what turns with the map is the box around the text as `text-rotate` has it.
+    if r.turn != 0.0 { own = swung(own, r.turn) }
+    let .Some(box) = bounds_of(shift(held, own.x0, own.y0), own.x1 - own.x0, own.y1 - own.y0) else { return .None }
     if how.lies && free {
-        // On which side of its anchor a text goes by the ground, unlike how large it is.
-        base = shift(base, (s.x0 + s.x1) / 2.0 * (k - 1.0), (s.y0 + s.y1) / 2.0 * (k - 1.0))
+        // How far aside of its anchor a text is goes by how large things are that face the viewer where the anchor was before
+        // it was moved by `text-translate`.
+        let far = k * nearer(a.far) - 1.0
+        base = shift(base, (s.x0 + s.x1) / 2.0 * far, (s.y0 + s.y1) / 2.0 * far)
     }
     room.spaces.clear()
-    room.spaces.push(Space { box: if how.lies { box } else { pad(box, r.text_pad) } })
+    room.spaces.push(Space { box: if how.lies { box } else { pad(box, r.text_pad * nearer(a.pose(how).far)) } })
     .Some(Laid { base, grain, walk: .None })
 }
 
@@ -424,16 +441,18 @@ fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: Anchor
         if !how.lies { turn -= a.pose(how).east() }
     } }
     let (base, grain) = d.base(a, how, turn, s.size)
-    // Along a line the room is that of an icon that is not turned with it.
-    let held = if how.lies && s.held == s.size { base } else { d.base(a, how, if how.lies { turn } else { s.turn }, s.held).0 }
     if how.lies && s.by != (0.0, 0.0) {
-        // How far aside it is goes by the ground, unlike how large it is.
-        let k = 1.0 / grown(a.pose(how)) - 1.0
-        base = shift(base, s.by.0 * k, s.by.1 * k)
-        held = shift(held, s.by.0 * k, s.by.1 * k)
+        // One that is moved aside is as large as the ground there, unlike one that is not.
+        let k = 1.0 / grown(a.pose(how))
+        base = base.after(bloodmap.gfx.place(0.0, 0.0, 0.0, k))
+        grain *= k
     }
+    // Like in the reference, the room is not that of the icon as it is drawn: along lines it is that of one which lies on the
+    // ground with its top to the north, and elsewhere that of one which faces the viewer and turns with nothing.
+    let held = d.base(a, Stance { lies: d.how.on_line, turns: d.how.on_line, ..how }, s.turn, s.held).0
     let .Some(b) = bounds_of(shift(held, outer.x0, outer.y0), outer.x1 - outer.x0, outer.y1 - outer.y0) else { return .None }
-    .Some(Hung { base, grain, box, room: bloodmap.gfx.Bounds { x0: b.x0 - s.pad.3, y0: b.y0 - s.pad.0, x1: b.x1 + s.pad.1, y1: b.y1 + s.pad.2 } })
+    let k = nearer(a.pose(how).far)
+    .Some(Hung { base, grain, box, room: bloodmap.gfx.Bounds { x0: b.x0 - s.pad.3 * k, y0: b.y0 - s.pad.0 * k, x1: b.x1 + s.pad.1 * k, y1: b.y1 + s.pad.2 * k } })
 }
 
 /// The icon `s` around `text`, which is that of `r`.
@@ -499,12 +518,12 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
             let both = some > 1 && fits_icon && d.how.icon_over is .Never
             if told is .Some(t) {
                 chosen = t.option.to_u64()
-                if t.text { laid = lay_text(r, options[chosen], tall, some > 1, a, text_way, d, mut room) }
+                if t.text { laid = lay_text(r, options[chosen], tall, d.how.free, a, text_way, d, mut room) }
             }
             for turn in 0..if followed { 0 } else if twice { some * 2 } else { some } {
                 let i = turn % some
                 let over: Overlap = if twice && turn < some { .Never } else { d.how.text_over }
-                match move lay_text(r, options[i], tall, some > 1, a, text_way, d, mut room) {
+                match move lay_text(r, options[i], tall, d.how.free, a, text_way, d, mut room) {
                     .Some(l) => {
                         fits = room.spaces.all({ b => taken.is_free(b, over) })
                         laid = .Some(move l)
@@ -806,4 +825,9 @@ test "the room of a symbol is that of the next whole zoom level" {
             assert std.f64.abs(x1 - x0 - (15.0 * (zoom - 3.0) + high * 0.75)) < 0.01
         }
     }
+}
+
+test "a box that is turned has room in the one around it" {
+    let b = swung(bloodmap.gfx.Bounds { x0: 0.0, y0: 0.0, x1: 4.0, y1: 2.0 }, std.f64.PI / 2.0)
+    assert std.f64.abs(b.x0 + 2.0) < 1.0e-9 && std.f64.abs(b.x1) < 1.0e-9 && std.f64.abs(b.y0) < 1.0e-9 && std.f64.abs(b.y1 - 4.0) < 1.0e-9
 }
