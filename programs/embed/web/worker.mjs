@@ -1,5 +1,5 @@
 // The thread that owns the map: it fetches what the map asks for and draws it, and never holds up the page.
-import { load } from './map.mjs'
+import { joined, load } from './map.mjs'
 import { Card } from './gl.mjs'
 import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
@@ -516,8 +516,8 @@ function paint(margin) {
   }
   if (crews?.ready) {
     const [width, height] = map.pixels(margin, view.width, view.height)
-    return crews.draw(map.post(now(), margin, crews.fresh), width, height).then(data => createImageBitmap(new ImageData(data, width, height)))
+    return crews.draw(map.post(now(), margin, crews.fresh, crews.threads.length), width, height)
   }
   const { width, height, data } = map.draw(now(), margin, view.width, view.height)
-  return createImageBitmap(new ImageData(data, width, height))
+  return Promise.resolve(joined([data], width, height))
 }

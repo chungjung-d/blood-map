@@ -11,8 +11,10 @@ pub struct Mat3 {
 
 pub const IDENTITY: Mat3 = Mat3 { a: 1.0, b: 0.0, c: 0.0, d: 0.0, e: 1.0, f: 0.0, g: 0.0, h: 0.0, i: 1.0 }
 
+@inline
 pub fn Mat3.w(m: Mat3, u: f64, v: f64) -> f64 { m.g * u + m.h * v + m.i }
 
+@inline
 pub fn Mat3.apply(m: Mat3, u: f64, v: f64) -> (f64, f64) {
     let w = m.w(u, v)
     ((m.a * u + m.b * v + m.c) / w, (m.d * u + m.e * v + m.f) / w)
