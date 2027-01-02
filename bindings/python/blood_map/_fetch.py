@@ -7,6 +7,7 @@ import gzip
 import http.client
 import ipaddress
 import os
+import re
 import socket
 import stat
 import time
@@ -35,6 +36,11 @@ def is_remote(address: str) -> bool:
 def without_query(address: str) -> str:
     """An address as it can be shown: what comes after the `?` may be a key."""
     return address.partition("?")[0]
+
+
+def without_keys(text: str) -> str:
+    """The same for all addresses in a text."""
+    return re.sub(r"(?i)(https?://[^\s?]+)\?\S*?(?=:?(?:\s|$))", r"\1", text)
 
 
 def read_file(path: str, most: int = MOST) -> bytes | None:

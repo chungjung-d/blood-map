@@ -334,13 +334,19 @@ class Fetching(Made):
     def test_timeout(self):
         go = threading.Event()
         self.addCleanup(go.set)
-        m = self.map(self.style_at("https://example.org/a.json"), fetch=lambda _: go.wait(20) and None, timeout=0.2)
+
+        def fetch(address):
+            go.wait(20)
+            return json.dumps(square(-10, -10, 10, 10)).encode()
+
+        m = self.map(self.style_at("https://example.org/a.json"), fetch=fetch, timeout=0.2)
         began = time.monotonic()
         with self.assertRaisesRegex(blood_map.IncompleteError, "longer than 0.2 s"):
             m.render()
         self.assertLess(time.monotonic() - began, 5)
+        # The next picture has what this one lacked.
         go.set()
-        self.assertEqual(m.render().missing, {})
+        self.assertEqual(m.render().data[(150 * 400 + 200) * 4 :][:4], b"\0\0\0\xff")
 
     def test_styles_of_strangers(self):
         """A style reads no file that it is not beside of, whatever it calls it."""

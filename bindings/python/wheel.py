@@ -11,7 +11,7 @@ import base64
 import hashlib
 import os
 import platform
-import subprocess
+import re
 import sys
 import zipfile
 
@@ -58,7 +58,10 @@ def main(library: str, out: str) -> None:
         "darwin": ("libbloodmap.dylib", f"macosx_15_0_{machine}"),
         "win32": ("bloodmap.dll", f"win_{machine}"),
     }[sys.platform]
-    version = subprocess.run(["bash", ".github/scripts/version.sh"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    said = re.search(r'^ *version: "([0-9.]+)"', read(ROOT, "package.blood").decode(), re.MULTILINE)
+    if not said:
+        sys.exit("package.blood has no version")
+    version = said[1]
     about = f"{NAME.replace('-', '_')}-{version}.dist-info"
 
     files = {f"blood_map/{name}": read(HERE, "blood_map", name) for name in sorted(os.listdir(os.path.join(HERE, "blood_map"))) if name.endswith((".py", ".typed"))}

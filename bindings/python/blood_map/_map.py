@@ -10,7 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from . import _library
-from ._fetch import MOST, FetchError, Files, Http, data_of, is_remote, read_file, without_query
+from ._fetch import MOST, FetchError, Files, Http, data_of, is_remote, read_file, without_keys, without_query
 from ._picture import Picture
 
 #: Gets what is at an address: bytes, or `None` if there is nothing.
@@ -132,7 +132,8 @@ class Map:
             self._handle.give(address, given, 200)
             state = self._state()
             if not state["open"]:
-                raise StyleError(f"{without_query(name)} cannot be used: {state['trouble'] or 'it is no style'}")
+                why = state["trouble"].removeprefix(f"{address}: ")
+                raise StyleError(f"{without_query(name)} cannot be used: {without_keys(why) or 'it is no style'}")
         except BaseException:
             self._handle.close()
             raise
@@ -245,7 +246,7 @@ class Map:
         # Shapes of shapely and others say what they are in GeoJSON.
         wrong = self._handle.change(_json({"do": do, **{k: v for k, v in what.items() if v is not None}}))
         if wrong:
-            raise StyleError(wrong)
+            raise StyleError(without_keys(wrong))
 
     def add_source(self, source: str, value: Mapping[str, Any]) -> None:
         """Adds a source, as it is in a style: `{"type": "geojson", "data": ...}`."""
@@ -290,8 +291,7 @@ class Map:
     @property
     def notes(self) -> list[str]:
         """What in the style, or of what it names, cannot be used."""
-        notes: list[str] = self._state()["notes"]
-        return notes
+        return [without_keys(note) for note in self._state()["notes"]]
 
     # Inside
 
@@ -337,11 +337,19 @@ class Map:
                     names = self._handle.asks(self._now)
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
-                # Whatever is not coming any more is asked for again next time.
-                for address in waiting.values():
-                    self._handle.give(address, None, 0)
+                self._give_up(list(waiting.values()))
         if self._missing and not self._partial:
             raise IncompleteError(self._missing)
+
+    def _give_up(self, names: list[str]) -> None:
+        """Has the library know that these are not coming, and whatever it asks for then. It does again in the next picture,
+        but only if it was asked once more after that."""
+        while names:
+            for address in names:
+                self._handle.give(address, None, 0)
+            while self._handle.take():
+                pass
+            names = self._handle.asks(self._now)
 
     def _give(self, address: str, got: Future[bytes | None]) -> None:
         try:

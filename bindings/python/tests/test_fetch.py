@@ -179,6 +179,15 @@ class Web(unittest.TestCase):
             blood_map.Map(self.at + "/404", fetch=blood_map.Http(private=True))
         with self.assertRaisesRegex(blood_map.FetchError, "only https"):
             blood_map.Map(self.at + "/good")
+        with self.assertRaisesRegex(blood_map.StyleError, "/good cannot be used: the style is not valid JSON"):
+            blood_map.Map(self.at + "/good?key=secret", fetch=blood_map.Http(private=True))
+
+    def test_keys_are_not_told(self):
+        style = {"version": 8, "sources": {"a": {"type": "vector", "url": self.at + "/good?key=secret"}}, "layers": [{"id": "a", "type": "line", "source": "a", "source-layer": "a"}]}
+        m = blood_map.Map(style, fetch=blood_map.Http(private=True), width=10, height=10)
+        m.render()
+        self.assertIn(self.at + "/good", m.notes[0])
+        self.assertNotIn("secret", m.notes[0])
 
 
 class Files(unittest.TestCase):
