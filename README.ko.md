@@ -66,7 +66,7 @@
 ### 웹 페이지
 
 ```sh
-npm install https://github.com/chungjung-d/blood-map/releases/download/v0.6.0/blood-map-web.tgz
+npm install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood-map-web.tgz
 ```
 
 ```js
@@ -101,7 +101,7 @@ const map = new BloodMap(document.querySelector('#map'), {
 [mise](https://mise.jdx.dev)로 설치합니다. macOS(Apple Silicon), Linux(x64, arm64), Windows(x64)에서 됩니다.
 
 ```sh
-mise use -g github:chungjung-d/blood-map@0.6.0
+mise use -g github:chungjung-d/blood-map@0.7.0
 ```
 
 ```sh
@@ -116,8 +116,9 @@ blood-map-window --markers 1000000 -z 11
 blood-map-window --cpu                       # GPU 없이
 ```
 
-같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다. Linux에서 창을 띄우려면
-Wayland나 X11, 그리고 Vulkan 드라이버가 있어야 합니다. 그림을 그리는 데에는 필요 없습니다.
+같은 파일을 [릴리스](https://github.com/chungjung-d/blood-map/releases)에서 바로 받을 수도 있습니다. Linux는 Ubuntu 22.04만큼
+새것이어야 하고(glibc가 그림은 2.34, 창은 2.35 이상), x64에서는 AVX2가 되는 프로세서가 필요합니다. Linux에서 창을 띄우려면
+Wayland나 X11, 그리고 Vulkan 드라이버도 있어야 합니다. 그림을 그리는 데에는 필요 없습니다.
 
 `--style`을 주지 않으면 [OpenFreeMap](https://openfreemap.org)의 Liberty 스타일을 씁니다. MapLibre 스타일이면 주소든
 파일이든 되고, 직접 띄운 타일 서버(`--style http://localhost:3000/…`)도 됩니다. 받은 파일은 `~/.cache/bloodmap`에 두고,
@@ -126,7 +127,7 @@ Wayland나 X11, 그리고 Vulkan 드라이버가 있어야 합니다. 그림을 
 ### Blood 프로그램
 
 ```sh
-blood pkg add github:chungjung-d/blood-map@v0.6.0 --name bloodmap --caps Fs,Scheduler
+blood pkg add github:chungjung-d/blood-map@v0.7.0 --name bloodmap --caps Fs,Scheduler
 blood pkg add image
 ```
 
@@ -138,8 +139,13 @@ std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 
 ### Python에서
 
-서버나 노트북에서 GPU 없이 지도 그림을 그립니다. 다음 릴리스부터 macOS(Apple Silicon), Linux(x64, arm64, glibc 2.28 이상),
-Windows(x64)용 wheel이 함께 올라갑니다.
+서버나 노트북에서 GPU 없이 지도 그림을 그립니다. 릴리스마다 macOS(Apple Silicon), Linux(x64, arm64, glibc 2.28 이상),
+Windows(x64)용 wheel이 있습니다. 아래는 Linux x64용이고, 나머지는 끝이 `manylinux_2_28_aarch64`, `macosx_15_0_arm64`,
+`win_amd64`입니다.
+
+```sh
+pip install https://github.com/chungjung-d/blood-map/releases/download/v0.7.0/blood_map_renderer-0.7.0-py3-none-manylinux_2_28_x86_64.whl
+```
 
 ```python
 import blood_map
@@ -182,23 +188,23 @@ mise를 쓰지 않는다면 [Blood README](https://github.com/anomalyco/blood#ge
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-  <img src="docs/speed-light.svg" alt="서울 지도 세 장을 한 장씩 그리는 데 걸린 밀리초. 시내: blood-map 14.3, MapLibre Native 52.4, MapLibre GL JS 134. 거리: 22.6, 81.8, 163. 기울인 3D 건물: 45.7, 162, 234." width="860">
+  <img src="docs/speed-light.svg" alt="서울 지도 세 장을 한 장씩 그리는 데 걸린 밀리초. 시내: blood-map 17.4, MapLibre Native 65.2, MapLibre GL JS 182. 거리: 28.2, 106, 231. 기울인 3D 건물: 56.3, 204, 327." width="860">
 </picture>
 
-*GPU가 없는 서버, AMD EPYC 9V45의 CPU 4개, 2400x1600 픽셀. 한 장에 걸린 밀리초이고 짧을수록 빠릅니다. 셋 다 같은
+*GPU가 없는 서버, AMD EPYC 9V74의 CPU 4개, 2400x1600 픽셀. 한 장에 걸린 밀리초이고 짧을수록 빠릅니다. 셋 다 같은
 스타일, 데이터, 시점을 그렸습니다.*
 
 지도를 보여 주는 곳에 늘 GPU가 있지는 않습니다. 서버, 컨테이너, 가상 머신에는 없을 때가 많고, 브라우저에서 꺼져 있기도
 합니다. MapLibre의 렌더러는 GPU용이라 그런 곳에서는 CPU가 GPU를 흉내 내야 합니다. blood-map은 처음부터 CPU로 그리도록
 만들었고, 속도 개선도 CPU에 가장 많이 들였습니다.
 
-- **CPU 1개**로 위의 지도를 그리면 MapLibre Native보다 3.2~3.4배 빠릅니다.
-- **첫 그림**은 CPU 4개에서 스타일을 읽기 시작한 뒤 41~87ms 만에 나옵니다. MapLibre Native는 199~337ms 걸립니다.
+- **CPU 1개**로 위의 지도를 그리면 MapLibre Native보다 3.1~3.3배 빠릅니다.
+- **첫 그림**은 CPU 4개에서 스타일을 읽기 시작한 뒤 34~96ms 만에 나옵니다. MapLibre Native는 243~429ms 걸립니다.
 - **준비할 것이 없습니다.** 그래픽 드라이버도 가상 화면도 필요 없습니다.
 
 창이나 웹 페이지에서 움직이는 지도에 쓸 수 있고, 서버에서 지도 그림을 미리 만드는 용도로도 쓸 수 있습니다. GPU가 있으면
-GL JS가 더 빠릅니다. 이 지도들에서는 1.2배, 건물 10만 개에서는 3.2배입니다. 그 수치와 측정 방법, 한계는
-[docs/benchmarks.md](docs/benchmarks.md)(영어)에 있습니다.
+웹 페이지에서는 GL JS가 더 빠르고, 건물 10만 개에서는 3.2배 빠릅니다. 그림마다 이름을 모두 새로 배치하게 하면 이 지도들에서는
+둘이 비슷합니다. 그 수치와 측정 방법, 한계는 [docs/benchmarks.md](docs/benchmarks.md)(영어)에 있습니다.
 
 <details>
 <summary><b>다른 지도와 더 많은 데이터</b></summary>
@@ -209,12 +215,12 @@ GL JS가 더 빠릅니다. 이 지도들에서는 1.2배, 건물 10만 개에서
 
 | 지도 | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| 서울 시내 | 14.3 | 52.4 | 134 |
-| 서울 거리 | 22.6 | 81.8 | 163 |
-| 서울 3D 건물 | 45.7 | 162 | 234 |
-| 원 1만 개 | 7.3 | 47.0 | 93.7 |
-| 건물 1만 동 | 22.3 | 67.6 | 116 |
-| 건물 10만 동 | 50.1 | 127 | 186 |
+| 서울 시내 | 17.4 | 65.2 | 182 |
+| 서울 거리 | 28.2 | 106 | 231 |
+| 서울 3D 건물 | 56.3 | 204 | 327 |
+| 원 1만 개 | 9.6 | 58.6 | 133 |
+| 건물 1만 동 | 29.1 | 90.7 | 166 |
+| 건물 10만 동 | 66.9 | 172 | 271 |
 
 더 많은 데이터를 Apple M5 Pro의 CPU(15코어)로 같은 크기로 그린 시간입니다. 단위는 밀리초입니다.
 
