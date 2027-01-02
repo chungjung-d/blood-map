@@ -161,35 +161,6 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     if shares.is_empty() { return }
     let rigs = [rig_over(w, shot, s.fit, s.fit.clip) for s in sheets]
     list.cmds.push(.Begin { opacity, solid: true })
-    if shot.is_hilly() || shot.cam.roll != 0.0 || rigs[0].eye > SKYLINE {
-        let parts = std.tasks.par_map_dynamic(shares.view_of(), 1, { share =>
-            let (p, from) = share
-            let part = bloodmap.gfx.List.new(list.width, list.height)
-            let src = w.on(sheets[p])
-            let fit = sheets[p].fit
-            let seen: Vec<Seen> = []
-            for i in from..std.num.min(from + BLOCKS, ids[p].len()) {
-                seen.clear()
-                look_at(w, src, p, ids[p][i], how, shot, fit, rigs[p], mut seen)
-                for s in seen {
-                    let cells = bends(shot, fit, s.bounds, s.top_m) ?? []
-                    if cells.is_empty() { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
-                    for cell in cells {
-                        if corner_near(shot, fit, cell, s.top_m).is_none() { continue }
-                        // Blocks that stand at an angle to each other have to reach into each other to leave no gap.
-                        let lean = (cell.x1 - cell.x0) * fit.to_world.a * std.f64.PI
-                        let more = (1.0 + s.top_m * shot.stage.metre * shot.cam.scale * lean) / fit.device()
-                        block(w, src, s, how, shot, Fit { clip: cell.grow(more), ..fit }, rig_within(w, shot, fit, cell), mut part)
-                    }
-                }
-            }
-            part
-        })
-        list.reserve(parts)
-        for part in parts { list.join(part) }
-        list.cmds.push(.End)
-        return
-    }
     let found = std.tasks.par_map_dynamic(shares.view_of(), 1, { share =>
         let (p, from) = share
         let out: Vec<Seen> = []
@@ -198,14 +169,25 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     })
     let blocks: Vec<Seen> = []
     for part in found { blocks.append_copy(part) }
+    // Nearest first: where houses meet, what is between them is then hidden before it is drawn.
     blocks.sort_by { a, b => if a.w < b.w { .Less } else if a.w > b.w { .Greater } else { .Equal } }
-    let shown = unhidden(blocks, shot.width)
+    let shown = if shot.is_hilly() || shot.cam.roll != 0.0 || rigs[0].eye > SKYLINE { blocks } else { unhidden(blocks, shot.width) }
     let starts: Vec<u64> = [i * BLOCKS for i in 0..(shown.len() + BLOCKS - 1) / BLOCKS]
     let parts = std.tasks.par_map_dynamic(starts.view_of(), 1, { from =>
         let part = bloodmap.gfx.List.new(list.width, list.height)
         for i in from..std.num.min(from + BLOCKS, shown.len()) {
-            let p = shown[i].sheet.to_u64()
-            block(w, w.on(sheets[p]), shown[i], how, shot, sheets[p].fit, rigs[p], mut part)
+            let s = shown[i]
+            let p = s.sheet.to_u64()
+            let (src, fit) = (w.on(sheets[p]), sheets[p].fit)
+            let cells = bends(shot, fit, s.bounds, s.top_m) ?? []
+            if cells.is_empty() { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
+            for cell in cells {
+                if corner_near(shot, fit, cell, s.top_m).is_none() { continue }
+                // Blocks that stand at an angle to each other have to reach into each other to leave no gap.
+                let lean = (cell.x1 - cell.x0) * fit.to_world.a * std.f64.PI
+                let more = (1.0 + s.top_m * shot.stage.metre * shot.cam.scale * lean) / fit.device()
+                block(w, src, s, how, shot, Fit { clip: cell.grow(more), ..fit }, rig_within(w, shot, fit, cell), mut part)
+            }
         }
         part
     })

@@ -26,6 +26,8 @@ pub fn Box2.grow(b: Box2, by: f64) -> Box2 {
     Box2 { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by }
 }
 
+pub fn Box2.middle(b: Box2) -> Pt { Pt { x: (b.x0 + b.x1) / 2.0, y: (b.y0 + b.y1) / 2.0 } }
+
 /// The overlap of two boxes, inside out when there is none.
 pub fn Box2.within(a: Box2, b: Box2) -> Box2 {
     Box2 { x0: std.f64.max(a.x0, b.x0), y0: std.f64.max(a.y0, b.y0), x1: std.f64.min(a.x1, b.x1), y1: std.f64.min(a.y1, b.y1) }
