@@ -13,39 +13,40 @@ and the highest. After the dot is how many times as long as blood-map it took.
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 20.7 (20.3–21.4) | 65.0 (64.3–66.3) · 3.1x | 179 (178–183) · 8.6x |
-| Seoul, streets | 42.0 (41.8–42.3) | 106 (106–107) · 2.5x | 230 (228–233) · 5.5x |
-| Seoul, tilted, with its buildings | 78.7 (77.9–79.6) | 203 (202–205) · 2.6x | 321 (319–325) · 4.1x |
-| 10,000 circles | 10.4 (10.3–10.6) | 58.2 (57.5–59.0) · 5.6x | 132 (131–134) · 12.7x |
-| 10,000 buildings | 42.8 (42.2–43.4) | 90.4 (89.7–90.9) · 2.1x | 165 (165–165) · 3.9x |
-| 100,000 buildings | 90.3 (89.9–91.0) | 172 (171–174) · 1.9x | 267 (266–270) · 3.0x |
+| Seoul, the whole centre | 14.3 (13.5–14.9) | 52.4 (51.8–53.6) · 3.7x | 134 (122–139) · 9.4x |
+| Seoul, streets | 22.6 (21.3–24.2) | 81.8 (81.2–84.0) · 3.6x | 163 (162–168) · 7.2x |
+| Seoul, tilted, with its buildings | 45.7 (43.0–47.2) | 162 (155–165) · 3.5x | 234 (231–250) · 5.1x |
+| 10,000 circles | 7.3 (7.1–7.5) | 47.0 (46.7–49.3) · 6.4x | 93.7 (88.7–94.7) · 12.8x |
+| 10,000 buildings | 22.3 (20.7–22.5) | 67.6 (65.4–69.9) · 3.0x | 116 (111–119) · 5.2x |
+| 100,000 buildings | 50.1 (48.8–52.2) | 127 (123–130) · 2.5x | 186 (183–195) · 3.7x |
 
-blood-map was the quickest on every map: about two to six times as quick as MapLibre Native, and three to thirteen
-times as quick as GL JS. On **one CPU** the order and the ratios stay about the same:
+blood-map was the quickest on every map: 2.5 to 6.4 times as quick as MapLibre Native, and 3.7 to 12.8 times as quick as
+GL JS. On **one CPU** the order and the ratios stay about the same:
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 54.7 (53.5–54.9) | 144 (141–146) · 2.6x | 448 (444–478) · 8.2x |
-| Seoul, streets | 106 (105–106) | 226 (224–227) · 2.1x | 575 (568–594) · 5.4x |
-| Seoul, tilted, with its buildings | 201 (200–202) | 486 (482–491) · 2.4x | 836 (822–857) · 4.2x |
-| 10,000 circles | 24.5 (24.4–24.6) | 148 (147–149) · 6.0x | 313 (310–321) · 12.8x |
-| 10,000 buildings | 97.6 (97.0–97.8) | 188 (182–190) · 1.9x | 397 (395–407) · 4.1x |
-| 100,000 buildings | 215 (213–216) | 384 (382–387) · 1.8x | 678 (665–696) · 3.2x |
+| Seoul, the whole centre | 36.3 (34.8–37.5) | 121 (115–124) · 3.3x | 343 (321–360) · 9.5x |
+| Seoul, streets | 54.6 (52.8–54.6) | 174 (170–180) · 3.2x | 437 (414–455) · 8.0x |
+| Seoul, tilted, with its buildings | 112 (108–113) | 380 (372–398) · 3.4x | 617 (594–671) · 5.5x |
+| 10,000 circles | 16.1 (15.7–16.8) | 120 (116–124) · 7.5x | 223 (219–238) · 13.8x |
+| 10,000 buildings | 49.5 (48.5–50.7) | 146 (144–152) · 2.9x | 284 (272–289) · 5.7x |
+| 100,000 buildings | 118 (115–120) | 303 (294–313) · 2.6x | 486 (469–515) · 4.1x |
 
 **The first picture**, from reading the style to the finished pixels, on four CPUs. Starting the program or the
 browser is left out.
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 56.7 (56.4–59.0) | 244 (240–345) | 1,937 (1,907–2,011) |
-| Seoul, streets | 79.1 (77.8–85.5) | 308 (298–385) | 2,481 (2,403–2,594) |
-| Seoul, tilted, with its buildings | 123 (122–149) | 424 (419–1,066) | 2,800 (2,753–2,858) |
-| 10,000 circles | 42.9 (41.1–45.3) | 246 (243–314) | 1,044 (892–1,123) |
-| 10,000 buildings | 105 (99.5–108) | 433 (429–471) | 1,503 (1,361–1,710) |
-| 100,000 buildings | 764 (757–768) | 2,346 (2,330–2,501) | 3,946 (3,840–3,969) |
+| Seoul, the whole centre | 41.3 (38.7–43.2) | 199 (187–281) | 1,448 (1,330–1,590) |
+| Seoul, streets | 51.7 (49.5–54.5) | 247 (234–332) | 1,919 (1,868–1,991) |
+| Seoul, tilted, with its buildings | 87.3 (79.9–102) | 337 (323–803) | 2,221 (2,175–2,358) |
+| 10,000 circles | 32.3 (29.9–38.3) | 200 (195–260) | 803 (767–890) |
+| 10,000 buildings | 73.4 (70.0–75.9) | 353 (350–395) | 1,193 (1,046–1,248) |
+| 100,000 buildings | 607 (602–615) | 1,938 (1,907–1,976) | 2,959 (2,865–3,112) |
 
-All 180 runs were even. The machine was a runner of GitHub Actions with four virtual CPUs (two cores) of an AMD EPYC
-9V74 and 16 GB of memory, with Chrome 158, Blood 0.0.30 and blood-map at `28bd0c1`, on 1 January 2027.
+All 180 runs were even. The machine was a runner of GitHub Actions with four virtual CPUs of an AMD EPYC 9V45 and 16 GB
+of memory, with Chrome 158, Blood 0.0.30 and blood-map at `3130622`, on 2 January 2027:
+[the run](https://github.com/chungjung-d/blood-map/actions/runs/53233293334).
 
 ### With a GPU
 
@@ -94,12 +95,12 @@ Pixels whose colour is not found at or next to the same place in the picture of 
 
 | Map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: |
-| Seoul, the whole centre | 0.19 | 0.44 |
-| Seoul, streets | 2.29 | 2.16 |
-| Seoul, tilted, with its buildings | 2.41 | 1.99 |
+| Seoul, the whole centre | 0.20 | 0.44 |
+| Seoul, streets | 2.22 | 2.04 |
+| Seoul, tilted, with its buildings | 2.22 | 1.75 |
 | 10,000 circles | 0.01 | 0.02 |
-| 10,000 buildings | 0.09 | 0.21 |
-| 100,000 buildings | 0.11 | 0.20 |
+| 10,000 buildings | 0.06 | 0.22 |
+| 100,000 buildings | 0.05 | 0.16 |
 
 ## The question
 
