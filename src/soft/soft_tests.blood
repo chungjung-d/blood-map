@@ -243,6 +243,37 @@ test "what was laid over the ground is there for the next picture, also for who 
     }
 }
 
+test "who draws one piece of the ground draws as much as that shows of what is laid over it, and the rest when it is needed" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let assets = bloodmap.gfx.Assets.new()
+        let l = bloodmap.gfx.List.new(40, 320)
+        let c = bloodmap.gfx.List.new(40, 640)
+        let p = pen(boxed(0.0, 0.0, 40.0, 640.0))
+        c.cmds.push(.Clear(bloodmap.color.from_hex(0xfff0e0)))
+        p.ring(mut c, [at(1.0, 3.0), at(38.5, 20.0), at(4.0, 637.3)])
+        c.fill(0, RED)
+        // Seen from the side, so that a pixel covers several rows.
+        for y in [0.0f32, 80.0, 160.0, 240.0, 320.0] { for x in [0.0f32, 40.0] { l.knots.push(bloodmap.gfx.Knot { x, y, z: 0.5, u: x, v: y * 2.0, q: 1.0 }) } }
+        for i in 0..4u32 { l.folds.push(bloodmap.gfx.Fold { upper: i * 2, lower: i * 2 + 2, cells: 1, y0: i.to_f32() * 80.0, y1: i.to_f32() * 80.0 + 80.0, loose: false }) }
+        let scene = l.scene(move c)
+        l.cmds.push(.Land { from: 0, to: 4 })
+        l.cmds.push(.Cloth(scene))
+        let whole = picture(l, assets)
+        let one = Studio.new()
+        for (k, part, end) in [(0u64, 4u64, 6u64), (1, 5, 7), (2, 0, 2), (3, 2, 10)] {
+            let share = Share { part, of: 1, end }
+            let f = one.picture(l, assets, bloodmap.gfx.Frame.none(), share)
+            assert f.height == share.rows(320) && f.height == (end - part) * BAND
+            for i in 0..f.px.len() { assert f.px[i] == whole.px[part * BAND * 40 + i] }
+            // Not much more is drawn than is needed: with what is seen close by, and a little to spare.
+            let rows = (one.cloths[0].from / BAND, one.cloths[0].to() / BAND)
+            assert rows == [(2u64, 19u64), (2, 19), (0, 19), (0, 20)][k]
+            l.scenes.clear()
+            l.again = true
+        }
+    }
+}
+
 test "a mask of any width hands out what was put in, and is empty then" {
     for w in [60u64, 64, 4094, 9000] {
         let m = Mask.new(w, 2)

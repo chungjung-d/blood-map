@@ -15,6 +15,6 @@ onmessage = async ({ data }) => {
   }
   const d = await drawer
   const start = performance.now()
-  const part = d.draw(data.words, data.width, data.height)
+  const part = d.draw(data.words, data.width, data.height, data.piece)
   postMessage({ part, memory: d.memory, took: performance.now() - start }, [part.buffer])
 }

@@ -1,6 +1,7 @@
 // Several threads that draw one map. They share no memory, as few pages are allowed to: all of them are told the same,
-// and each draws some bands of the picture.
-import { joined } from './map.mjs'
+// and each draws some bands of the picture: every fifth if there are five of them, or one piece of the picture where what lies
+// on hills or a globe is drawn first, as each needs to draw only as much of that as its piece shows.
+import { bandsIn, joined } from './map.mjs'
 import { thread } from './thread.mjs'
 
 /** More do not help: the map itself is worked out by one thread. With fewer than ten cores a fifth one might get a slow core,
@@ -24,6 +25,7 @@ class Crew {
     this.under = [] // the pictures that are being drawn, the first to come first
     this.memories = Array(size).fill(0)
     this.worked = 0 // milliseconds, all of them together
+    this.cuts = Array.from({ length: size + 1 }, (_, i) => i / size) // where pieces begin and end, as parts of the height
     this.threads = Array.from({ length: size }, (_, part) => {
       const t = thread('./drawer.mjs', () => new Worker(new URL('./drawer.mjs', import.meta.url), { type: 'module' }))
       const fails = why => {
@@ -61,17 +63,44 @@ class Crew {
     this.memories[part] = memory
     const picture = this.under.find(p => !p.parts[part])
     picture.parts[part] = rows
+    picture.took[part] = took
     if (--picture.missing) return
     this.under.shift()
-    picture.done(joined(picture.parts, picture.width, picture.height))
+    if (picture.pieces) this.#balance(picture.pieces, picture.took)
+    picture.done(joined(picture.parts, picture.width, picture.height, picture.pieces))
+  }
+
+  /** From which to which band everybody draws of a picture with `n` of them. */
+  #pieces(n) {
+    const size = this.threads.length
+    const cuts = this.cuts.map(c => Math.round(c * n))
+    for (let i = 1; i < size; i++) cuts[i] = Math.max(cuts[i], cuts[i - 1] + 1)
+    for (let i = size - 1; i > 0; i--) cuts[i] = Math.min(cuts[i], cuts[i + 1] - 1)
+    return this.threads.map((_, i) => [cuts[i], cuts[i + 1]])
+  }
+
+  /** Moves the cuts a little towards where everybody would have been at work for the same time. Some pictures take one of them
+   * longer than the next will. */
+  #balance(pieces, took) {
+    const n = pieces.at(-1)[1]
+    const each = took.reduce((a, b) => a + b, 0) / took.length
+    let [i, done] = [0, 0]
+    for (let k = 1; k < took.length; k++) {
+      while (i < took.length - 1 && done + took[i] < each * k) done += took[i++]
+      const [from, to] = pieces[i]
+      const there = (from + ((each * k - done) / (took[i] || 1)) * (to - from)) / n
+      this.cuts[k] += (Math.min(there, to / n) - this.cuts[k]) / 8
+    }
   }
 
   /** The picture that `words` tell of, in time. Everybody gets their own, of as many as there are `threads`. Nothing comes
    * if the crew breaks down. */
   draw(words, width, height) {
     this.fresh = false
-    this.threads.forEach((t, i) => t.postMessage({ words: words[i], width, height }, [words[i].buffer]))
-    return new Promise(done => this.under.push({ parts: [], missing: this.threads.length, width, height, done }))
+    const n = bandsIn(height)
+    const pieces = words[0][0] >>> 24 && n >= this.threads.length ? this.#pieces(n) : undefined
+    this.threads.forEach((t, i) => t.postMessage({ words: words[i], width, height, piece: pieces?.[i] }, [words[i].buffer]))
+    return new Promise(done => this.under.push({ parts: [], took: [], missing: this.threads.length, width, height, pieces, done }))
   }
 
   close() {

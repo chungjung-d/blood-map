@@ -118,9 +118,21 @@ class Maps extends Core {
 /** Rows of a picture that are drawn together: one band of them after the other goes to the next drawer. */
 const BAND = 32
 
-/** Calls `put` with each band of a picture that `Drawer`s have drawn the `parts` of: its bytes, and its first row. */
-function bands(parts, width, height, put) {
+/** How many of them there are in a picture. */
+export const bandsIn = height => Math.ceil(height / BAND)
+
+/** Calls `put` with what `Drawer`s have drawn of a picture, the `parts` of it: some bytes, and their first row. When these
+ * are `pieces` each of them is all in one. */
+function bands(parts, width, height, pieces, put) {
   const row = width * 4
+  if (pieces) {
+    let y = 0
+    for (const part of parts) {
+      put(part, y)
+      y += part.length / row
+    }
+    return
+  }
   for (let y = 0, band = 0; y < height; y += BAND, band++) {
     const from = Math.floor(band / parts.length) * BAND * row
     put(parts[band % parts.length].subarray(from, from + Math.min(BAND, height - y) * row), y)
@@ -128,9 +140,9 @@ function bands(parts, width, height, put) {
 }
 
 /** Puts the parts of a picture together. */
-export function whole(parts, width, height) {
+export function whole(parts, width, height, pieces) {
   const out = new Uint8ClampedArray(width * 4 * height)
-  bands(parts, width, height, (bytes, y) => out.set(bytes, y * width * 4))
+  bands(parts, width, height, pieces, (bytes, y) => out.set(bytes, y * width * 4))
   return out
 }
 
@@ -138,12 +150,12 @@ let easel // a canvas to do so on
 
 /** The same as a picture for the page, or a promise of it. By way of a canvas that takes less than half of the time, as
  * `createImageBitmap` goes through all pixels once more. */
-export function joined(parts, width, height) {
+export function joined(parts, width, height, pieces) {
   easel ??= globalThis.OffscreenCanvas && new OffscreenCanvas(width, height).getContext('2d', { alpha: false, willReadFrequently: true })
-  if (!easel) return createImageBitmap(new ImageData(whole(parts, width, height), width, height))
+  if (!easel) return createImageBitmap(new ImageData(whole(parts, width, height, pieces), width, height))
   const { canvas } = easel
   if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
-  bands(parts, width, height, (bytes, y) => {
+  bands(parts, width, height, pieces, (bytes, y) => {
     const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.length)
     easel.putImageData(new ImageData(pixels, width, bytes.length / 4 / width), 0, y)
   })
@@ -155,11 +167,13 @@ class Drawer {
     Object.assign(this, { core, x: core.x, h: handle, part, of })
   }
 
-  /** Draws its bands of a picture, one below the other. It has to be given the `words` of every picture, from `post`. */
-  draw(words, width, height) {
-    const rows = this.x.drawer_rows(this.part, this.of, height)
+  /** Draws its bands of a picture, one below the other, or those of a `piece`: from which to which. It has to be given the
+   * `words` of every picture, from `post`. */
+  draw(words, width, height, piece) {
+    const [part, of, end] = piece ? [piece[0], 1, piece[1]] : [this.part, this.of, bandsIn(height)]
+    const rows = this.x.drawer_rows(part, of, end, height)
     return this.core.lend([words, width * rows * 4], (w, _w, p, n) => {
-      this.x.drawer_draw(this.h, w, words.length, this.part, this.of, p, n)
+      this.x.drawer_draw(this.h, w, words.length, part, of, end, p, n)
       return new Uint8Array(this.x.memory.buffer.slice(p, p + n))
     })
   }

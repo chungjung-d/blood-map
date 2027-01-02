@@ -167,17 +167,17 @@ pub fn drawer_new() -> u64 {
 @export("drawer_free")
 pub fn drawer_free(h: u64) { let _ = std.hot.try_box_drop<Drawer>(h) }
 
-/// How many of `height` rows are its that draws number `part` of `of` parts.
+/// How many of `height` rows are its that draws every `of`th band from number `part` on, and before `end`.
 @export("drawer_rows")
-pub fn drawer_rows(part: u32, of: u32, height: u32) -> u32 { bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64() }.rows(height.to_u64()).to_u32() }
+pub fn drawer_rows(part: u32, of: u32, end: u32, height: u32) -> u32 { bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64(), end: end.to_u64() }.rows(height.to_u64()).to_u32() }
 
 /// Draws those of the map that `map_mail` gave `words` for, one below the other. Every drawer needs the words of every
 /// picture, as they only tell what has changed.
 @export("drawer_draw")
-pub fn drawer_draw(h: u64, words: [u32], part: u32, of: u32, mut out: [u8]) {
+pub fn drawer_draw(h: u64, words: [u32], part: u32, of: u32, end: u32, mut out: [u8]) {
     let taken: Option<Drawer> = std.hot.try_box_take<Drawer>(h)
     let .Some(d) = move taken else { return }
-    provide { std.tasks.Tasks.Deterministic } { d.draw(words, bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64() }, mut out) }
+    provide { std.tasks.Tasks.Deterministic } { d.draw(words, bloodmap.soft.Share { part: part.to_u64(), of: of.to_u64(), end: end.to_u64() }, mut out) }
     let _ = std.hot.try_box_put(h, move d)
 }
 

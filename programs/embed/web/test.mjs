@@ -45,7 +45,10 @@ const told = []
 for (const [now, lng, anew] of [[1000, 0, true], [1016, 2, false], [1032, 3, false], [1048, 4, false], [1200, 4, false]]) {
   map.look([lng, 0, 1, 0, 0, 0])
   const words = map.post(now, 0, anew, crew.length)
-  const together = whole(crew.map((d, i) => d.draw(words[i], width, height)), width, height)
+  // Each has one piece then, which need not be the same every time.
+  assert.equal(words[0][0] >>> 24, 1)
+  const cuts = now < 1040 ? [0, 2, 5, 7] : [0, 3, 4, 7]
+  const together = whole(crew.map((d, i) => d.draw(words[i], width, height, [cuts[i], cuts[i + 1]])), width, height, true)
   told.push(words[0].length)
   if (now === 1032) map.draw(1040, 0, 200, 100)
   // At rest it is the same that one alone draws from the beginning.
