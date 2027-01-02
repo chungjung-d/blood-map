@@ -232,7 +232,8 @@ $('play').onclick = () => { running = !running; label(); roll() }
 label()
 near(document.querySelector('.lanes'), '300px', yes => {
   seen = yes
-  if (!sheet.src) { sheet.onload = () => { lanes.forEach(show); roll() }; sheet.src = 'frames.webp' } else if (yes && sheet.complete) roll()
+  if (!yes) return
+  if (!sheet.src) { sheet.onload = () => { lanes.forEach(show); roll() }; sheet.src = 'frames.webp' } else if (sheet.complete) roll()
 })
 
 // ——— The numbers, as in docs/benchmarks.md ———
@@ -386,7 +387,7 @@ $('other').onclick = () => {
   put(name, view)
 }
 SHOWS.Restyle.undoes = [{ do: 'set_property', layer: 'water', key: 'fill-color', value: PLAIN }]
-for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }, el('img', { src: `show-${i}.webp`, alt: '', width: 400, height: 250 }), el('b', { textContent: n }), el('span', { textContent: SHOWS[n].says })))
+for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }, el('img', { loading: 'lazy', src: `show-${i}.webp`, alt: '', width: 400, height: 250 }), el('b', { textContent: n }), el('span', { textContent: SHOWS[n].says })))
 tabs($('shows'), id => put(Object.keys(SHOWS)[id.slice(5)]))
 near(document.querySelector('.stage'), '200px', yes => {
   if (yes) put(shown ?? 'Buildings')

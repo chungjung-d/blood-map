@@ -14,6 +14,15 @@
     <link rel="icon" href="../icon.svg">
     <link rel="preload" href="../fonts/Overpass.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="map.css">
+    <!-- What the map needs, before the scripts get to say so. -->
+    <link rel="modulepreload" href="../blood-map.mjs">
+    <link rel="modulepreload" href="../map.mjs">
+    <link rel="modulepreload" href="../thread.mjs">
+    <script>
+      // Safari, and every browser on an iPhone, would load it a second time all the same.
+      if (!('GestureEvent' in window)) document.head.append(Object.assign(document.createElement('link'), { rel: 'preload', href: '../blood-map.wasm', as: 'fetch', crossOrigin: '' }))
+    </script>
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
   </head>
   <body>
     <div id="maps"></div>
