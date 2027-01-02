@@ -129,6 +129,13 @@ async function tries(page, gpu) {
   })
   await view()
   close(await sign(), [200, 150])
+  // A card draws a globe that moves in a hurry, and once more when it rests.
+  const drawn = await page.evaluate(() => {
+    const before = window.pictures
+    map.jumpTo({ center: [45.5, 0] })
+    return rest().then(() => (window.used.gpu ? window.pictures - before : Infinity))
+  })
+  assert.ok(drawn > 1, `${drawn} pictures`)
   await page.evaluate(() => pin.moveTo([-135, 0]))
   await view()
   assert.equal(await sign(), null)
