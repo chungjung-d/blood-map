@@ -26,7 +26,7 @@ const PLACES = {
   Matterhorn: { center: [7.69, 45.99], zoom: 12.3, bearing: 175, pitch: 70, hills: true },
   Earth: { center: [127, 30], bearing: 0, pitch: 0, ball: true }, // as close as all of it fits
 }
-const HEIGHTS = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 13, attribution: 'Terrain Tiles' }
+const HEIGHTS = { type: 'raster-dem', tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], encoding: 'terrarium', tileSize: 512, maxzoom: 12, attribution: 'Mapterhorn' }
 const SHADE = { id: 'blood-map-shade', type: 'hillshade', source: 'blood-map-heights', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#4d4640', 'hillshade-accent-color': '#5c5248' } }
 
 // What the address asks for: `?style=name` or an address of a style, `by=cpu` to do without the graphics card, `compare` to
@@ -104,7 +104,7 @@ function dash(open) {
 $('cost').onclick = () => dash($('dash').hidden)
 dash(innerWidth > 900 && innerHeight > 640)
 /** Whose data it is, each of them once, with the way to them. */
-const HOMES = { OpenStreetMap: 'https://www.openstreetmap.org/copyright', OpenFreeMap: 'https://openfreemap.org/', OpenMapTiles: 'https://openmaptiles.org/', VersaTiles: 'https://versatiles.org/', 'ESA WorldCover': 'https://esa-worldcover.org/', 'Terrain Tiles': 'https://registry.opendata.aws/terrain-tiles/' }
+const HOMES = { OpenStreetMap: 'https://www.openstreetmap.org/copyright', OpenFreeMap: 'https://openfreemap.org/', OpenMapTiles: 'https://openmaptiles.org/', VersaTiles: 'https://versatiles.org/', 'ESA WorldCover': 'https://esa-worldcover.org/', Mapterhorn: 'https://mapterhorn.com/attribution' }
 function credit(text) {
   if (text === credit.last) return
   credit.last = text

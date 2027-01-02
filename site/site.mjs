@@ -296,7 +296,7 @@ part()
 
 // ——— A map to try things on ———
 
-const HEIGHTS = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 13 }
+const HEIGHTS = { type: 'raster-dem', tiles: ['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp'], encoding: 'terrarium', tileSize: 512, maxzoom: 12, attribution: 'Mapterhorn' }
 const SHOWS = {
   Buildings: { look: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, choices: { Seoul: { center: [126.978, 37.5665], zoom: 15.3, bearing: -15, pitch: 60 }, 'New York': { center: [-74.0105, 40.7085], zoom: 15, bearing: 28, pitch: 60 }, Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 } } },
   Terrain: {
