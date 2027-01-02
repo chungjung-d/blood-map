@@ -60,10 +60,9 @@ pub struct World {
     /// back without a shape is asked of the server after all.
     pub eastern: bool
     pub indian: bool
-    /// Whether who shows the map knows where words end in scripts that have no spaces between them, such as Thai, which
-    /// takes a dictionary. Lines end there if so. Hosts that draw letters are asked at `words:` addresses with the text,
-    /// and say how many characters there are before each end but the last, such as `5,12`. Others find needs without an
-    /// address.
+    /// Whether somebody knows where words end in scripts that have no spaces between them, such as Thai, which takes a
+    /// dictionary. Lines end there if so. Hosts that draw letters are asked at `words:` addresses with the text, and say how
+    /// many characters there are before each end but the last, such as `5,12`. Otherwise `bloodmap.host.fetch` knows.
     pub splits: bool
     /// What they said, by text.
     pub words: Map<str, Vec<u32>>

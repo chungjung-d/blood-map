@@ -258,8 +258,6 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
 
 Not covered:
 
-- On Linux, and in pictures without a window, lines of Thai, Lao, Khmer and Burmese break only where there are spaces.
-  Finding words in them takes a dictionary, which browsers, phones, Macs and Windows have.
 - Video other than VP8 in WebM, and its sound.
 - Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
   it is still drawn as well as can be.

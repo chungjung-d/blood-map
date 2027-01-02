@@ -101,6 +101,7 @@ pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2
     let notes = std.mem.take(mut style.warnings)
     let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, sets: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
+    e.world.splits = KNOWS_WORDS
     let chart = e.world.style.chart()
     for i in 0..e.world.style.sources.len() {
         e.world.style.sources[i].chart = chart
@@ -347,11 +348,15 @@ pub fn Engine.recipe_for(e: Engine, needs: Vec<Need>) -> Recipe {
 
 priv fn Engine.plain_recipe(e: Engine) -> Recipe { Recipe { sifts: [], sources: [s.clone() for s in e.world.style.sources if s.data.is_empty()], fonts: e.fonts.clone() } }
 
-/// Font files at hand, unpacked, so that the next letters do not load them again. Whoever calls `fetch` over and
-/// over keeps one.
-pub struct Fonts { files: Map<str, Vec<u8>>, size: u64, missing: Set<str> }
+/// Font files at hand, unpacked, so that the next letters do not load them again, and the words of scripts without spaces.
+/// Whoever calls `fetch` over and over keeps one.
+pub struct Fonts { files: Map<str, Vec<u8>>, size: u64, missing: Set<str>, words: bloodmap.script.Lexicon }
 
-pub fn Fonts.new() -> Fonts { Fonts { files: Map.new(), size: 0, missing: Set.new() } }
+pub fn Fonts.new() -> Fonts { Fonts { files: Map.new(), size: 0, missing: Set.new(), words: bloodmap.script.Lexicon.new() } }
+
+/// Whether `fetch` knows where words end that nobody else is asked about. It does not in WebAssembly, where browsers know and
+/// a page has to load every byte.
+pub const KNOWS_WORDS: bool = !(std.os.target() is .Wasm)
 
 /// Whether the font at `url` is here, or known not to be anywhere.
 pub fn Fonts.has(f: Fonts, url: str) -> bool { f.files.contains(url) || f.missing.contains(url) }
@@ -403,8 +408,9 @@ pub fn fetch(needs: [Need], how: Recipe, mut fonts: Fonts) -> Vec<Loaded> needs 
     let lost = fonts.bring(wanted)
     let shapes = put_together(needs, how, lost, mut fonts)
     let slots: Vec<u64> = [i for i in 0..needs.len()]
+    if KNOWS_WORDS { for i in slots { if needs[i].what is .Words(t) && needs[i].urls.is_empty() { shapes[i] = .Words(fonts.words.ends(bloodmap.scene.code_points(t))) } } }
     std.tasks.par_map_dynamic(slots.view_of(), 1, { i =>
-        if needs[i].what is .Group(_) && needs[i].urls.is_empty() { return shapes[i].clone() }
+        if (needs[i].what is .Group(_) || needs[i].what is .Words(_)) && needs[i].urls.is_empty() { return shapes[i].clone() }
         if needs[i].what is .Glyphs(r) && !needs[i].fonts.is_empty() { drawn(needs[i], got[i], r.from, fonts.files) } else { decoded(needs[i], got[i], how) }
     })
 }
@@ -973,6 +979,37 @@ test "a name of which every letter comes as part of a shape is written" {
         assert needs.len() == 2 && needs.all({ n => n.what is .Group(_) }) && e.world.compose(cam).cmds.is_empty()
         for n in needs { e.accept(n, .Group(.Some(bloodmap.font.Drawn { w: 2, h: 2, left: 0, top: -7, advance: 3.0, dist: Vec.filled(64, 255) }))) }
         assert e.wants(cam).is_empty() && !e.world.compose(cam).cmds.is_empty()
+    }
+}
+
+/// How many lines there are in the picture of `cam`, by how far down letters are.
+priv fn lines_in(e: Engine, cam: bloodmap.scene.Camera) -> u64 needs { std.tasks.Tasks } {
+    let rows: Set<i64> = Set.new()
+    for c in e.world.compose(cam).cmds { if c is .Glyph { bounds, .. } { rows.insert(std.f64.round(bounds.y0).to_i64()) } }
+    rows.len()
+}
+
+test "a name without spaces is written in lines, whoever shows it" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"glyphs":"https://m.org/{fontstack}/{range}",
+        "sources":{"p":{"type":"geojson","data":{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}}},
+        "layers":[{"id":"t","type":"symbol","source":"p","layout":{"text-field":"โรงพยาบาลจุฬาลงกรณ์","text-font":["F"],"text-max-width":5}}]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("https://m.org/style.json", move style)
+    let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 0.0, width: 200, height: 200, scale: 1.0 }
+    let font: Map<u32, bloodmap.scene.Glyph> = Map.new()
+    for c in bloodmap.scene.code_points("โรงพยาบาลจุฬาลงกรณ์") { font.insert(c, bloodmap.scene.Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 12.0 }) }
+    e.world.fonts.insert("F", move font)
+    e.world.assets.glyphs.push(bloodmap.gfx.Sdf { w: 8, h: 17, dist: Vec.filled(136, 200) })
+    provide { std.tasks.Tasks.Deterministic, Files.Fixture(Map.new()) } {
+        let needs = [n.clone() for n in e.wants(cam) if n.what is .Words(_)]
+        assert needs.len() == 1 && needs[0].urls.is_empty()
+        let before = lines_in(e, cam)
+        let got = fetch(needs, e.recipe(), mut Fonts.new())
+        e.accept(needs[0], std.mem.replace(mut got[0], .Absent))
+        assert before == 1 && lines_in(e, cam) > 1
+        // Who draws letters is asked about words as well.
+        e.world.words = Map.new()
+        e.pens = true
+        assert e.wants(cam).any({ n => n.what is .Words(_) && n.urls.len() == 1 && n.urls[0].starts_with("words:%") })
     }
 }
 
