@@ -140,18 +140,18 @@ window on Linux it takes [some libraries](https://github.com/anomalyco/blood/tre
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-  <img src="docs/speed-light.svg" alt="Milliseconds a picture for three maps of Seoul. The whole centre: blood-map 20.7, MapLibre Native 65, MapLibre GL JS 179. Streets: 42, 106, 230. Tilted, with its buildings: 78.7, 203, 321." width="860">
+  <img src="docs/speed-light.svg" alt="Milliseconds a picture for three maps of Seoul. The whole centre: blood-map 14.3, MapLibre Native 52.4, MapLibre GL JS 134. Streets: 22.6, 81.8, 163. Tilted, with its buildings: 45.7, 162, 234." width="860">
 </picture>
 
-*A server without a GPU, four CPUs of an AMD EPYC 9V74, 2400x1600 pixels, the same style, data and view for all.*
+*A server without a GPU, four CPUs of an AMD EPYC 9V45, 2400x1600 pixels, the same style, data and view for all.*
 
 Not every place that shows a map has a GPU: servers, containers and virtual machines often do without, and a browser may
 have it switched off. MapLibre's renderers are written for one, so there the processor has to play the GPU. blood-map was
 written to draw on the processor, and most of the work on its speed went there.
 
-- **On one CPU** it draws these maps 2.1 to 2.6 times as fast as MapLibre Native.
-- **The first picture** is there 57 to 123 ms after it starts to read the style, with four CPUs. MapLibre Native takes 244
-  to 424 ms.
+- **On one CPU** it draws these maps 3.2 to 3.4 times as fast as MapLibre Native.
+- **The first picture** is there 41 to 87 ms after it starts to read the style, with four CPUs. MapLibre Native takes 199
+  to 337 ms.
 - **Nothing to set up**: no graphics driver, no virtual display.
 
 That keeps a live map moving, in a window or on a page, and it can be used to make pictures of maps on a server just as
@@ -167,12 +167,12 @@ The same server, in milliseconds a picture:
 
 | Map | blood-map | MapLibre Native | MapLibre GL JS |
 | --- | --: | --: | --: |
-| Seoul, the whole centre | 20.7 | 65.0 | 179 |
-| Seoul, streets | 42.0 | 106 | 230 |
-| Seoul, tilted, with its buildings | 78.7 | 203 | 321 |
-| 10,000 circles | 10.4 | 58.2 | 132 |
-| 10,000 buildings | 42.8 | 90.4 | 165 |
-| 100,000 buildings | 90.3 | 172 | 267 |
+| Seoul, the whole centre | 14.3 | 52.4 | 134 |
+| Seoul, streets | 22.6 | 81.8 | 163 |
+| Seoul, tilted, with its buildings | 45.7 | 162 | 234 |
+| 10,000 circles | 7.3 | 47.0 | 93.7 |
+| 10,000 buildings | 22.3 | 67.6 | 116 |
+| 100,000 buildings | 50.1 | 127 | 186 |
 
 More features, on the CPU of an Apple M5 Pro (15 cores), again in milliseconds for 2400x1600 pixels:
 

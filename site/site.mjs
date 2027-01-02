@@ -130,13 +130,13 @@ near(document.querySelector('.lanes'), '300px', yes => {
 
 const MAPS = ['Seoul, the whole centre', 'Seoul, streets', 'Seoul, tilted, with its buildings', '10,000 circles', '10,000 buildings', '100,000 buildings']
 const TIMES = {
-  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[20.7, 65, 179], [42, 106, 230], [78.7, 203, 321], [10.4, 58.2, 132], [42.8, 90.4, 165], [90.3, 172, 267]] },
-  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[54.7, 144, 448], [106, 226, 575], [201, 486, 836], [24.5, 148, 313], [97.6, 188, 397], [215, 384, 678]] },
-  bg: { names: ['blood-map', 'GL JS'], note: 'Both on the GPU of an Apple M5 Pro. GL JS is quicker on all six.', rows: [[1.37, 1.17], [1.96, 1.64], [4.52, 3.74], [0.43, 0.3], [0.56, 0.34], [1.52, 0.48]] },
+  b4: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'Milliseconds for a picture of 2400 by 1600 pixels. Shorter is better.', rows: [[14.3, 52.4, 134], [22.6, 81.8, 163], [45.7, 162, 234], [7.3, 47, 93.7], [22.3, 67.6, 116], [50.1, 127, 186]] },
+  b1: { names: ['blood-map', 'MapLibre Native', 'GL JS'], note: 'The same pictures with everything held to one CPU.', rows: [[36.3, 121, 343], [54.6, 174, 437], [112, 380, 617], [16.1, 120, 223], [49.5, 146, 284], [118, 303, 486]] },
+  bg: { names: ['blood-map', 'GL JS'], digits: 2, note: 'Both on the GPU of an Apple M5 Pro. GL JS is quicker on all six.', rows: [[1.37, 1.17], [1.96, 1.64], [4.52, 3.74], [0.43, 0.3], [0.56, 0.34], [1.52, 0.48]] },
 }
-const ms = x => `${x < 10 ? x.toFixed(2) : x < 100 && x % 1 ? x.toFixed(1) : x} ms`
+const ms = (x, digits) => `${x < 100 ? x.toFixed(digits) : x} ms`
 const chart = id => {
-  const { names, note, rows } = TIMES[id]
+  const { names, note, rows, digits = 1 } = TIMES[id]
   const most = Math.max(...rows.flat())
   const before = [...$('chart').querySelectorAll('i')].map(i => i.style.getPropertyValue('--share'))
   let n = 0
@@ -144,7 +144,7 @@ const chart = id => {
     const bar = el('i')
     bar.style.setProperty('--share', before[n++] ?? 0)
     requestAnimationFrame(() => requestAnimationFrame(() => bar.style.setProperty('--share', t / most)))
-    return el('li', { className: i === 0 ? 'own' : i === 2 ? 'gl' : names.length === 2 ? 'gl' : '' }, bar, el('span', { textContent: `${ms(t)} ` }, k === 0 ? el('span', { className: 'who' }) : ''))
+    return el('li', { className: i === 0 ? 'own' : i === 2 ? 'gl' : names.length === 2 ? 'gl' : '' }, bar, el('span', { textContent: `${ms(t, digits)} ` }, k === 0 ? el('span', { className: 'who' }) : ''))
   })))))
   $('note').textContent = note
   key(names)
