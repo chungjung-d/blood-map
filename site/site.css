@@ -60,7 +60,8 @@ nav a:hover { color: var(--artery); }
 .by button:hover { color: var(--artery); }
 .by button[aria-pressed=true] { background: var(--ink); color: var(--ground); }
 .by button:disabled { opacity: .5; cursor: default; }
-.count { font-variant-numeric: tabular-nums; line-height: 1; }
+/* As wide as it gets, for nothing to move when it does. */
+.count { min-width: 15.5rem; min-height: 2.6rem; font-variant-numeric: tabular-nums; line-height: 1; }
 .count b { font-size: 2.6rem; font-weight: 850; letter-spacing: -.04em; }
 .count span { font-size: 1rem; }
 .do { display: flex; flex-wrap: wrap; gap: 12px; }

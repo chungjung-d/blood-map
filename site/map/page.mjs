@@ -237,7 +237,7 @@ async function pick(next) {
 
 for (const [key, s] of Object.entries(STYLES)) {
   s.key = key
-  const b = el('button', { type: 'button', onclick: () => wanted !== s && pick(s) }, el('img', { src: `styles/${key}.jpg`, alt: '', width: 88, height: 56 }), s.name)
+  const b = el('button', { type: 'button', onclick: () => wanted !== s && pick(s) }, el('img', { fetchPriority: 'low', src: `styles/${key}.jpg`, alt: '', width: 88, height: 56 }), s.name)
   b.dataset.key = key
   $('styles').append(b)
 }
