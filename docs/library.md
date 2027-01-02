@@ -13,10 +13,11 @@ header and a small example:
 | `macos-arm64` | macOS 15 on Apple silicon |
 | `linux-x64` | glibc 2.28, and a processor with AVX2 |
 | `linux-arm64` | glibc 2.28 |
+| `windows-x64` | Windows 10, and a processor with AVX2 |
 
-That is Debian 10, Ubuntu 20.04, RHEL 8 and Amazon Linux 2023 or newer. There is none for Alpine, which has another C
-library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends, so look for
-`avx2` in `/proc/cpuinfo` first.
+With glibc 2.28 or newer come Debian 10, Ubuntu 20.04, RHEL 8 and Amazon Linux 2023. There is none for Alpine, which has
+another C library, and none for Macs with Intel processors. On a processor without AVX2 a program that calls it ends, so
+look for that first: for `avx2` in `/proc/cpuinfo`, or with `IsProcessorFeaturePresent` on Windows.
 
 `SHA256SUMS.txt` in the release has the sums, and GitHub knows which workflow built the files:
 
@@ -28,15 +29,17 @@ gh attestation verify libbloodmap-*.tar.gz --repo chungjung-d/blood-map
 To build it from this repository instead:
 
 ```sh
-.github/scripts/library.sh library      # makes library/include/bloodmap.h and library/lib/libbloodmap.so, or .dylib
+.github/scripts/library.sh library      # makes library/include/bloodmap.h and library/lib/libbloodmap.so, .dylib or bloodmap.dll
 ```
 
 ## Try it
 
 ```sh
 cc example.c -Iinclude -Llib -lbloodmap -Wl,-rpath,"$PWD/lib" -o example
-./example style.json map.pam
+./example style.json > map.pam
 ```
+
+On Windows that is `clang example.c -Iinclude -Llib -lbloodmap -o example.exe`, with `bloodmap.dll` beside `example.exe`.
 
 [`example.c`](../bindings/c/example.c) is all there is to making a picture, and the best place to begin.
 

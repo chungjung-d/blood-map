@@ -1,11 +1,15 @@
 /* Draws a style as a picture, with the library and nothing else. docs/library.md says how to build it.
  *
- *     ./example style.json map.pam [LONGITUDE LATITUDE ZOOM]
+ *     ./example style.json [LONGITUDE LATITUDE ZOOM] > map.pam
  */
 #include <bloodmap.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 enum { WIDTH = 400, HEIGHT = 300, SCALE = 2 };
 
@@ -62,14 +66,14 @@ static void fetch(uint64_t map, const char *address) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 && argc != 6) fail("usage", "example STYLE.json OUT.pam [LONGITUDE LATITUDE ZOOM]");
+    if (argc != 2 && argc != 5) fail("usage", "example STYLE.json [LONGITUDE LATITUDE ZOOM] > OUT.pam");
     if (map_abi() != 1) fail("the library", "another edition than this was written for");
 
     char options[256];
     const char *common = "\"scale\": %d, \"still\": true, \"clear\": true, \"fonts\": true";
     int n = snprintf(options, sizeof options, "{");
     n += snprintf(options + n, sizeof options - n, common, SCALE);
-    if (argc == 6) n += snprintf(options + n, sizeof options - n, ", \"center\": [%.9g, %.9g], \"zoom\": %.9g", atof(argv[3]), atof(argv[4]), atof(argv[5]));
+    if (argc == 5) n += snprintf(options + n, sizeof options - n, ", \"center\": [%.9g, %.9g], \"zoom\": %.9g", atof(argv[2]), atof(argv[3]), atof(argv[4]));
     n += snprintf(options + n, sizeof options - n, "}");
 
     /* The map has to know the address of its style: others in it are relative to that. */
@@ -109,10 +113,11 @@ int main(int argc, char **argv) {
     map_free(map);
 
     /* The simplest picture that can be clear in places. */
-    FILE *out = fopen(argv[2], "wb");
-    if (!out) fail(argv[2], "cannot be written");
-    fprintf(out, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", WIDTH * SCALE, HEIGHT * SCALE);
-    if (fwrite(pixels, 1, room, out) != room || fclose(out) != 0) fail(argv[2], "cannot be written");
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    printf("P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", WIDTH * SCALE, HEIGHT * SCALE);
+    if (fwrite(pixels, 1, room, stdout) != room || fflush(stdout) != 0) fail("the picture", "cannot be written");
     free(pixels);
     return 0;
 }

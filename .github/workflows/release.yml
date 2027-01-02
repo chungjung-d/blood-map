@@ -84,7 +84,9 @@ jobs:
       - name: Build
         if: runner.os != 'Linux'
         shell: bash
-        run: .github/scripts/library.sh library
+        run: |
+          .github/scripts/library.sh library
+          if [ "$RUNNER_OS" = Windows ]; then llvm-objdump -p library/lib/bloodmap.dll | grep 'DLL Name'; else otool -L library/lib/libbloodmap.dylib; fi
       # It runs on any Linux that is no older than the one it is built on. This one is from 2019, and has a Clang that Blood takes.
       - name: Build on an old system
         if: runner.os == 'Linux'
@@ -103,10 +105,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends fonts-noto-cjk
       - name: Call it from C, and compare
-        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          blood build --release bloodmap.render.main -o blood-map
-          bindings/c/try.sh library tried "$PWD/blood-map"
+          blood build --release bloodmap.render.main -o blood-map.exe
+          bindings/c/try.sh library tried "$PWD/blood-map.exe"
       - name: Pack
         shell: bash
         run: |

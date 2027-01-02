@@ -2,11 +2,16 @@
  * Run with the name of a style that needs nothing else. */
 #include <bloodmap.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <pthread.h>
 #include <sys/resource.h>
+#endif
 
 #define NEED(what) do { if (!(what)) { fprintf(stderr, "line %d: %s (%d %s)\n", __LINE__, #what, blood_last_trap_code(), blood_last_trap_msg()); exit(1); } } while (0)
 #define TEXT(s) (const uint8_t *)(s), strlen(s)
@@ -23,18 +28,37 @@ static uint64_t open_map(const uint8_t *bytes, size_t n) {
     return map;
 }
 
+/* Threads, and the most memory there ever was, in KB. Windows has calls of its own for both. */
+struct job { void (*what)(void *); void *with; };
+#ifdef _WIN32
+typedef HANDLE thread;
+static DWORD WINAPI run(void *job) { ((struct job *)job)->what(((struct job *)job)->with); return 0; }
+static int begin(thread *t, struct job *job) { return (*t = CreateThread(NULL, 0, run, job, 0, NULL)) != NULL; }
+static int end(thread t) { return WaitForSingleObject(t, INFINITE) == WAIT_OBJECT_0 && CloseHandle(t); }
+static long memory(void) {
+    PROCESS_MEMORY_COUNTERS use;
+    NEED(GetProcessMemoryInfo(GetCurrentProcess(), &use, sizeof use));
+    return (long)(use.PeakWorkingSetSize / 1024);
+}
+#else
+typedef pthread_t thread;
+static void *run(void *job) { ((struct job *)job)->what(((struct job *)job)->with); return NULL; }
+static int begin(thread *t, struct job *job) { return pthread_create(t, NULL, run, job) == 0; }
+static int end(thread t) { return pthread_join(t, NULL) == 0; }
 static long memory(void) {
     struct rusage use;
-    getrusage(RUSAGE_SELF, &use);
+    NEED(getrusage(RUSAGE_SELF, &use) == 0);
 #ifdef __APPLE__
     return use.ru_maxrss / 1024;
 #else
     return use.ru_maxrss;
 #endif
 }
+#endif
 
 /* One map from beginning to end, which looks like all others. */
-static void *life(void *unused) {
+static void life(void *unused) {
+    (void)unused;
     uint8_t *out = malloc(ROOM);
     NEED(out);
     uint64_t map = open_map(style, length);
@@ -43,11 +67,10 @@ static void *life(void *unused) {
     NEED(memcmp(out, want, ROOM) == 0);
     map_free(map);
     free(out);
-    return unused;
 }
 
 /* All of them at the same map: a call finds it, or finds that it is in use. */
-static void *crowd(void *map) {
+static void crowd(void *map) {
     uint8_t *out = malloc(ROOM);
     NEED(out);
     for (int i = 0; i < 100; i++) {
@@ -56,14 +79,14 @@ static void *crowd(void *map) {
         NEED(!drawn || memcmp(out, want, ROOM) == 0);
     }
     free(out);
-    return NULL;
 }
 
-static void together(int n, void *(*what)(void *), void *with) {
-    pthread_t all[64];
+static void together(int n, void (*what)(void *), void *with) {
+    thread all[64];
+    struct job job = {what, with};
     NEED(n <= 64);
-    for (int i = 0; i < n; i++) NEED(pthread_create(&all[i], NULL, what, with) == 0);
-    for (int i = 0; i < n; i++) NEED(pthread_join(all[i], NULL) == 0);
+    for (int i = 0; i < n; i++) NEED(begin(&all[i], &job));
+    for (int i = 0; i < n; i++) NEED(end(all[i]));
 }
 
 int main(int argc, char **argv) {
