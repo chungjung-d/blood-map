@@ -178,5 +178,5 @@ git tag -a v1.2.3 --cleanup=whitespace -F notes.md    # the first line is the ti
 git push origin v1.2.3
 ```
 
-`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows and the package for npm, tries
-them, and attaches them to the release. Pull requests that touch any of that do the same, without the release.
+`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows, the library for other languages and
+the package for npm, tries them, and attaches them to the release. Pull requests that touch any of that do the same, without the release.

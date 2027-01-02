@@ -124,6 +124,12 @@ let camera = bloodmap.scene.Camera { lng: 126.978, lat: 37.5665, zoom: 14.0, pit
 std.sys.Fs.write("map.png", bloodmap.host.png(engine.render(camera))?)?
 ```
 
+### 다른 언어에서
+
+릴리스마다 `libbloodmap` 라이브러리도 들어 있습니다. C를 부를 수 있는 언어라면 어디서든 GPU 없이 지도 그림을 그립니다.
+macOS(Apple Silicon)와 Linux(x64, arm64, glibc 2.28 이상)에서 됩니다. 쓰는 법은 [docs/library.md](docs/library.md)(영어)에
+있습니다.
+
 ### 소스에서 빌드
 
 ```sh
