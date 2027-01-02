@@ -87,6 +87,8 @@ let told = 0
 /** What the pen answers. */
 const WRITING = /^(letter|words):/
 /** What begins with this takes the font files of the style. */
+/** How many milliseconds before they are seen tiles are asked for, as in `blood-map.mjs`. */
+const LEAD = 500
 const SET = 'set:'
 const LIVE = 'live:'
 const started = performance.now()
@@ -132,7 +134,8 @@ const actions = {
     dirty = true
     soon()
   },
-  look({ cam, moves, when }) {
+  look({ cam, moves, when, ahead }) {
+    view.ahead = ahead
     const past = when - looked.when
     // Only what is steady can be foreseen, and not from one moment to the next.
     if (!moves || past > 4) {
@@ -376,6 +379,7 @@ function turn() {
   }
   // The next view is on its way already, and whatever else there is to do comes with that.
   if (hurries && more && !due && performance.now() < heard + FRAME) return soon()
+  map.expect(moving ? view.ahead ?? soonAt(view.cam) : undefined)
   const lacks = map.asks(now())
   // What the newest view needs comes first.
   waiting = lacks.filter(url => !WRITING.test(url)).concat(waiting)
@@ -420,7 +424,10 @@ function turn() {
     return
   }
   if (wanted) draw(cam, still, state)
-  else if (!more && (next > 0 || rest > 0 || state.due)) later = setTimeout(soon, next > 0 ? next : Math.min((news && rest) || Infinity, state.due || Infinity))
+  else if (!more && (next > 0 || rest > 0 || state.due)) {
+    // In whole milliseconds: what is left of one would be waited for in a hundred turns, each of them shorter.
+    later = setTimeout(soon, Math.ceil(next > 0 ? next : Math.min((news && rest) || Infinity, state.due || Infinity)))
+  }
   if (more) soon()
   else if (state.waiting && !flying) retry()
 }
@@ -449,6 +456,15 @@ function ahead(cam) {
   const k = far > reach ? reach / far : 1
   const lat = Math.min(Math.max(cam[1] + speed[1] * time * k, -90), 90)
   return [cam[0] + speed[0] * time * k, lat, cam[2] - out, ...cam.slice(3)]
+}
+
+/** Where `cam` will be after LEAD milliseconds if it goes on like that, but no more than a view or a level away. Nothing if
+ * it does not move at all, or nobody can tell. */
+function soonAt(cam) {
+  if (!speed.some(v => v)) return
+  const px = (512 * 2 ** cam[2]) / 360
+  const k = Math.min(LEAD, view.width / Math.max(Math.abs(speed[0]) * px, 1e-9), view.height / Math.max((Math.abs(speed[1]) * px) / Math.cos((cam[1] * Math.PI) / 180), 1e-9), 1 / Math.max(Math.abs(speed[2]), 1e-9))
+  return [cam[0] + speed[0] * k, Math.min(Math.max(cam[1] + speed[1] * k, -85), 85), cam[2] + speed[2] * k, ...cam.slice(3)]
 }
 
 /** Notes that a picture was drawn, until the screen shows it. */

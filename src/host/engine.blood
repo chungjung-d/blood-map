@@ -807,6 +807,26 @@ priv fn Engine.fonts_for(e: Engine, stack: str, from: u32, to: u32) -> Vec<blood
     out
 }
 
+/// Has the tiles that came before the view at `cam` needed them be got ready first, now that it does.
+pub fn Engine.hasten(mut e: Engine, cam0: bloodmap.scene.Camera) {
+    if !e.world.has_idle() { return }
+    let cam = cam0.sane()
+    let keys: Set<str> = Set.new()
+    for (source, t) in e.sought(cam, e.world.stage(cam)).0 { keys.insert(bloodmap.scene.tile_key(source, t)) }
+    e.world.hasten(keys)
+}
+
+/// The tiles that the view at `cam` will lack once it is there, apart from those that `now` asks for. They can wait for these.
+pub fn Engine.foresees(e: Engine, cam0: bloodmap.scene.Camera, now: Vec<Need>) -> Vec<Need> {
+    let cam = cam0.sane()
+    let out: Vec<Need> = []
+    let done: Set<str> = Set.new()
+    for n in now { done.insert(n.key.clone()) }
+    for (source, t) in e.sought(cam, e.world.stage(cam)).0 { if e.world.source(source) is .Some(s) { e.want_tile(s, t, cam.scale, mut done, mut out) } }
+    for i in 0..out.len() { out[i].idle = true }
+    out
+}
+
 /// Asks for tile `t0` of `s`, or for the nearest coarser one when the server leaves tiles out.
 priv fn Engine.want_tile(e: Engine, s: bloodmap.style.Source, t0: bloodmap.scene.TileId, scale: f64, mut done: Set<str>, mut out: Vec<Need>) {
     let t = t0

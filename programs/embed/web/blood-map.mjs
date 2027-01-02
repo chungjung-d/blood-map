@@ -35,6 +35,10 @@ const SOON = 10000
 /** How many milliseconds the last picture may be behind the view before it is moved there, if it is not flat. */
 const LATE = 100
 
+/** How many milliseconds before they are seen tiles are asked for. Most of them come within that time, and who turns around
+ * has not had many for nothing. */
+const LEAD = 500
+
 /** Firefox copies every picture that a thread hands over, out of the graphics card and back into it. There the thread
  * draws on the canvas of the page itself, which the others are not better off with: pictures on it cannot be moved. */
 const DIRECT = globalThis.CSS?.supports('-moz-appearance', 'none') && !!globalThis.HTMLCanvasElement?.prototype.transferControlToOffscreen
@@ -447,7 +451,7 @@ export class BloodMap extends EventTarget {
   #tell() {
     if (this.told) return
     const cam = this.cam
-    this.worker.postMessage({ kind: 'look', cam, moves: true, when: performance.now() })
+    this.worker.postMessage({ kind: 'look', cam, moves: true, when: performance.now(), ahead: this.running?.ahead?.() })
     this.told = requestAnimationFrame(() => {
       this.told = 0
       if (this.cam !== cam) this.#tell()
@@ -490,13 +494,13 @@ export class BloodMap extends EventTarget {
     if (!from || still()) return this.jumpTo(target)
     const to = [target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4]]
     to[3] = from[3] + ((((to[3] - from[3]) % 360) + 540) % 360) - 180
-    this.#run(t => {
+    const at = t => {
       const k = Math.min(t / ms, 1)
       const s = k * k * (3 - 2 * k)
       // The view may have another size by now.
-      this.#aim([...to.map((v, i) => from[i] + (v - from[i]) * s), ...this.cam.slice(5)])
-      return k < 1
-    })
+      return [...to.map((v, i) => from[i] + (v - from[i]) * s), ...this.cam.slice(5)]
+    }
+    this.#run(t => (this.#aim(at(t)), t < ms), at)
   }
 
   /** Flies there: if it is far, up first and then down again. That takes `ms` milliseconds, by default as long as is
@@ -506,12 +510,12 @@ export class BloodMap extends EventTarget {
     if (!from || ms === 0 || still()) return this.jumpTo(target)
     const to = this.#within([target.center?.[0] ?? from[0], target.center?.[1] ?? from[1], target.zoom ?? from[2], target.bearing ?? from[3], target.pitch ?? from[4], ...from.slice(5)])
     ms ??= (this.core.fly(from, to, 0).length / PACE) * 1000
-    this.#run(t => {
+    const at = t => {
       const k = Math.min(t / Math.max(ms, 1), 1)
       // The view may have another size by now.
-      this.#aim([...this.core.fly(from, to, k * k * (3 - 2 * k)).cam.slice(0, 6), this.cam[6], this.cam[7]])
-      return k < 1
-    })
+      return [...this.core.fly(from, to, k * k * (3 - 2 * k)).cam.slice(0, 6), this.cam[6], this.cam[7]]
+    }
+    this.#run(t => (this.#aim(at(t)), t < ms), at)
   }
 
   /** Flies to where all of `[[west, south], [east, north]]` is in view, as close as it can with `padding` pixels left at
@@ -531,10 +535,11 @@ export class BloodMap extends EventTarget {
     if (this.cam) this.#aim(this.cam)
   }
 
-  /** Calls `step` with the time since now for every picture on screen, until it says no or something else starts. */
-  #run(step) {
-    const mine = (this.running = {})
+  /** Calls `step` with the time since now for every picture on screen, until it says no or something else starts. `at` says
+   * where the view is after so many milliseconds, if that is known. */
+  #run(step, at) {
     const start = performance.now()
+    const mine = (this.running = { ahead: at && (() => at(performance.now() - start + LEAD)) })
     const next = () => {
       if (this.running === mine && step(performance.now() - start)) requestAnimationFrame(next)
     }
