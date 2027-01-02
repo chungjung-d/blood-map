@@ -42,6 +42,8 @@ struct Shelf_ { edition: u64, all: Map<u64, Kept> }
 /// All the card keeps.
 pub struct Stock {
     tiles: Map<str, Shelf_>
+    /// Where the buildings are in their shapes, by the number of that of the walls.
+    towns: Map<u32, Town>
     ears: bloodmap.gfx.Ears
     press: bloodmap.card.Press
     /// What the card has to be given for tiles that are not seen yet.
@@ -72,7 +74,7 @@ pub struct Stock {
 /// Every card has room for this many pixels to a side, or nearly every one.
 const SIDE: f64 = 4096.0
 
-pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), early: bloodmap.card.Orders.new(), left: .None, owed: [], known: Set.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0, cloth: .None, size: (0.0, 0.0), last: .None, moved: -1.0e9, seats: .None, owes: false, side: SIDE } }
+pub fn Stock.new() -> Stock { Stock { tiles: Map.new(), towns: Map.new(), ears: bloodmap.gfx.Ears.new(), press: bloodmap.card.Press.new(), early: bloodmap.card.Orders.new(), left: .None, owed: [], known: Set.new(), lists: bloodmap.gfx.List.new(1, 1), turns: 0, cloth: .None, size: (0.0, 0.0), last: .None, moved: -1.0e9, seats: .None, owes: false, side: SIDE } }
 
 /// Notes that the card has room for pictures of `side` pixels to a side, which is better for hills.
 pub fn Stock.allow(mut s: Stock, side: u64) { s.side = std.f64.clamp(side.to_f64(), 2048.0, 8192.0) }
@@ -89,7 +91,11 @@ fn Stock.room(mut s: Stock, wide: f64, tall: f64) -> (f64, f64) {
 /// Takes back a list that the orders left to somebody else, for its memory.
 pub fn Stock.spare(mut s: Stock, move l: bloodmap.gfx.List) { s.lists.spare(move l) }
 
-priv fn drop_kept(k: Kept, mut out: bloodmap.card.Orders) { for id in [k.shape, k.more, k.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } } }
+/// Has the card forget `k`.
+fn Stock.forget(mut s: Stock, k: Kept, mut out: bloodmap.card.Orders) {
+    let _ = s.towns.remove(k.shape)
+    for id in [k.shape, k.more, k.table] { if id > 0 { out.tell([bloodmap.card.ORDER_DROP, id]) } }
+}
 
 /// Forgets what belongs to tiles that are not here any more or have changed, and now and then what belongs to layers
 /// that are gone.
@@ -97,19 +103,21 @@ fn Stock.sweep(mut s: Stock, w: World, mut out: bloodmap.card.Orders) {
     let gone: Vec<str> = [k.clone() for k in s.tiles.keys() if (if w.tiles.get_view(k) is .Some(t) { if s.tiles.get_view(k) is .Some(have) { t.edition != have.edition } else { false } } else { true })]
     for k in gone {
         let .Some(shelf) = s.tiles.remove(k) else { continue }
-        for one in shelf.all.values_view() { drop_kept(one, mut out) }
+        for one in shelf.all.values_view() { s.forget(one, mut out) }
     }
     s.turns += 1
     if s.turns % 256 != 0 { return }
     let here: Set<u64> = Set.new()
     for l in w.style.layers { here.insert(l.serial) }
     s.known.retain({ serial => here.contains(serial) })
+    let old: Vec<Kept> = []
     s.tiles.for_each_mut { _, shelf =>
         for serial in shelf.all.keys() {
             if here.contains(serial) { continue }
-            if shelf.all.remove(serial) is .Some(one) { drop_kept(one, mut out) }
+            if shelf.all.remove(serial) is .Some(one) { old.push(one) }
         }
     }
+    for one in old { s.forget(one, mut out) }
 }
 
 /// How positions are noted: as they are, or, for data that is not cut into tiles, as steps of which `wide` go to a unit.
@@ -152,32 +160,28 @@ fn polygons_of(src: bloodmap.tile.Layer, f: u64) -> Vec<(u64, u64)> {
     out
 }
 
-/// The filled polygons of the features `ids`. The table for it has a place for each feature, or for each polygon if they
-/// are to be taken `apart`.
-fn flat_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler, apart: bool, mut ears: bloodmap.gfx.Ears) -> bloodmap.card.Load {
-    let words: Vec<u32> = []
-    let index: Vec<u32> = []
+/// The filled polygons of the features `ids`. The table for it has a place for each feature.
+fn flat_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler, mut ears: bloodmap.gfx.Ears) -> bloodmap.card.Load {
+    let out = bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_FILL } else { bloodmap.card.LAYOUT_FILL } }
+    for slot in 0..ids.len() { for (from, to) in polygons_of(src, ids[slot].to_u64()) { put_area(src, from, to, slot.to_u32(), r, mut ears, mut out) } }
+    out
+}
+
+/// Adds the polygon with the rings `from..to` to `out`, as what place `slot` of the table is about.
+priv fn put_area(src: bloodmap.tile.Layer, from: u64, to: u64, slot: u32, r: Ruler, mut ears: bloodmap.gfx.Ears, mut out: bloodmap.card.Load) {
     let size: u64 = if r.wide > 0.0 { 3 } else { 2 }
-    let slot: u32 = 0
-    for f in ids {
-        for (from, to) in polygons_of(src, f.to_u64()) {
-            for p in from..to {
-                let all = src.part(p)
-                // The last point is the first again.
-                let n = all.len()
-                let ring = if n > 1 && all[0].x == all[n - 1].x && all[0].y == all[n - 1].y { all[..n - 1] } else { all }
-                ears.ring(ring, (words.len() / size).to_u32())
-                for q in ring {
-                    r.put(r.at(q), mut words)
-                    words.push(slot)
-                }
-            }
-            ears.cut(mut index)
-            if apart { slot += 1 }
+    for p in from..to {
+        let all = src.part(p)
+        // The last point is the first again.
+        let n = all.len()
+        let ring = if n > 1 && all[0].x == all[n - 1].x && all[0].y == all[n - 1].y { all[..n - 1] } else { all }
+        ears.ring(ring, (out.words.len() / size).to_u32())
+        for q in ring {
+            r.put(r.at(q), mut out.words)
+            out.words.push(slot)
         }
-        if !apart { slot += 1 }
     }
-    bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_FILL } else { bloodmap.card.LAYOUT_FILL }, words, index }
+    ears.cut(mut out.index)
 }
 
 /// The lines of the features `ids`, or the outlines of areas, stretch by stretch.
@@ -217,27 +221,36 @@ fn line_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> blo
     bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_LINE } else { bloodmap.card.LAYOUT_LINE }, words }
 }
 
-/// The walls around the polygons of the features `ids`, without those where a tile was cut. The table has a place for each
-/// of them.
-fn wall_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> bloodmap.card.Load {
-    let words: Vec<u32> = []
-    let slot: u32 = 0
-    for f in ids {
-        for (first, end) in polygons_of(src, f.to_u64()) {
-            for p in first..end {
-                let ring = src.part(p)
-                for i in 1..ring.len() {
-                    let (a, b) = (ring[i - 1], ring[i])
-                    if r.wide <= 0.0 && (a.x == b.x && (a.x < 0.0 || a.x > src.extent) || a.y == b.y && (a.y < 0.0 || a.y > src.extent)) { continue }
-                    let (from, to) = (r.at(a), r.at(b))
-                    if from == to { continue }
-                    r.put(from, mut words)
-                    r.put(to, mut words)
-                    words.push(slot)
-                }
+/// The walls around `lots`, without those where a tile was cut, and the roofs over them, with the numbers of `k`. The table
+/// has a place for each lot.
+fn town_shapes(src: bloodmap.tile.Layer, move lots: Vec<Lot>, k: Kept, r: Ruler, mut ears: bloodmap.gfx.Ears) -> (bloodmap.card.Load, bloodmap.card.Load, Town) {
+    let walls = bloodmap.card.Load { id: k.shape, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_WALL } else { bloodmap.card.LAYOUT_WALL } }
+    let roofs = bloodmap.card.Load { id: k.more, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_FILL } else { bloodmap.card.LAYOUT_FILL } }
+    let size: u64 = if r.wide > 0.0 { 5 } else { 3 }
+    let quarters: Vec<Quarter> = []
+    let ground = bloodmap.tile.Box2.empty()
+    let points: u64 = 0
+    for slot in 0..lots.len() {
+        let (first, end) = (lots[slot].from.to_u64(), lots[slot].to.to_u64())
+        for p in first..end {
+            let ring = src.part(p)
+            points += ring.len()
+            for q in ring { ground = ground.with(q) }
+            for i in 1..ring.len() {
+                let (a, b) = (ring[i - 1], ring[i])
+                if r.wide <= 0.0 && (a.x == b.x && (a.x < 0.0 || a.x > src.extent) || a.y == b.y && (a.y < 0.0 || a.y > src.extent)) { continue }
+                let (from, to) = (r.at(a), r.at(b))
+                if from == to { continue }
+                r.put(from, mut walls.words)
+                r.put(to, mut walls.words)
+                walls.words.push(slot.to_u32())
             }
-            slot += 1
         }
+        put_area(src, first, end, slot.to_u32(), r, mut ears, mut roofs)
+        if points < QUARTER_POINTS && slot + 1 < lots.len() { continue }
+        quarters.push(Quarter { ground, walls: (walls.words.len() / size).to_u32(), roofs: roofs.index.len().to_u32() })
+        ground = bloodmap.tile.Box2.empty()
+        points = 0
     }
-    bloodmap.card.Load { id, layout: if r.wide > 0.0 { bloodmap.card.LAYOUT_WIDE_WALL } else { bloodmap.card.LAYOUT_WALL }, words }
+    (walls, roofs, Town { lots, quarters, top: 0.0 })
 }
