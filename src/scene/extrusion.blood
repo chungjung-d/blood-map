@@ -154,8 +154,8 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     let opacity = if how.opacity.is_fixed() { std.f64.clamp(how.opacity.fixed, 0.0, 1.0) } else { 1.0 }
     if opacity <= 0.0 { return }
     let sheets = w.plots(l, props, "fill-extrusion", shot)
-    // Tall buildings just off screen can still lean into it.
-    let ids = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => w.picked(s, l, shot, 200.0) })
+    let reach = leaning(shot, if how.top.is_fixed() { how.top.fixed } else { 1000.0 })
+    let ids = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s => w.picked(s, l, shot, reach) })
     let shares: Vec<(u64, u64)> = []
     for p in 0..ids.len() { for i in 0..(ids[p].len() + BLOCKS - 1) / BLOCKS { shares.push((p, i * BLOCKS)) } }
     if shares.is_empty() { return }
@@ -172,9 +172,10 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
                 seen.clear()
                 look_at(w, src, p, ids[p][i], how, shot, fit, rigs[p], mut seen)
                 for s in seen {
-                    let cells = bends(shot, fit, s.bounds)
+                    let cells = bends(shot, fit, s.bounds, s.top_m) ?? []
                     if cells.is_empty() { block(w, src, s, how, shot, fit, if shot.is_hilly() { rig_over(w, shot, fit, s.bounds) } else { rigs[p] }, mut part) }
                     for cell in cells {
+                        if corner_near(shot, fit, cell, s.top_m).is_none() { continue }
                         // Blocks that stand at an angle to each other have to reach into each other to leave no gap.
                         let lean = (cell.x1 - cell.x0) * fit.to_world.a * std.f64.PI
                         let more = (1.0 + s.top_m * shot.stage.metre * shot.cam.scale * lean) / fit.device()
@@ -213,9 +214,18 @@ pub fn extrusion_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Sh
     list.cmds.push(.End)
 }
 
+/// How many CSS pixels away from what is seen of the ground a building of `up` metres can stand with its top in view: in a
+/// tilted view that is towards the camera, below the lower edge.
+fn leaning(shot: Shot, up: f64) -> f64 {
+    let cam = shot.cam
+    let low = std.f64.max(cam.pitch - cam.fov / 2.0, 0.0) * std.f64.PI / 180.0
+    let eye = cam.distance() * std.f64.cos(cam.pitch * std.f64.PI / 180.0)
+    200.0 + std.f64.min(up * shot.stage.metre, eye) * std.f64.tan(low)
+}
+
 /// How something stands on a piece `b` of a globe that is drawn as if it were flat: at its corners it is
 /// where it should be, as far as they lie in a parallelogram.
-priv fn rig_within(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
+fn rig_within(w: World, shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Rig {
     let at: Vec<(f64, f64, f64)> = []
     for (u, v) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
         let (x, y) = fit.to_world.apply(u, v)
@@ -246,18 +256,35 @@ pub fn middle_of(fit: Fit, b: bloodmap.tile.Box2) -> bloodmap.tile.Pt {
 }
 
 /// Something large on a globe bends with it: the parts of a tile to draw it in, each as if it were
-/// flat. None when it is small enough to be drawn as a whole.
-priv fn bends(shot: Shot, fit: Fit, b: bloodmap.tile.Box2) -> Vec<bloodmap.tile.Box2> {
-    let .Some(ball) = shot.stage.ball else { return [] }
-    let all = b.within(fit.clip)
+/// flat. None when it is small enough to be drawn as a whole, and `.None` when none of it can be in view, `up` metres high.
+fn bends(shot: Shot, fit: Fit, b: bloodmap.tile.Box2, up: f64) -> Option<Vec<bloodmap.tile.Box2>> {
+    let .Some(ball) = shot.stage.ball else { return .Some([]) }
+    let whole = b.within(fit.clip)
+    let all = whole.within(fit.view.grow(leaning(shot, up) / fit.unit))
+    if all.x1 < all.x0 || all.y1 < all.y0 { return .None }
+    let size = std.f64.max(all.x1 - all.x0, all.y1 - all.y0) * fit.to_world.a * std.f64.TAU
     // An arc of this length is a quarter of a pixel off a straight line.
-    let most = std.f64.sqrt(2.0 / std.f64.max(ball.radius * shot.cam.scale, 1.0)) / std.f64.TAU / fit.to_world.a
-    let n = std.f64.clamp(std.f64.ceil(std.f64.max(all.x1 - all.x0, all.y1 - all.y0) / most), 1.0, 32.0).to_u64()
-    if n == 1 { return [] }
+    let flat = size / std.f64.sqrt(2.0 / std.f64.max(ball.radius * shot.cam.scale, 1.0))
+    // At the ends of this one what is so tall leans half a pixel away from what stands in the middle.
+    let straight = size * up * shot.stage.metre * shot.cam.scale
+    let n = std.f64.clamp(std.f64.ceil(std.f64.max(std.f64.min(flat, 32.0), straight)), 1.0, 48.0).to_u64()
+    if n == 1 { return .Some(if all == whole { [] } else { [all] }) }
     let (w, h) = ((all.x1 - all.x0) / n.to_f64(), (all.y1 - all.y0) / n.to_f64())
     let out: Vec<bloodmap.tile.Box2> = []
     for j in 0..n { for i in 0..n { out.push(bloodmap.tile.Box2 { x0: all.x0 + w * i.to_f64(), y0: all.y0 + h * j.to_f64(), x1: all.x0 + w * (i + 1).to_f64(), y1: all.y0 + h * (j + 1).to_f64() }) } }
-    out
+    .Some(out)
+}
+
+/// How far away the nearest corner of a piece of a globe is that is not behind it, for something `up` metres high.
+priv fn corner_near(shot: Shot, fit: Fit, b: bloodmap.tile.Box2, up: f64) -> Option<f64> {
+    let .Some(ball) = shot.stage.ball else { return .None }
+    let least = 1.0e9
+    for (u, v) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+        let (x, y) = fit.to_world.apply(u, v)
+        let p = bloodmap.tile.Pt { x, y }
+        if !ball.hides(p, up * shot.stage.metre) { least = std.f64.min(least, ball.put(p, 0.0).2) }
+    }
+    if least < 1.0e9 { .Some(std.f64.max(least, 0.1)) } else { .None }
 }
 
 /// Adds the polygons of feature `id` that can be seen to `out`.
@@ -286,7 +313,12 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
         from = to
         if !bounds.meets(fit.clip) { continue }
         let rig = level
-        if hilly {
+        // What bends with the globe is not anywhere by its middle: how near each piece of it is counts.
+        let .Some(pieces) = bends(shot, fit, bounds, top_m) else { continue }
+        let bent: Option<f64> = .None
+        for c in pieces { if corner_near(shot, fit, c, top_m) is .Some(d) { bent = .Some(std.f64.min(bent ?? d, d)) } }
+        if !pieces.is_empty() && bent.is_none() { continue }
+        if hilly && bent.is_none() {
             if shot.stage.ball is .Some(b) {
                 let (x, y) = fit.to_world.apply((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0)
                 if !b.faces(bloodmap.tile.Pt { x, y }) { continue }
@@ -296,7 +328,7 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
         let low = rig.at(base_m)
         let high = rig.at(top_m)
         // A tall building can show its top while its foot is off screen.
-        let foot_far = fit.nearness(low, bounds, 0.0, shot.width, shot.height)
+        let foot_far = if bent.is_some() { bent } else { fit.nearness(low, bounds, 0.0, shot.width, shot.height) }
         let far = foot_far ?? fit.nearness(high, bounds, 0.0, shot.width, shot.height) ?? 0.0
         if far <= 0.0 || how.air.clear(far) < GONE { continue }
         let size = std.f64.max(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0)
@@ -322,7 +354,7 @@ priv fn look_at(w: World, src: bloodmap.tile.Layer, sheet: u64, id: u32, how: Bu
             eaves: 0.0
             fills: NONE
         }
-        if far > 0.1 { measure(src.part(first), low, high, fit, how.shaped, mut seen) }
+        if far > 0.1 && bent.is_none() { measure(src.part(first), low, high, fit, how.shaped, mut seen) }
         out.push(seen)
     }
 }

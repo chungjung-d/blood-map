@@ -1,0 +1,112 @@
+/// The query tests of MapLibre GL JS, which are in `test/integration/query/tests` of its repository: what is at a point or
+/// in a box of the view.
+namespace bloodmap.conform
+
+priv fn member(j: std.json.Value, key: str) -> std.json.Value { if j.get_view(key) is .Some(v) { v.to_owned() } else { .Null } }
+
+/// Whether two values are the same. Places may be `slack` degrees apart, since there are only so many in a tile.
+priv fn alike(a: std.json.Value, b: std.json.Value, slack: f64) -> bool {
+    if a.as_f64() is .Some(x) { return if b.as_f64() is .Some(y) { std.f64.abs(x - y) <= slack } else { false } }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            let (.Some(x), .Some(y)) = (a.at_view(i), b.at_view(i)) else { return false }
+            if !alike(x.to_owned(), y.to_owned(), slack) { return false }
+        }
+        return true
+    }
+    bloodmap.Value.from_json(a).json() == bloodmap.Value.from_json(b).json()
+}
+
+/// The box around the places in `j`: west, south, east, north.
+priv fn around(j: std.json.Value, mut box: [f64; 4]) {
+    let (.Some(x), .Some(y)) = (j.at_view(0), j.at_view(1)) else { return if j.at_view(0) is .Some(only) { around(only.to_owned(), mut box) } }
+    if x.as_f64() is .Some(lng) {
+        let lat = y.as_f64() ?? 0.0
+        box = [std.f64.min(box[0], lng), std.f64.min(box[1], lat), std.f64.max(box[2], lng), std.f64.max(box[3], lat)]
+        return
+    }
+    for i in 0..j.len() { if j.at_view(i) is .Some(part) { around(part.to_owned(), mut box) } }
+}
+
+/// What tells a feature from others.
+priv fn named(j: std.json.Value) -> str { std.text.join([bloodmap.Value.from_json(member(j, key)).json() for key in ["source", "id", "properties"]], " ") }
+
+/// What of `got` is not as in `want`, or nothing. The reference cuts what it shows at the edges of tiles, also those that a
+/// source does not have, and then gives a part: that has to be within what is here.
+priv fn unlike(got: std.json.Value, want: std.json.Value, slack: f64) -> str {
+    for key in ["source", "sourceLayer", "id", "properties", "state"] {
+        let (a, b) = (member(got, key), member(want, key))
+        // The reference leaves out what is empty.
+        if !(key == "sourceLayer" && a.as_str() == .Some("") && b.is_null()) && !alike(a, b, 0.0) { return "$key is $a, not $b" }
+    }
+    let (a, b) = (member(got, "geometry"), member(want, "geometry"))
+    if !alike(member(a, "type"), member(b, "type"), 0.0) { return "it is a ${member(a, "type")}, not a ${member(b, "type")}" }
+    if alike(member(a, "coordinates"), member(b, "coordinates"), slack) { return "" }
+    let (all, part): ([f64; 4], [f64; 4]) = ([999.0, 999.0, -999.0, -999.0], [999.0, 999.0, -999.0, -999.0])
+    around(member(a, "coordinates"), mut all)
+    around(member(b, "coordinates"), mut part)
+    if member(a, "type").as_str() != .Some("Point") && part[0] >= all[0] - slack && part[1] >= all[1] - slack && part[2] <= all[2] + slack && part[3] <= all[3] + slack { return "" }
+    "it is at ${member(a, "coordinates")}, not ${member(b, "coordinates")}"
+}
+
+/// Points in the order of the tiles of zoom level `zoom`, from north to south and west to east in each row, since in the
+/// reference every tile has an order of its own. Everything else stays where it is.
+priv fn by_tile(move all: Vec<std.json.Value>, zoom: f64) -> Vec<std.json.Value> {
+    let out: Vec<(f64, std.json.Value)> = []
+    let n = std.f64.exp2(zoom)
+    for j in all {
+        let at: [f64; 4] = [999.0, 999.0, -999.0, -999.0]
+        let shape = member(j, "geometry")
+        around(member(shape, "coordinates"), mut at)
+        let p = bloodmap.tile.mercator(at[0], at[1])
+        out.push((if member(shape, "type").as_str() == .Some("Point") { std.f64.floor(p.y * n) * n + std.f64.floor(p.x * n) } else { 0.0 }, j.clone()))
+    }
+    out.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    [j.1.clone() for j in out]
+}
+
+/// What is wrong with the answer to what the test in `dir` asks of this view, or nothing.
+priv fn mistaken(w: bloodmap.scene.World, cam: bloodmap.scene.Camera, dir: str, spec: std.json.Value) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read("$dir/expected.json")
+    let .Some(raw) = read else { return "nothing to compare with" }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(raw)
+    let .Some(want) = parsed else { return "bad JSON" }
+    let asked = bloodmap.Value.from_json(member(spec, "queryGeometry"))
+    let options = member(spec, "queryOptions")
+    let only: Vec<str> = []
+    if options.get_view("layers") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(l) { only.push(l.as_str() ?? "") } } }
+    let at: Vec<f64> = []
+    if asked is .List(xs) { for x in xs { match x {
+        .Num(n) => at.push(n)
+        .List(ys) => { for y in ys { if y is .Num(n) { at.push(n) } } }
+        _ => ()
+    } } }
+    let hits = if at.len() == 2 { w.features_at(cam, at[0], at[1], 0.0, only) } else if at.len() == 4 { w.features_in(cam, bloodmap.gfx.Bounds { x0: at[0], y0: at[1], x1: at[2], y1: at[3] }, only) } else { return "asks for ${asked.json()}" }
+    let zoom = std.f64.floor(cam.zoom)
+    for s in w.style.sources { zoom = std.f64.min(zoom, (if s.kind is .GeoJson { s.finest } else { s.max_zoom }).to_f64()) }
+    let slack = 360.0 / std.f64.exp2(zoom) / 2048.0
+    let got: Vec<std.json.Value> = []
+    for h in hits {
+        let made: Option<std.json.Value> = try std.json.Value.parse(h.geojson())
+        if move made is .Some(j) { got.push(j) } else { return "no GeoJSON" }
+    }
+    let all: Vec<std.json.Value> = [if want.at_view(i) is .Some(j) { j.to_owned() } else { std.json.Value.Null } for i in 0..want.len()]
+    if all.len() > got.len() {
+        // What goes over the edge of a tile is in both. Here data that is not in tiles is never cut.
+        let (once, seen): (Vec<std.json.Value>, Vec<str>) = ([], [])
+        for j in all {
+            let name = named(j)
+            if !seen.contains(name) { once.push(j.clone()) }
+            seen.push(name)
+        }
+        all = once
+    }
+    if got.len() != all.len() { return "${got.len()} features, not ${all.len()}: ${std.text.join([named(j) for j in got], ", ")}" }
+    let (a, b) = (by_tile(got, zoom), by_tile(all, zoom))
+    for i in 0..a.len() {
+        let wrong = unlike(a[i], b[i], slack)
+        if !wrong.is_empty() { return "$i: $wrong" }
+    }
+    ""
+}

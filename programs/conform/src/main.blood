@@ -10,6 +10,8 @@ pub struct Conform {
     tests: str
     @cli.Command(help: "The directory test/integration/expression/tests of maplibre-style-spec, to try expressions instead", default: "")
     expressions: str
+    @cli.Command(help: "Instead of drawing, ask what is at places on screen, as the tests in query/tests do")
+    queries: bool
     @cli.Command(help: "Only tests whose name contains this", default: "")
     only: str
     @cli.Command(help: "Also save every picture in this directory", default: "")
@@ -143,8 +145,8 @@ priv fn padding_in(j: std.json.Value) -> bloodmap.scene.Padding { bloodmap.scene
 priv enum Verdict { Off(f64), Skipped(str), Broken(str) }
 
 /// Where things go and come from: files for the picture, for the orders and for the picture a card made of them, each empty
-/// if there is none.
-priv struct Paths { out: str, orders: str, drawn: str }
+/// if there is none. With `asks` nothing is drawn.
+priv struct Paths { out: str, orders: str, drawn: str, asks: bool }
 
 /// Draws the test in `dir` and compares the picture with the expected ones.
 priv fn run(dir: str, paths: Paths) -> Verdict needs { bloodmap.host.Files, std.sys.Fs, std.tasks.Tasks, bloodmap.gfx.Renderer } {
@@ -218,7 +220,7 @@ priv fn run(dir: str, paths: Paths) -> Verdict needs { bloodmap.host.Files, std.
                 "setLight" => e.set_light(a)
                 "setTerrain" => { let _ = try e.set_terrain(a) }
                 "setFeatureState" => e.set_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" }, b)
-                "removeFeatureState" => e.remove_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" })
+                "removeFeatureState" => e.remove_feature_state(bloodmap.style.text_of(a, "source"), bloodmap.style.text_of(a, "sourceLayer"), if a.get_view("id") is .Some(id) { bloodmap.Value.from_json(id).text() } else { "" }, b.as_str() ?? "")
                 "setZoom" => { cam.zoom = a.as_f64() ?? 0.0 }
                 "setPitch" => { cam.pitch = a.as_f64() ?? 0.0 }
                 "setPadding" => { cam.padding = padding_in(a) }
@@ -260,6 +262,11 @@ priv fn run(dir: str, paths: Paths) -> Verdict needs { bloodmap.host.Files, std.
     if !timed { now += 5000.0 }
     e.tick(now)
     e.world.rehearse(cam)
+    if paths.asks {
+        if spec.get_view("queryOptions") is .Some(o) { if o.get_view("filter").is_some() { return .Skipped("filters the answer") } }
+        let wrong = mistaken(e.world, cam, dir, spec)
+        return if wrong.is_empty() { .Off(0.0) } else { .Broken(wrong) }
+    }
     if !paths.orders.is_empty() {
         let _ = try std.sys.Fs.write(paths.orders, orders_file(e.world, cam))
         return .Skipped("saved")
@@ -307,7 +314,7 @@ priv fn percent(part: u64, all: u64) -> str { std.text.fmt_f64_fixed(part.to_f64
 
 priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, bloodmap.gfx.Renderer } fails { bloodmap.host.BadArgument, std.sys.IoError } {
     let limit = bloodmap.host.number(c.limit, "--limit")?
-    let root = "${c.tests}/render/tests"
+    let root = "${c.tests}/${if c.queries { "query" } else { "render" }}/tests"
     let all: Vec<str> = []
     tests_in(root, mut all)
     if all.is_empty() { fail bloodmap.host.BadArgument { what: "there are no tests in $root" } }
@@ -329,7 +336,7 @@ priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, 
                 }
                 // The last name is the one to look at if something goes wrong.
                 std.sys.Stdio.write_out("$name\n")?
-                let _ = run(dir, Paths { out: "", orders: "", drawn: "" })
+                let _ = run(dir, Paths { out: "", orders: "", drawn: "", asks: false })
             }
         } }
         return
@@ -343,6 +350,7 @@ priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, 
                 out: if c.out.is_empty() { "" } else { "${c.out}/$file.png" }
                 orders: if c.orders.is_empty() { "" } else { "${c.orders}/$file.orders" }
                 drawn: if c.drawn.is_empty() { "" } else { "${c.drawn}/$file.rgba" }
+                asks: c.queries
             }
             match run(dir, paths) {
                 .Off(share) => {
@@ -360,6 +368,10 @@ priv fn compare(c: Conform) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, 
                 }
             }
         }
+    }
+    if c.queries {
+        std.sys.Stdio.write_out("\n${within[0]} of $done answers are those of the reference\n")?
+        return
     }
     std.sys.Stdio.write_out("\n$done tests drawn, $skipped skipped. Pixels unlike any of the expected ones next to them:\n")?
     for i in 0..4u64 { std.sys.Stdio.write_out("  ${["none", "at most 0.2%", "at most 1%", "at most 5%"][i]}: ${within[i]} (${percent(within[i], done)}%)\n")? }

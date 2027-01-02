@@ -30,6 +30,9 @@ every test:
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --limit -1 | node .github/scripts/tests.mjs
 ```
 
+With `--queries` the program does not draw: it asks what is at places on screen, as the query tests of the reference do, and
+lists the answers that differ. Four do, by less than a pixel or in the order of what does not touch.
+
 Broken files must not end or stop a map. With `--harm` the same tests are drawn with their files damaged, another way for
 every number above 0, and nothing is compared. When it ends early, the last name it wrote is the one to look at, with
 `--only`; `--out DIR` keeps the damaged files:
@@ -38,7 +41,7 @@ every number above 0, and nothing is compared. When it ends early, the last name
 blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/integration --harm 1
 ```
 
-Pull requests have both done, and fail when a test is further from its picture than `site/tests.json` says.
+Pull requests have all of this done, and fail when a test is further from its picture than `site/tests.json` says.
 
 Changes to the view for web pages can be tried in browsers, after building `programs/embed/web/blood-map.wasm` as the
 README says. Pull requests have that done in Chrome, Firefox and WebKit, and run both apps:

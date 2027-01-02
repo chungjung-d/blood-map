@@ -110,7 +110,7 @@ priv fn run(d: Demo) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.
 
     // What is in the middle of the picture? The topmost feature comes first.
     for hit in e.world.features_at(cam, 400.0, 300.0, 4.0, []) {
-        let id = if hit.id is .Some(n) { bloodmap.Value.Num(n).text() } else { "" }
+        let id = if hit.id is .Some(id) { id.text() } else { "" }
         std.sys.Stdio.write_out("${hit.layer} $id\n")?
         if id.is_empty() { continue }
         e.set_feature_state(hit.source, hit.source_layer, id, json(r#"{"chosen": true}"#)?)
