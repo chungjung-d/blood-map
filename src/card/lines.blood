@@ -1,0 +1,149 @@
+/// Programs for lines that have a colour and a width, and dashes at most, which is nearly all of them. Maps are full of lines,
+/// and cards spend most of a picture on their pixels. What takes longer there is not what a pixel needs, but all that it
+/// might: so these do without what the program for every line knows, and have the corners worked out with the shape.
+namespace bloodmap.card
+
+// A stretch of line is a box along it, with the edges at its ends turned to go half way around the corners, so that the next
+// one goes on from there. Pixels only need to know of round ends and of edges to cut it off at. What is set is the same as for
+// the other program.
+priv const PLAIN_VERTEX: str = r#"
+layout(location = 0) in ivec4 places;
+layout(location = 1) in ivec4 others;
+layout(location = 2) in uvec3 more;
+flat out vec4 tint;
+flat out float half_wide;
+flat out float rare; // whether an end of it is cut off, or any of it is beyond the part of the tile to draw
+out vec3 way;  // to the side, and how far beyond each end, if that is round
+out vec2 cuts; // how far beyond the edge that it is cut off at, for each end
+#ifdef DASHED
+out float run; // along the line, in pixels of a page
+#endif
+const float CAP = 0.0, MEET = 1.0, SHORT = 2.0;
+// An edge that leans more than this is as good as along the line.
+const float STEEP = 20.0;
+void main() {
+    vec2 ends[2], next[2];
+    vec2 turn = vec2(0.0), stop = vec2(0.0); // the edge to cut off at: what the way ahead counts for it, and all else
+    ends[0] = local(places.xy);
+    ends[1] = local(places.zw);
+    next[0] = local(others.xy);
+    next[1] = local(others.zw);
+    vec2 along = ends[1] - ends[0];
+    float len = length(along);
+    along /= len;
+    vec2 side = vec2(-along.y, along.x);
+    float i0 = float(more.z) * S[0].x;
+    vec4 wide = S[0].x > 0.0 && S[0].z >= 0.0 ? row(i0 + S[0].z) : S[2];
+    tint = S[0].x > 0.0 ? row(i0 + S[0].y) : S[1];
+    // On a globe a row of the map is as long as its parallel, but lines are as wide as anywhere.
+    float page = O[0].w * (1.0 + (max(O[5].w / cosh(O[5].x - (ends[0].y + ends[1].y) * 0.5 * O[5].y), 0.02) - 1.0) * O[5].z);
+    half_wide = wide.x * 0.5 / page;
+    int mine = gl_VertexID >> 1;
+    // A pixel more all around for a soft edge. It takes more ground the farther away that is.
+    vec2 pads = O[1].w * max(vec2(ground(ends[0]).z, ground(ends[1]).z), 0.05);
+    float pad = pads[mine];
+    float s = (float(gl_VertexID & 1) * 2.0 - 1.0) * (half_wide + pad), ahead = 0.0, steep = 0.0;
+    way = vec3(s, -1.0, -1.0);
+    cuts = vec2(-1e9);
+    rare = 0.0;
+    for (int i = 0; i < 2; i++) {
+        vec2 to = i == 0 ? ends[0] - next[0] : next[1] - ends[1];
+        float far = length(to), kind = CAP, half_cos = 1.0, slope = 0.0, outer = s;
+        if (far > 0.0) {
+            to /= far;
+            half_cos = sqrt(max((1.0 + dot(to, along)) * 0.5, 0.0));
+            // The edge through the corner leans by the tangent of half its angle, to the side that the line turns away from.
+            slope = min(sqrt(max(1.0 - half_cos * half_cos, 0.0)) / max(half_cos, 1e-4), STEEP);
+            if ((i == 0 ? -1.0 : 1.0) * dot(to, side) >= 0.0) outer = -s;
+            kind = (half_wide + pads[i]) * slope < min(len, far) * 0.98 ? MEET : SHORT;
+        }
+        steep = max(steep, slope);
+        bool shallow = half_cos * S[3].w >= 1.0;
+        bool bowed = kind == CAP ? S[3].x > 1.5 : S[3].y > 1.5 && !shallow;
+        bool blunt = kind != CAP && !bowed && !shallow && (S[3].y > 0.5 || half_cos * S[3].z < 1.0);
+        if (i == mine) {
+            if (kind == CAP) ahead = (S[3].x > 0.5 ? half_wide : 0.0) + pad;
+            // Where the line turns back, the edges of both stretches would leave a gap at the very tip, as they lean less.
+            else if (kind == MEET) ahead = outer * slope + (slope < STEEP ? 0.0 : half_wide + pad);
+            // That edge would go beyond the other end. This one goes from the end on the side that is turned to through the
+            // tip of the corner. The next one covers all that is too much.
+            else if (bowed) ahead = (outer + half_wide + pad) * min(slope * 0.5, 1.0);
+            else ahead = (outer + half_wide) * slope * (blunt ? half_cos * half_cos / (1.0 + half_cos * half_cos) : 0.5) + (blunt ? pad : 0.0);
+        }
+        if (bowed) way[i + 1] = 1.0;
+        else if (kind == CAP) {
+            turn[i] = 1.0;
+            stop[i] = S[3].x > 0.5 ? -half_wide : 0.0;
+        } else if (blunt) {
+            turn[i] = half_cos * slope;
+            stop[i] = (outer - half_wide) * half_cos;
+        }
+    }
+    // Numbers stay small, and so exact, when what is far outside of the view is cut off.
+    float hand = mine == 1 ? 1.0 : -1.0;
+    ahead -= max(hand * dot(ends[mine], along) + ahead - O[1].w * 262144.0, 0.0);
+    vec2 past = mine == 1 ? vec2(-len - ahead, ahead) : vec2(ahead, -len - ahead);
+    for (int i = 0; i < 2; i++) {
+        if (way[i + 1] > 0.0) way[i + 1] = past[i];
+        if (turn[i] > 0.0) {
+            cuts[i] = past[i] * turn[i] + stop[i];
+            rare = 1.0;
+        }
+    }
+#ifdef DASHED
+    run = mod(float(more.x) * O[2].w * page, S[4].y) + (len + past.y) * page;
+#endif
+    float around = (half_wide + max(pads.x, pads.y)) * max(4.0, 1.0 + steep);
+    vec2 low = min(ends[0], ends[1]) - around, high = max(ends[0], ends[1]) + around;
+    if (low.x < O[3].x || low.y < O[3].y || high.x >= O[3].z || high.y >= O[3].w) rare = 1.0;
+    vec2 p = ends[mine] + along * (hand * ahead) + side * s;
+    on_tile = p;
+    gl_Position = seen(ground(p));
+    if (len <= 0.0 || wide.x <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+"#
+
+priv const PLAIN_FRAGMENT: str = r#"
+flat in vec4 tint;
+flat in float half_wide;
+flat in float rare;
+in vec3 way;
+in vec2 cuts;
+#ifdef DASHED
+in float run;
+#endif
+void main() {
+    float beyond = max(max(way.y, way.z), 0.0);
+    // How far it is from the middle of the line, and by how much that changes to the next pixel. In the very middle, where it
+    // stops to fall, that is what it does to the side.
+    vec2 d = vec2(beyond > 0.0 ? length(vec2(beyond, way.x)) : abs(way.x), way.x), dx = dFdx(d), dy = dFdy(d), grown = dx * dx + dy * dy;
+    float unit = inversesqrt(max(grown.x, grown.y)), h = half_wide * unit;
+    float full = clamp(min(h - d.x * unit + 0.5, 2.0 * h), 0.0, 1.0);
+#ifdef DASHED
+    // The nearest border between the dash and a gap, positive in the dash.
+    float per = length(vec2(dFdx(run), dFdy(run))), best = S[5].x * 0.5 - abs(mod(run + (S[4].y - S[5].x) * 0.5, S[4].y) - S[4].y * 0.5);
+    // Too fine to tell apart they are as faint as they are sparse.
+    full *= mix(clamp(best / per + 0.5, 0.0, 1.0), S[4].z, smoothstep(0.35, 0.6, per / S[4].y));
+#endif
+    // All of a stretch is or none, and so cards need not know what it takes for the others.
+    if (rare > 0.5) {
+        // Each end by itself: between them, in a stretch that is shorter than a pixel, the nearer one is another from one
+        // pixel to the next, and none of it may be left.
+        vec2 cx = dFdx(cuts), cy = dFdy(cuts), left = clamp(0.5 - cuts / max(sqrt(cx * cx + cy * cy), 1e-9), 0.0, 1.0);
+        full *= max(left.x + left.y - 1.0, 0.0);
+        // Leaving a pixel out takes cards longer than adding nothing to it.
+        if (outside()) full = 0.0;
+    }
+    ink = tint * full;
+}
+"#
+
+/// For lines of one colour that nothing is seen through, not blurred, open in the middle or to the side of where they are,
+/// and that do not fade in the haze. `dashed` ones have dashes that are all the same, with edges that are not round.
+///
+/// Others could do with it if it were not for sharp corners. There the reference has both stretches go as far as the corner on
+/// the side that is turned to, and what is seen through lines is darker there.
+fn plain(dashed: bool) -> Program {
+    let more = if dashed { "#define DASHED\n" } else { "" }
+    Program { vertex: "${VERTEX_HEAD}${more}${PLAIN_VERTEX}", fragment: "${FRAGMENT_HEAD}${more}${PLAIN_FRAGMENT}" }
+}
