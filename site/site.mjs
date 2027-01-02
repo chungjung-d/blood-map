@@ -285,7 +285,7 @@ chart('b4')
 // ——— One view in six styles ———
 
 const SIX = { liberty: 'Liberty', positron: 'Positron', colorful: 'Colorful', fiord: 'Fiord', evening: 'Evening', arteries: 'Arteries' }
-const slices = Object.entries(SIX).map(([key, name]) => el('a', { href: `map/?style=${key}#13.75/40.72750/-73.99350/29.0/58.0` }, el('img', { src: `strip-${key}.jpg`, alt: `Manhattan in the style ${name}`, loading: 'lazy' }), el('b', { textContent: name })))
+const slices = Object.entries(SIX).map(([key, name]) => el('a', { href: `map/?style=${key}#13.75/40.72750/-73.99350/29.0/58.0` }, el('img', { src: `strip-${key}.webp`, alt: `Manhattan in the style ${name}`, loading: 'lazy' }), el('b', { textContent: name })))
 /** Gives slice `wide` more room than the others, or all the same. */
 const part = wide => {
   const share = slices.map((_, i) => (wide === undefined ? 1 : i === wide ? 5 : 1)), all = share.reduce((a, b) => a + b)
@@ -387,7 +387,7 @@ $('other').onclick = () => {
   put(name, view)
 }
 SHOWS.Restyle.undoes = [{ do: 'set_property', layer: 'water', key: 'fill-color', value: PLAIN }]
-for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }, el('img', { loading: 'lazy', src: `show-${i}.webp`, alt: '', width: 400, height: 250 }), el('b', { textContent: n }), el('span', { textContent: SHOWS[n].says })))
+for (const [i, n] of Object.keys(SHOWS).entries()) $('shows').append(el('button', { type: 'button', role: 'tab', id: `show-${i}`, ariaSelected: String(i === 0), tabIndex: i ? -1 : 0 }, el('img', { loading: 'lazy', fetchPriority: 'low', src: `show-${i}.webp`, alt: '', width: 400, height: 250 }), el('b', { textContent: n }), el('span', { textContent: SHOWS[n].says })))
 tabs($('shows'), id => put(Object.keys(SHOWS)[id.slice(5)]))
 near(document.querySelector('.stage'), '200px', yes => {
   if (yes) put(shown ?? 'Buildings')
