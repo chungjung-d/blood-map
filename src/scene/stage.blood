@@ -543,6 +543,7 @@ pub fn World.lay_out(w: World, mut s: Stage, layers: Vec<u64>) {
         let name = w.style.layers[i].source.clone()
         if name.is_empty() || s.laid.contains(name) { continue }
         let all = w.places(name, s)
+        for k in 0..all.len() { if w.spot_of(all[k]) is .Some(spot) { all[k].spot = spot } }
         s.laid.insert(name, all)
     }
 }

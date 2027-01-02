@@ -119,7 +119,7 @@ fn World.keeps(w: World, seats: Option<Seats>, cam: Camera, on: Stage, layers: V
 /// The symbols of `seat` as they are seen now.
 priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
     let place = d.places[seat.origin.0.to_u64()]
-    let .Some(tile) = w.tiles.get_view(place.key) else { return .None }
+    let .Some(tile) = w.tile_of(place) else { return .None }
     let src = tile.layers[seat.origin.1.to_u64()]
     let f = seat.origin.2.to_u64()
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)

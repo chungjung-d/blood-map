@@ -298,7 +298,7 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
         for k in from..std.num.min(from + SYMBOLS, left.len()) {
             let wish = cue.wanted[left[k]]
             let place = d.places[wish.place.to_u64()]
-            let .Some(tile) = w.tiles.get_view(place.key) else { continue }
+            let .Some(tile) = w.tile_of(place) else { continue }
             let src = tile.layers[wish.layer.to_u64()]
             let f = wish.feature.to_u64()
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)

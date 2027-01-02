@@ -308,7 +308,7 @@ pub fn heatmap_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot
     let patches: Vec<Patch> = []
     let most = if radius.is_fixed() { radius.fixed } else { 100.0 }
     for sheet in w.sheets(l, shot) {
-        let .Some(tile) = w.tiles.get_view(sheet.key) else { continue }
+        let .Some(tile) = w.tile_on(sheet) else { continue }
         let src = tile.layers[sheet.layer]
         let fit = sheet.fit
         let found = nearby(tile, sheet.layer, l, fit.view.grow(most * 1.3 / fit.unit), zoom)

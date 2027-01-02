@@ -293,7 +293,7 @@ fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.card.Ord
 priv fn World.all_of(w: World, s: Sheet, l: bloodmap.style.Layer, props: Props, prefix: str, shot: Shot) -> Vec<u32> {
     let src = w.on(s)
     let everything = Shot { seen: src_box(src), ..shot.clone() }
-    let whole = Sheet { key: s.key.clone(), layer: s.layer, fit: Fit { view: src_box(src), ..s.fit } }
+    let whole = Sheet { fit: Fit { view: src_box(src), ..s.fit }, ..s }
     in_order(w.picked(whole, l, everything, 0.0), props, "$prefix-sort-key", src)
 }
 
@@ -302,14 +302,15 @@ priv fn src_box(src: bloodmap.tile.Layer) -> bloodmap.tile.Box2 { bloodmap.tile.
 /// How the features of a layer look: what of it there is a table for, and what that was made for.
 struct Looks {
     prefix: str
-    /// Whether there is a table at all.
+    /// Whether there is a table at all, and whether the features have an order of their own.
     tabled: bool
+    sorted: bool
     worn: Worn
     zoom: f64
 }
 
 /// `keys` are the properties that the table of `l` is made of.
-fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
+fn World.looks_of(w: World, l: bloodmap.style.Layer, props: Props, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, sorted: props.has("$prefix-sort-key"), zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
 
 /// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table, which
 /// goes with the shape of that number.
@@ -325,14 +326,13 @@ fn World.kept(
     shape: (bloodmap.tile.Layer, Vec<u32>, mut Kept, mut Stock, mut bloodmap.card.Orders) -> (),
     wear: (bloodmap.tile.Layer, Vec<u32>, u32, mut Stock, mut Vec<f32>) -> (),
 ) -> Kept {
-    let .Some(t) = w.tiles.get_view(s.key) else { return NONE_KEPT }
+    let .Some(t) = w.tile_on(s) else { return NONE_KEPT }
     let src = t.layers[s.layer]
     // Which features there are goes by the whole zoom level, unless that was settled when the tile came.
-    let level: (f64, u64) = if t.picks.contains(l.serial) { (-1.0, 0u64) } else { (std.f64.floor(shot.cam.zoom), w.said) }
-    if props.has("${looks.prefix}-sort-key") { level = (std.f64.floor(shot.cam.zoom), w.said) }
+    let level: (f64, u64) = if !looks.sorted && t.picks.contains(l.serial) { (-1.0, 0u64) } else { (std.f64.floor(shot.cam.zoom), w.said) }
     // As a rule it is all there.
-    if stock.tiles.get_view(s.key) is .Some(shelf) { if shelf.all.get_cloned(l.serial) is .Some(one) { if one.made == level && (!looks.tabled || one.worn == looks.worn) { return one } } }
-    let shelf = stock.tiles.take_or(s.key, Shelf_ { edition: t.edition, all: Map.new() })
+    if stock.tiles.get_view(t.edition) is .Some(shelf) { if shelf.all.get_cloned(l.serial) is .Some(one) { if one.made == level && (!looks.tabled || one.worn == looks.worn) { return one } } }
+    let shelf = stock.tiles.take_or(t.edition, Shelf_ { key: w.key_on(s), all: Map.new() })
     let have = shelf.all.get_cloned(l.serial)
     let one = have ?? NONE_KEPT
     let made = have.is_none() || one.made != level
@@ -343,8 +343,8 @@ fn World.kept(
             if stock.left is .Some(left) { if stock.known.contains(l.serial) && !w.is_whole(l) {
                 let points = points_in(src, ids, l.kind)
                 if points > left && left < BITE {
-                    stock.owed.push((s.key.clone(), l.serial))
-                    stock.tiles.insert(s.key.clone(), move shelf)
+                    stock.owed.push((shelf.key.clone(), l.serial))
+                    stock.tiles.insert(t.edition, move shelf)
                     return one
                 }
                 stock.left = .Some(left - std.num.min(points, left))
@@ -364,7 +364,7 @@ fn World.kept(
         one.worn = looks.worn
         shelf.all.insert(l.serial, one)
     }
-    stock.tiles.insert(s.key.clone(), move shelf)
+    stock.tiles.insert(t.edition, move shelf)
     one
 }
 
@@ -415,7 +415,7 @@ priv fn order_fill(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     if fixed && opacity.fixed <= 0.0 { return true }
     let r = Ruler { wide: 0.0 }
     let whole = w.is_whole(l)
-    let looks = w.looks_of(l, "fill", !fixed, ["fill-color", "fill-opacity", "fill-outline-color", "fill-pattern"], shot)
+    let looks = w.looks_of(l, props, "fill", !fixed, ["fill-color", "fill-opacity", "fill-outline-color", "fill-pattern"], shot)
     if patterned { looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition }
     // A picture is as large as it should be for the whole zoom level, and grows from there.
     let per = if patterned { 512.0 * std.f64.exp2(std.f64.floor(shot.cam.zoom)) } else { 0.0 }
@@ -496,7 +496,7 @@ priv fn order_line(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     if on >= all { dash.clear() }
     let whole = w.is_whole(l)
     let r = Ruler { wide: 0.0 }
-    let looks = w.looks_of(l, "line", !fixed, ["line-color", "line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur", "line-pattern"], shot)
+    let looks = w.looks_of(l, props, "line", !fixed, ["line-color", "line-opacity", "line-width", "line-gap-width", "line-offset", "line-blur", "line-pattern"], shot)
     if patterned {
         looks.worn.icons = w.assets.textures[w.sprite ?? 0].edition
         looks.worn.zoom = zoom
@@ -624,7 +624,7 @@ priv fn order_extrusion(w: World, l: bloodmap.style.Layer, props: Props, shot: S
     if opacity <= 0.0 { return true }
     let zoom = shot.cam.zoom
     let fixed = how.color.is_fixed()
-    let looks = w.looks_of(l, "fill-extrusion", true, ["fill-extrusion-color", "fill-extrusion-height", "fill-extrusion-base"], shot)
+    let looks = w.looks_of(l, props, "fill-extrusion", true, ["fill-extrusion-color", "fill-extrusion-height", "fill-extrusion-base"], shot)
     let base = solid(how.color.fixed)
     let whole = w.is_whole(l)
     let r = Ruler { wide: 0.0 }

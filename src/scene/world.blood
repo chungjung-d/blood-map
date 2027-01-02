@@ -246,7 +246,7 @@ fn World.newest(w: World) -> (u64, u64) { (w.editions, w.assets.newest()) }
 fn World.has_news(w: World, s: str, all: Vec<Place>, since: (u64, u64)) -> bool {
     if w.pictures.get_cloned(s) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
     for p in all {
-        if w.tiles.get_view(p.key) is .Some(t) { if t.news > since.0 { return true } }
+        if w.tile_of(p) is .Some(t) { if t.news > since.0 { return true } }
         if w.rasters.get_cloned(p.key) is .Some(at) { if w.assets.textures[at].edition > since.1 { return true } }
         if w.reliefs.get_cloned(p.key) is .Some(at) { if w.assets.reliefs[at].edition > since.1 { return true } }
     }

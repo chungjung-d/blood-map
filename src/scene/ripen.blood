@@ -131,7 +131,7 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
             let last = if w.source(g.source) is .Some(s) { if g.id.z >= s.max_zoom { 24.0 } else { g.id.z.to_f64() + 1.0 } } else { 0.0 }
             if l.min_zoom >= last || l.max_zoom <= stage.cam.zoom { continue }
             if shown.contains(i) { w.keep(l, stage.cam.zoom, stage, air, mut stock) }
-            if !stock.has(g.key, serial) { w.keep(l, std.f64.min(l.max_zoom, last) - 0.01, stage, air, mut stock) }
+            if !w.has_shapes(stock, g.key, serial) { w.keep(l, std.f64.min(l.max_zoom, last) - 0.01, stage, air, mut stock) }
         }
         if !here { continue }
         if g.left.is_empty() { w.show(g.key) } else { w.green.insert(0, move g) catch { _ => {} } }
@@ -140,7 +140,10 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
 }
 
 /// Whether there are shapes of tile `key` for the layer with number `serial`, or nothing to make them of.
-priv fn Stock.has(s: Stock, key: str, serial: u64) -> bool { if s.tiles.get_view(key) is .Some(shelf) { shelf.all.contains(serial) } else { false } }
+priv fn World.has_shapes(w: World, s: Stock, key: str, serial: u64) -> bool {
+    let .Some(t) = w.tiles.get_view(key) else { return false }
+    if s.tiles.get_view(t.edition) is .Some(shelf) { shelf.all.contains(serial) } else { false }
+}
 
 /// Has `stock` keep the shapes that `l` shows at `zoom` of what is laid out on `stage`.
 priv fn World.keep(w: World, l: bloodmap.style.Layer, zoom: f64, stage: Stage, air: Air, mut stock: Stock) needs { std.tasks.Tasks } {

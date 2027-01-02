@@ -1,8 +1,37 @@
 /// The tiles of one source as seen by the camera, falling back to coarser ones still loaded.
 namespace bloodmap.scene
 
-/// A loaded tile and the part of it to draw, as fractions of its side.
-pub struct Place { pub key: str, pub id: TileId, pub part: bloodmap.tile.Box2 }
+/// A loaded tile and the part of it to draw, as fractions of its side. `spot` is where the tile was among all there are when
+/// that was noted; see `World.spot_of`.
+pub struct Place { pub key: str, pub id: TileId, pub part: bloodmap.tile.Box2, spot: u64 = 0xffff_ffff }
+
+/// Where the tile of `p` is among those of `w`. A look at the place that was noted is much less work than finding it.
+fn World.spot_of(w: World, p: Place) -> Option<u64> {
+    let all = w.tiles.keys_view()
+    if p.spot < all.len() && all[p.spot] == p.key { .Some(p.spot) } else { w.tiles.index_of_opt(p.key) }
+}
+
+/// The tile of `p`.
+fn World.tile_of(w: World, p: Place) -> Option<view bloodmap.tile.Tile> from { w } {
+    let .Some(i) = w.spot_of(p) else { return .None }
+    std.slice.get(w.tiles.values_view(), i)
+}
+
+test "a tile is found at its place, and wherever else it has gone" {
+    let w = World.new(bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"sources":{},"layers":[]}"#))?)
+    for key in ["a", "b", "c"] { w.put(key.clone(), bloodmap.tile.Tile.new([bloodmap.tile.Layer.new(key, 4096.0)])) }
+    let places = [Place { key: key.clone(), id: TileId { z: 0, x: 0, y: 0 }, part: WHOLE } for key in ["a", "b", "c", "d"]]
+    for turn in 0..4 {
+        // Without a note, with a good one, and with one that is not true any more.
+        if turn == 2 { let _ = w.tiles.remove("a") }
+        if turn == 3 { w.put("a", bloodmap.tile.Tile.new([bloodmap.tile.Layer.new("a", 4096.0)])) }
+        for p in places {
+            let name = if w.tile_of(p) is .Some(t) { t.layers[0].name.clone() } else { "" }
+            assert name == (if w.tiles.contains(p.key) { p.key } else { "" })
+        }
+        if turn == 0 { for i in 0..places.len() { places[i].spot = w.spot_of(places[i]) ?? 99 } }
+    }
+}
 
 /// Whether the tile `key` of a source of `kind` is here.
 pub fn World.holds(w: World, kind: bloodmap.style.SourceKind, key: str) -> bool {
@@ -373,8 +402,9 @@ pub fn nearby(t: bloodmap.tile.Tile, at: u64, l: bloodmap.style.Layer, view: blo
     Near { ids: [i for i in ids if draws(l.kind, src.features[i.to_u64()].kind)], sifted: false }
 }
 
-/// One source layer of one tile, as a style layer shows it.
-pub struct Sheet { pub key: str, pub layer: u64, pub fit: Fit }
+/// One source layer of one tile, as a style layer shows it. `spot` is where that is among the tiles of the world.
+@derive(Copy)
+pub struct Sheet { spot: u64, pub layer: u64, pub fit: Fit }
 
 /// Everything style layer `l` draws from.
 pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet> { if shot.stage.laid_out(l.source) is .Some(all) { w.sheets_of(all, l, shot, (0.0, 0.0)) } else { w.sheets_of(w.places(l.source, shot.stage), l, shot, (0.0, 0.0)) } }
@@ -383,9 +413,10 @@ pub fn World.sheets(w: World, l: bloodmap.style.Layer, shot: Shot) -> Vec<Sheet>
 priv fn World.sheets_of(w: World, places: Vec<Place>, l: bloodmap.style.Layer, shot: Shot, by: (f64, f64)) -> Vec<Sheet> {
     let out: Vec<Sheet> = Vec.with_capacity(places.len())
     for p in places {
-        let .Some(tile) = w.tiles.get_view(p.key) else { continue }
+        let .Some(spot) = w.spot_of(p) else { continue }
+        let tile = w.tiles.values_view()[spot]
         let .Some(layer) = source_layer(tile, l.source_layer) else { continue }
-        out.push(Sheet { key: p.key.clone(), layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen).slid(by) })
+        out.push(Sheet { spot, layer, fit: Fit.new(p, tile.layers[layer].extent, shot.cam, shot.ground, shot.seen).slid(by) })
     }
     out
 }
@@ -398,7 +429,7 @@ pub fn World.plots(w: World, l: bloodmap.style.Layer, props: Props, prefix: str,
 
 /// What `l` draws of `s`, reaching `by` CSS pixels beyond the screen.
 pub fn World.picked(w: World, s: Sheet, l: bloodmap.style.Layer, shot: Shot, by: f64) -> Vec<u32> {
-    let .Some(t) = w.tiles.get_view(s.key) else { return [] }
+    let .Some(t) = w.tile_on(s) else { return [] }
     let found = nearby(t, s.layer, l, s.fit.view.grow(by / s.fit.unit), shot.cam.zoom)
     if found.sifted { return found.ids }
     let keep = keep_of(w, l, shot.cam)
@@ -407,6 +438,9 @@ pub fn World.picked(w: World, s: Sheet, l: bloodmap.style.Layer, shot: Shot, by:
 }
 
 /// The features of `s`.
-pub fn World.on(w: World, s: Sheet) -> view bloodmap.tile.Layer from { w } {
-    if w.tiles.get_view(s.key) is .Some(t) { t.layers[s.layer] } else { w.nowhere }
-}
+pub fn World.on(w: World, s: Sheet) -> view bloodmap.tile.Layer from { w } { if std.slice.get(w.tiles.values_view(), s.spot) is .Some(t) { t.layers[s.layer] } else { w.nowhere } }
+
+/// The tile that `s` is of, and its key.
+fn World.tile_on(w: World, s: Sheet) -> Option<view bloodmap.tile.Tile> from { w } { std.slice.get(w.tiles.values_view(), s.spot) }
+
+fn World.key_on(w: World, s: Sheet) -> str { w.tiles.keys_view()[s.spot].clone() }
