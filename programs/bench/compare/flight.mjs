@@ -1,18 +1,17 @@
 // Flies over ground that was not seen yet, with blood-map and MapLibre GL JS in Chrome on the GPU, and says how evenly
 // their pictures come:
 //
-//   node flight.mjs WEB [--runs 5] [--hz 120] [--late 40] [--window] [--keep bench/flight] [--out FILE.json]
+//   node flight.mjs WEB [--runs 5] [--hz 120] [--late 40] [--window] [--out FILE.json]
 //
 // WEB is a folder with the web package and `blood-map.wasm`, programs/embed/web after a build. Both are used as a page
 // would, `new BloodMap(...)` and `new Map(...)`, with OpenFreeMap's Liberty style.
 //
 // A server on this computer hands out everything, the code as well, each file `--late` milliseconds after it was asked
-// for. What it does not have it gets from OpenFreeMap, and keeps it in `--keep`. Runs in which that happened do not
-// count, so that the network has no say in the numbers. Every run begins with an empty cache.
+// for. What it does not have it gets from OpenFreeMap, about 50 MB in all, and keeps it until the end. Runs in which that
+// happened do not count, so that the network has no say in the numbers. Every run begins with an empty cache.
 //
 // Chrome without a window draws 60 times a second. With `--hz` both get a clock of ours instead of Chrome's, for screens
 // that are faster. `--window` shows a window, which has to stay in sight, and goes by the screen.
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http2 from 'node:http2'
 import os from 'node:os'
@@ -29,7 +28,6 @@ const { values: o, positionals: [web] } = parseArgs({
     hz: { type: 'string', default: '0' },
     late: { type: 'string', default: '40' },
     window: { type: 'boolean', default: false },
-    keep: { type: 'string', default: 'bench/flight' },
     out: { type: 'string', default: '' },
   },
 })
@@ -37,7 +35,6 @@ const hz = +o.hz, late = +o.late
 const FAR = 'https://tiles.openfreemap.org'
 const gljs = path.join(import.meta.dirname, 'node_modules/maplibre-gl/dist')
 const types = { '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css' }
-fs.mkdirSync(o.keep, { recursive: true })
 
 // Browsers only speak HTTP/2 over TLS. Without it they would fetch no more than six files at once.
 const secret = fs.mkdtempSync(path.join(os.tmpdir(), 'flight-'))
@@ -46,22 +43,20 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 const server = http2.createSecureServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) })
 fs.rmSync(secret, { recursive: true })
 
+const kept = new Map()
 let missed = 0
 /** What OpenFreeMap has at an address, with this server in place of it in what it says. */
 async function far(address) {
-  const at = path.join(o.keep, crypto.createHash('sha256').update(address).digest('hex'))
-  if (!fs.existsSync(`${at}.json`)) {
+  if (!kept.has(address)) {
     missed++
-    const r = await fetch(FAR + address)
-    const body = Buffer.from(await r.arrayBuffer())
+    const r = await fetch(`${FAR}/${address.split('/').map((part) => encodeURIComponent(decodeURIComponent(part))).join('/')}`)
     // There is nothing at some addresses, as over the open sea. Anything else that goes wrong may be right the next time.
-    if (!r.ok && r.status !== 404 && r.status !== 204) throw new Error(`${FAR}${address}: HTTP ${r.status}`)
-    fs.writeFileSync(at, body)
-    fs.writeFileSync(`${at}.json`, JSON.stringify({ address, status: r.status, type: r.headers.get('content-type') ?? '' }))
+    if (!r.ok && r.status !== 404) throw new Error(`${address}: HTTP ${r.status}`)
+    const type = r.headers.get('content-type') ?? ''
+    const body = Buffer.from(await r.arrayBuffer())
+    kept.set(address, [r.status, type, type.includes('json') ? String(body).replaceAll(FAR, `${here}/far`) : body])
   }
-  const { status, type } = JSON.parse(fs.readFileSync(`${at}.json`))
-  const body = fs.readFileSync(at)
-  return [status, type, type.includes('json') ? String(body).replaceAll(FAR, `${here}/far`) : body]
+  return kept.get(address)
 }
 
 /** Has `requestAnimationFrame` go by a clock that ticks `hz` times a second. */
@@ -86,7 +81,7 @@ const clock = (hz) => `{
 
 async function answer(address) {
   if (address === '/') return [200, 'text/html', '<!doctype html><link rel="stylesheet" href="/gljs/maplibre-gl.css"><body style="margin:0"><div id="map" style="width:1280px;height:800px">']
-  if (address.startsWith('/far/')) return far(address.slice(4))
+  if (address.startsWith('/far/')) return far(address.slice(5))
   const at = address.startsWith('/web/') ? fileOf(web, address.slice(5)) : fileOf(gljs, address.slice(6))
   if (!fs.existsSync(at)) return [404, 'text/plain', '']
   const body = fs.readFileSync(at)
@@ -102,7 +97,7 @@ server.on('request', (ask, reply) => {
       reply.end(body)
     }, late))
 })
-await new Promise((ok) => server.listen(0, ok))
+await new Promise((ok) => server.listen(0, 'localhost', ok))
 const here = `https://localhost:${server.address().port}`
 
 const browser = await chromium.launch({ channel: 'chrome', headless: !o.window, args: ['--enable-gpu', '--ignore-gpu-blocklist', '--window-size=1300,900'] })
