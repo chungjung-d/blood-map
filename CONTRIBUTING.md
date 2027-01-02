@@ -98,7 +98,8 @@ bindings/c/try.sh library tried
 BLOODMAP_LIBRARY=$(ls "$PWD"/library/lib/*bloodmap.*) PYTHONPATH=bindings/python python3 -m unittest discover bindings/python/tests
 ```
 
-With the program in `BLOODMAP_PROGRAM` the last one compares pictures with it.
+With the program in `BLOODMAP_PROGRAM` the last one compares pictures with it. `go test ./...` in `bindings/go` takes the same
+two variables.
 
 Changes to what is drawn should not make the comparison with the reference worse:
 
@@ -191,6 +192,12 @@ git tag -a v1.2.3 --cleanup=whitespace -F notes.md    # the first line is the ti
 git push origin v1.2.3
 ```
 
-`.github/workflows/release.yml` then builds the programs for macOS, Linux and Windows, the library for other languages, the
+The module for Go has a tag of its own on the same commit, for which nothing is built. Once the release is there:
+
+```sh
+git tag bindings/go/v1.2.3 v1.2.3^{} && git push origin bindings/go/v1.2.3
+```
+
+`.github/workflows/release.yml` builds the programs for macOS, Linux and Windows, the library for other languages, the
 wheels for Python and the package for npm, tries them, and attaches them to the release. Pull requests that touch any of that
 do the same, without the release.

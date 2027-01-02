@@ -138,6 +138,17 @@ map.render().save("seoul.png")
 
 [docs/python.md](docs/python.md) has the rest: data of your own, what is at a point, keys, caches and servers.
 
+### In Go
+
+The same for Go, with pictures as `image.Image`, `context` and an `http.Client` of your own. The module calls the library below,
+which has to be downloaded beside it:
+
+```go
+m, err := bloodmap.Open(ctx, "https://tiles.openfreemap.org/styles/liberty", bloodmap.Options{Width: 800, Height: 600})
+```
+
+[docs/go.md](docs/go.md) has how.
+
 ### From other languages
 
 The same releases have the library itself, `libbloodmap`, for any language that can call C. [docs/library.md](docs/library.md)

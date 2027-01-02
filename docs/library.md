@@ -1,8 +1,8 @@
 # The library
 
 blood-map as a shared library, for programs in other languages that make pictures of maps. It draws on the processor and
-needs no graphics card, no driver and no display. This page is for who calls it from C, or writes a binding. For Python there
-is [one](python.md).
+needs no graphics card, no driver and no display. This page is for who calls it from C, or writes a binding. There are
+bindings for [Python](python.md) and [Go](go.md).
 
 ## Get it
 
@@ -55,6 +55,9 @@ The library opens no files and no connections. It says what it needs, and the pr
    together with the status of HTTP: 200, 404, or 0 for no answer. Then `map_take` works it into the map, one thing each
    time, until it answers 0.
 3. What is asked for depends on what has come, so go on with 2 until `map_asks` names nothing and nothing is being fetched.
+   What came with 0, 408, 429 or from 500 on is named again later: when the `now` of `map_asks` is a second or more, and longer
+   every time, after the `now` of a call since that was handed over and worked in. So also when you give up waiting, hand over 0
+   for the rest, call `map_take`, and ask once more. Otherwise the next picture lacks it, and nothing says so.
 4. `map_draw` draws into memory of yours: red, green, blue and alpha, a byte each, from the top left.
 5. `map_free`.
 

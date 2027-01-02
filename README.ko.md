@@ -138,6 +138,17 @@ map.render().save("seoul.png")
 
 내 데이터 얹기, 한 지점에 무엇이 있는지 묻기, 키와 캐시, 서버에서 쓰는 법은 [docs/python.md](docs/python.md)(영어)에 있습니다.
 
+### Go에서
+
+Go에서도 똑같이 됩니다. 그림은 `image.Image`로 나오고 `context`와 직접 만든 `http.Client`를 넘길 수 있습니다. 모듈이 아래
+라이브러리를 부르므로 라이브러리는 따로 받아야 합니다.
+
+```go
+m, err := bloodmap.Open(ctx, "https://tiles.openfreemap.org/styles/liberty", bloodmap.Options{Width: 800, Height: 600})
+```
+
+쓰는 법은 [docs/go.md](docs/go.md)(영어)에 있습니다.
+
 ### 다른 언어에서
 
 같은 릴리스에 `libbloodmap` 라이브러리도 들어 있어서, C를 부를 수 있는 언어라면 어디서든 쓸 수 있습니다. 쓰는 법은
