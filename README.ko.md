@@ -306,8 +306,7 @@ Swift와 Java에서 쓰는 법은 [`BloodMapView.swift`](programs/embed/ios/Bloo
 파일도 됩니다.
 
 ```sh
-# 웹 페이지. WebAssembly에는 LLVM의 wasm-ld가 필요합니다.
-blood build --release bloodmap.embed --target wasm32-unknown-unknown --emit cdylib -o programs/embed/web/blood-map.wasm
+programs/embed/web/build.sh                       # 웹 페이지의 WebAssembly. LLVM의 wasm-ld가 필요합니다
 python3 -m http.server -d programs/embed/web      # http://localhost:8000 을 엽니다
 
 programs/embed/ios/build.sh                       # 아이폰 시뮬레이터용 앱. Xcode가 필요합니다

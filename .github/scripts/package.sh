@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs the web view for npm into the directory $1, and tries the package in an empty project.
-# programs/embed/web/blood-map.wasm has to be built before.
+# programs/embed/web/build.sh has to have been run before.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p "$1"
