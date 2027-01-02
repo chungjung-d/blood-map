@@ -126,9 +126,12 @@ priv fn becomes(want: Kind, got: Kind) -> bool {
 priv fn uses(j: std.json.Value, name: str) -> bool {
     if !j.is_array() || head_of(j) == "literal" { return false }
     if head_of(j) == name { return true }
-    for i in 1..j.len() { if j.at_view(i) is .Some(v) { if uses(v, name) { return true } } }
+    for i in 1..j.len() { if !is_label(j, i) && j.at_view(i) is .Some(v) { if uses(v, name) { return true } } }
     false
 }
+
+/// Whether part `i` of `j` is what a `match` compares with. Lists there look like calls and are none.
+priv fn is_label(j: std.json.Value, i: u64) -> bool { head_of(j) == "match" && i >= 2 && i % 2 == 0 && i + 1 < j.len() }
 
 /// How many curves over the zoom there are: more than one, or one in the wrong place, is a mistake.
 priv fn curve_in(j: std.json.Value) -> u64 fails { Flaw } {
@@ -147,6 +150,7 @@ priv fn curve_in(j: std.json.Value) -> u64 fails { Flaw } {
     let found: u64 = if own { 1 } else { 0 }
     let taken = own
     for i in 1..n {
+        if is_label(j, i) { continue }
         let .Some(part) = j.at_view(i) else { continue }
         let inner = curve_in(part)?
         if inner == 0 { continue }
@@ -652,6 +656,7 @@ test "mistakes in expressions are named" {
         r#"["case", ["all", ["has", "x"], [">", ["get", "x"], 3]], ["concat", "a", ["get", "x"]], "b"]"#
         r#"["let", "x", ["to-number", ["get", "x"]], ["+", ["var", "x"], 1]]"#
         r#"["step", ["zoom"], ["literal", [1, 2]], 5, ["literal", [3, 4]]]"#
+        r#"["match", ["get", "class"], ["pitch", "stadium"], 1, ["zoom", "step"], 2, 3]"#
     ] { assert said(good) == "fine" }
     assert said(r#"["==", ["string", ["get", "x"]], 1]"#) == "cannot compare string and number"
     assert said(r#"["match", ["get", "x"], "a", 1, "a", 2, 3]"#).contains("different")

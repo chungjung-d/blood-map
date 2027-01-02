@@ -308,8 +308,6 @@ pub struct Desk {
     margin: f64
     /// Where on a line: only in its middle?
     centred: bool
-    /// Labels stay inside the tile they come from.
-    fenced: bool
     /// How many CSS pixels beside the screen symbols may stand.
     beside: f64
     text_over: Overlap
@@ -445,7 +443,6 @@ fn World.desk(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Desk {
         finest: if w.source(l.source) is .Some(s) { std.num.max(s.finest, if s.kind is .GeoJson { 0 } else { s.max_zoom }).to_f64() } else { 0.0 },
         margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 },
         centred: placement == "line-center",
-        fenced: props.flag("symbol-avoid-edges", false, 0, w.nowhere),
         beside: BESIDE + 1.5 * translated(props, w.nowhere) + 1.5 * offset_of(props, w.nowhere) * props.num("text-size", 16.0, 0, w.nowhere),
         text_over: overlap_of(props, "text", w.nowhere),
         icon_over: overlap_of(props, "icon", w.nowhere),
@@ -484,8 +481,6 @@ pub struct Ready {
     halo_ink: bloodmap.color.Rgba
     halo: f64
     blur: f64
-    /// The tile it must stay in: device pixels to tile units, and the tile.
-    fence: Option<(bloodmap.gfx.Mat3, bloodmap.tile.Box2)>
 }
 
 /// Works out one symbol, or `.None` when it has nothing to show or nowhere to go. `known` is its phrase if that is in the
@@ -559,7 +554,6 @@ priv fn ready(w: World, d: Desk, wish: Wish, known: u32, line: Option<Vec<bloodm
         // Distance fields reach no further.
         halo: std.f64.min(print.halo.at(cam.zoom, f, src), size / 4.0),
         blur: print.blur.at(cam.zoom, f, src),
-        fence: if d.fenced { .Some((fit.mat.inverse(), bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })) } else { .None },
     })
 }
 
@@ -571,7 +565,7 @@ const SYMBOLS: u64 = 64
 priv enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, desk: Desk, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
 
 /// Whether everything in the layer is shown no matter what it overlaps, and where it is is no matter either.
-priv fn is_loose(d: Desk) -> bool { !d.on_line && !d.fenced && !d.props.has("text-variable-anchor") && !d.props.has("text-variable-anchor-offset") && (!d.props.has("icon-image") || d.icon_over is .Always) && (!d.props.has("text-field") || d.text_over is .Always) }
+priv fn is_loose(d: Desk) -> bool { !d.on_line && !d.props.has("text-variable-anchor") && !d.props.has("text-variable-anchor-offset") && (!d.props.has("icon-image") || d.icon_over is .Always) && (!d.props.has("text-field") || d.text_over is .Always) }
 
 /// Which symbols of a layer cover which.
 priv fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
