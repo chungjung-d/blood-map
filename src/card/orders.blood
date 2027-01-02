@@ -38,6 +38,9 @@ pub const ORDER_BACK: u32 = 13
 /// drawn gets higher or lower, the first row of the strip, counted from the bottom, and how many there are. They are drawn
 /// at the top of something `w4` rows high.
 pub const ORDER_STRIP: u32 = 14
+/// Puts the samples of every pixel together. What comes after is smooth by itself and needs no more than one, and nothing
+/// of it is nearer or farther, marked or counted, or makes a picture of its own.
+pub const ORDER_PLAIN: u32 = 15
 
 /// How many times four numbers every shape has of its own.
 pub const OWN: u64 = 6
@@ -99,6 +102,8 @@ pub const LAYOUT_LETTERS: u32 = 9
 pub const LAYOUT_WIDE_FILL: u32 = 10
 pub const LAYOUT_WIDE_LINE: u32 = 11
 pub const LAYOUT_WIDE_WALL: u32 = 12
+/// Points that something round is drawn around, three words each: across, down and the feature.
+pub const LAYOUT_SPOTS: u32 = 13
 
 pub const TABLE_WIDTH: u64 = 1024
 pub const SHEET: u64 = 2048
@@ -143,6 +148,45 @@ pub fn Orders.here(o: Orders) -> u32 { o.floats.len().to_u32() }
 
 pub fn Orders.tell(mut o: Orders, all: [u32]) { for w in all { o.words.push(w) } }
 
+/// How many words there are to order `w`, with itself.
+fn length_of(w: u32) -> u64 {
+    match w {
+        ORDER_PLAIN | ORDER_BEGIN | ORDER_BACK => 1
+        ORDER_SET | ORDER_BIND => 3
+        ORDER_END | ORDER_DRAW => 4
+        ORDER_PART | ORDER_ASIDE => 5
+        _ => 2
+    }
+}
+
+/// Programs whose shapes are larger than what is seen of them, which fades out before they end.
+priv fn is_smooth(program: u32) -> bool { program == PROGRAM_LINE || program == PROGRAM_MARK || program == PROGRAM_DOT || program == PROGRAM_SPOT }
+
+/// Notes from where on one sample to a pixel is enough, which is much less work for the card.
+fn Orders.plain(mut o: Orders) {
+    let (i, from, program, state) = (0u64, 0u64, 0u32, 0u32)
+    let more = false
+    while i < o.words.len() {
+        let w = o.words[i]
+        let at = i
+        i += length_of(w)
+        match w {
+            ORDER_USE => program = o.words[at + 1]
+            ORDER_STATE => state = o.words[at + 1]
+            ORDER_CLEAR | ORDER_SET | ORDER_BIND | ORDER_DROP => ()
+            _ => {
+                more = (w == ORDER_DRAW || w == ORDER_PART) && state | STATE_BLEND == STATE_BLEND && is_smooth(program)
+                if !more { from = i }
+            }
+        }
+    }
+    if !more { return }
+    let rest = o.words.view_of()[from..].to_vec()
+    o.words.truncate(from)
+    o.words.push(ORDER_PLAIN)
+    o.words.append_move(rest)
+}
+
 /// A picture to keep as `id`.
 pub fn picture_load(id: u32, width: u64, height: u64, move px: Vec<u32>) -> Load { Load { id, layout: LAYOUT_PICTURE, words: move px, w: width.to_u32(), h: height.to_u32() } }
 
@@ -152,3 +196,30 @@ pub fn packed_at(x: f64, y: f64) -> u32 { half(x) | (half(y) << 16) }
 
 @inline
 priv fn half(v: f64) -> u32 { std.f64.clamp(std.f64.round(v), -32768.0, 32767.0).to_i32().to_u32() & 0xffff }
+
+/// Where the order for one sample to a pixel comes in a picture of `parts`, and whether the others stay as they are: `c`
+/// clears it, `d` draws dots, `a` areas, `o` lines on no pixel twice, and dots between `(` and `)` are a picture of their own.
+priv fn split(parts: str) -> (Option<u64>, bool) {
+    let o = Orders.new()
+    for p in parts.chars() {
+        match p {
+            'c' => o.tell([ORDER_CLEAR, 0])
+            'd' => o.tell([ORDER_USE, PROGRAM_SPOT, ORDER_STATE, STATE_BLEND, ORDER_SET, 0, 11, ORDER_DRAW, 1, 2, 44])
+            'a' => o.tell([ORDER_USE, PROGRAM_FILL, ORDER_STATE, STATE_BLEND, ORDER_DRAW, 3, 0, 0])
+            'o' => o.tell([ORDER_USE, PROGRAM_LINE, ORDER_STATE, STATE_BLEND | STATE_ONCE, ORDER_DRAW, 4, 0, 0])
+            '(' => o.tell([ORDER_BEGIN])
+            _ => o.tell([ORDER_END, 5, 0, 0])
+        }
+    }
+    let all = o.words.clone()
+    o.plain()
+    let at = o.words.find_index({ w => w == ORDER_PLAIN })
+    if at is .Some(i) { let _ = o.words.remove(i) ?? 0 }
+    (at, o.words == all)
+}
+
+test "what comes last and is smooth by itself is drawn with one sample to a pixel" {
+    // All of it, or what comes after the areas or the other picture.
+    for (parts, at) in [("cdd", 0u64), ("cad", 10), ("cad(d)dd", 37)] { assert split(parts) == (.Some(at), true) }
+    for parts in ["c", "cda", "co", "c(d)"] { assert split(parts) == (.None, true) }
+}

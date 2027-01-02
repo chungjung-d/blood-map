@@ -114,6 +114,7 @@ pub fn Press.finish(mut p: Press, mut out: Orders) {
     let stale: Vec<u64> = [k for (k, v) in p.palettes.entries() if !v.used]
     for k in stale { if p.palettes.remove(k) is .Some(v) { out.tell([ORDER_DROP, v.id]) } }
     p.palettes.for_each_mut { _, v => v.used = false }
+    out.plain()
 }
 
 /// Moves what `l` holds on to the card.

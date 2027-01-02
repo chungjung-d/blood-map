@@ -271,13 +271,7 @@ priv fn Orders.again(mut o: Orders, words: Vec<u32>, seen: (f64, f64), height: f
     // numbers, the state, and the slots.
     let wait = [NOTHING; 7]
     while i < words.len() {
-        let n: u64 = match words[i] {
-            ORDER_END | ORDER_DRAW => 4
-            ORDER_SET | ORDER_BIND => 3
-            ORDER_PART | ORDER_ASIDE => 5
-            ORDER_BEGIN | ORDER_BACK => 1
-            _ => 2
-        }
+        let n = length_of(words[i])
         let at = i
         i += n
         match words[at] {

@@ -246,7 +246,7 @@ void main() {
 }
 "#
 
-priv const DOT_FRAGMENT: str = r#"
+const DOT_FRAGMENT: str = r#"
 in vec2 at;
 flat in vec4 size;
 flat in vec4 tint;
@@ -254,7 +254,6 @@ flat in vec4 edge;
 void main() {
     float r = length(at);
     float full = smoothstep(0.0, 1.0, (size.x + size.y - r) * size.z);
-    if (full <= 0.0) discard;
     float mid = size.y > 0.0 ? smoothstep(0.0, 1.0, (size.x - r) * size.z) : 1.0;
     vec4 c = mix(edge, tint, mid);
     ink = vec4(c.rgb, 1.0) * (c.a * full);

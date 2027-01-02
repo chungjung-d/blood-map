@@ -191,6 +191,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
         .Fill => "fill"
         .Line => "line"
         .Extrusion => "fill-extrusion"
+        .Circle => "circle"
         _ => return false
     }
     let props = Props.new(l, w.moment(shot.cam), w.nowhere)
@@ -208,6 +209,7 @@ priv fn World.order_layer(w: World, l: bloodmap.style.Layer, shot: Shot, mut lay
     let done = match l.kind {
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
         .Line => order_line(w, l, props, shot, mut stock, mut out)
+        .Circle => order_circle(w, l, props, shot, mut stock, mut out)
         _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
     }
     if whole { stock.press.close(mut out) }
@@ -222,6 +224,7 @@ fn World.keep_shapes(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: S
     let _ = match l.kind {
         .Fill => order_fill(w, l, props, shot, mut stock, mut out)
         .Line => order_line(w, l, props, shot, mut stock, mut out)
+        .Circle => order_circle(w, l, props, shot, mut stock, mut out)
         _ => order_extrusion(w, l, props, shot, mut layers, mut stock, mut out)
     }
 }
@@ -230,7 +233,7 @@ fn World.keep_shapes(w: World, l: bloodmap.style.Layer, shot: Shot, mut stock: S
 const SETTINGS: u32 = 11
 
 /// The air, which comes after the eight fours of each program. Things `above` the haze fade by themselves.
-priv fn order_air(a: Air, above: bool, at: u32, mut out: bloodmap.card.Orders) {
+fn order_air(a: Air, above: bool, at: u32, mut out: bloodmap.card.Orders) {
     while out.floats.len() < at.to_u64() + 32 { out.floats.push(0.0) }
     out.four(a.fog.r, a.fog.g, a.fog.b, a.haze)
     out.four(a.horizon.r, a.horizon.g, a.horizon.b, a.start)
@@ -239,11 +242,11 @@ priv fn order_air(a: Air, above: bool, at: u32, mut out: bloodmap.card.Orders) {
 
 /// A piece of the card's shapes on its way to the screen.
 @derive(Copy)
-priv struct Piece { kept: Kept, own: u32 }
+struct Piece { kept: Kept, own: u32 }
 
 /// Where the shapes of `s` are on the screen. With `per`, which is how many CSS pixels wide the world is that pictures on
 /// the ground are sized for, also where they are on those.
-priv fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.card.Orders) -> u32 {
+fn own_part(s: Sheet, r: Ruler, shot: Shot, per: f64, mut out: bloodmap.card.Orders) -> u32 {
     let at = out.here()
     let size = if r.wide > 0.0 { 1.0 / r.wide } else { 1.0 }
     // Near the middle of the view numbers are small, which keeps them exact.
@@ -288,7 +291,7 @@ priv fn World.all_of(w: World, s: Sheet, l: bloodmap.style.Layer, props: Props, 
 priv fn src_box(src: bloodmap.tile.Layer) -> bloodmap.tile.Box2 { bloodmap.tile.Box2 { x0: -src.extent, y0: -src.extent, x1: src.extent * 2.0, y1: src.extent * 2.0 } }
 
 /// How the features of a layer look: what of it there is a table for, and what that was made for.
-priv struct Looks {
+struct Looks {
     prefix: str
     /// Whether there is a table at all.
     tabled: bool
@@ -297,11 +300,11 @@ priv struct Looks {
 }
 
 /// `keys` are the properties that the table of `l` is made of.
-priv fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
+fn World.looks_of(w: World, l: bloodmap.style.Layer, prefix: str, tabled: bool, keys: Vec<str>, shot: Shot) -> Looks { Looks { prefix: prefix.clone(), tabled, zoom: shot.cam.zoom, worn: w.worn(l, keys, shot.cam) } }
 
 /// What the card keeps of `s` for `l`. `shape` makes what is new of the features it is given, and `wear` their table, which
 /// goes with the shape of that number.
-priv fn World.kept(
+fn World.kept(
     w: World,
     s: Sheet,
     l: bloodmap.style.Layer,
@@ -357,7 +360,7 @@ priv fn World.kept(
 }
 
 /// Adds `made` unless it is empty, in which case nothing has its number.
-priv fn give(move made: bloodmap.card.Load, mut out: bloodmap.card.Orders) -> u32 {
+fn give(move made: bloodmap.card.Load, mut out: bloodmap.card.Orders) -> u32 {
     if made.words.is_empty() { return 0 }
     let id = made.id
     out.loads.push(move made)
@@ -365,14 +368,14 @@ priv fn give(move made: bloodmap.card.Load, mut out: bloodmap.card.Orders) -> u3
 }
 
 /// The number that a new shape in place of `old` gets.
-priv fn Stock.again(mut s: Stock, old: u32) -> u32 { if old > 0 { old } else { s.press.number() } }
+fn Stock.again(mut s: Stock, old: u32) -> u32 { if old > 0 { old } else { s.press.number() } }
 
 priv fn put_ink(mut floats: Vec<f32>, c: bloodmap.color.Rgba) { for v in [c.r * c.a, c.g * c.a, c.b * c.a, c.a] { floats.push(v.to_f32()) } }
 
-priv fn put_four(mut floats: Vec<f32>, a: f64, b: f64, c: f64, d: f64) { for v in [a, b, c, d] { floats.push(v.to_f32()) } }
+fn put_four(mut floats: Vec<f32>, a: f64, b: f64, c: f64, d: f64) { for v in [a, b, c, d] { floats.push(v.to_f32()) } }
 
 /// Whether the data of `l` comes in one piece.
-priv fn World.is_whole(w: World, l: bloodmap.style.Layer) -> bool { if w.source(l.source) is .Some(s) { s.kind is .GeoJson } else { false } }
+fn World.is_whole(w: World, l: bloodmap.style.Layer) -> bool { if w.source(l.source) is .Some(s) { s.kind is .GeoJson } else { false } }
 
 /// Icon `i` for a table: where it is, its texels to a CSS pixel, and whether it is a shape to fill with colour.
 priv fn put_icon(mut floats: Vec<f32>, i: Option<Icon>) {

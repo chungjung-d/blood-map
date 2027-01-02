@@ -113,6 +113,18 @@ pub fn Index.find(ix: Index, all: Vec<Feature>, view: Box2) -> Vec<u32> {
     out
 }
 
+/// About how many of the indexed features have boxes that meet `view`, without looking at any of them.
+priv fn Index.count(ix: Index, level: u64, at: u64, view: Box2) -> u64 {
+    let b = ix.levels[level][at]
+    if !view.meets(b) { return 0 }
+    let span: u64 = FANOUT
+    for _ in 0..level { span *= FANOUT }
+    if level == 0 || holds(view, b) { return std.num.min((at + 1) * span, ix.ids.len()) - at * span }
+    let out: u64 = 0
+    for i in at * FANOUT..std.num.min((at + 1) * FANOUT, ix.levels[level - 1].len()) { out += ix.count(level - 1, i, view) }
+    out
+}
+
 /// Layers with fewer features than this are quicker to scan.
 const SMALL: u64 = 256
 
@@ -134,6 +146,15 @@ pub fn Layer.near(l: Layer, view: Box2, zoom: f64) -> Vec<u32> {
     if l.spans.is_empty() { found } else { [i for i in found if l.shows(i.to_u64(), z)] }
 }
 
+/// About what share of the features to draw at `zoom` are near `view`. Where there are few that is taken to be all.
+pub fn Layer.share(l: Layer, view: Box2, zoom: f64) -> f64 {
+    if l.levels.is_empty() { return 1.0 }
+    let z = std.f64.max(zoom, 0.0).to_u64()
+    let ix = l.levels[l.levels.find_index({ x => z < x.until }) ?? (l.levels.len() - 1)]
+    if ix.ids.is_empty() { return 1.0 }
+    ix.count(ix.levels.len() - 1, 0, view).to_f64() / ix.ids.len().to_f64()
+}
+
 test "the index finds exactly what a scan finds" {
     let l = Layer.new("", 4096.0)
     let x = 1.0
@@ -153,5 +174,9 @@ test "the index finds exactly what a scan finds" {
     let slow = [l.near(v, 0.0) for v in views]
     l.build_index()
     assert !l.levels.is_empty()
-    for i in 0..views.len() { assert l.near(views[i], 3.0) == slow[i] }
+    for i in 0..views.len() {
+        assert l.near(views[i], 3.0) == slow[i]
+        // How many that are is known about as well without a look at them.
+        assert std.f64.abs(l.share(views[i], 3.0) - slow[i].len().to_f64() / 3000.0) < 0.05
+    }
 }

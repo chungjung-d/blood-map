@@ -138,10 +138,10 @@ priv fn steps(v: f64) -> u32 { std.f64.clamp(std.f64.round(v), -2147483648.0, 21
 
 /// A position as one word or two.
 @inline
-priv fn Ruler.at(r: Ruler, q: bloodmap.tile.Pt) -> (u32, u32) { if r.wide > 0.0 { (steps(q.x * r.wide), steps(q.y * r.wide)) } else { (bloodmap.card.packed_at(q.x, q.y), 0) } }
+fn Ruler.at(r: Ruler, q: bloodmap.tile.Pt) -> (u32, u32) { if r.wide > 0.0 { (steps(q.x * r.wide), steps(q.y * r.wide)) } else { (bloodmap.card.packed_at(q.x, q.y), 0) } }
 
 @inline
-priv fn Ruler.put(r: Ruler, p: (u32, u32), mut words: Vec<u32>) {
+fn Ruler.put(r: Ruler, p: (u32, u32), mut words: Vec<u32>) {
     words.push(p.0)
     if r.wide > 0.0 { words.push(p.1) }
 }
