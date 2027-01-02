@@ -74,10 +74,20 @@ priv fn screen_ring(shot: Shot, mut list: bloodmap.gfx.List) {
 /// How many CSS pixels `key` (a `*-translate`) moves things, east and south on the ground. By default it turns with the
 /// map; otherwise it means to the right and down on the screen.
 pub fn slide_of(w: World, props: Props, key: str, cam: Camera) -> (f64, f64) {
-    let (x, y) = props.pair(key, 0, w.nowhere)
-    if (x == 0.0 && y == 0.0) || props.text("$key-anchor", "map", 0, w.nowhere) != "viewport" { return (x, y) }
+    let (by, slips) = slide_by(props, key, w.nowhere)
+    if slips { turned_by(by, cam) } else { by }
+}
+
+/// What `key` says, and whether that is about the screen.
+fn slide_by(props: Props, key: str, nowhere: bloodmap.tile.Layer) -> ((f64, f64), bool) {
+    let (x, y) = props.pair(key, 0, nowhere)
+    ((x, y), !(x == 0.0 && y == 0.0) && props.text("$key-anchor", "map", 0, nowhere) == "viewport")
+}
+
+/// What is `by` to the right and down on the screen, east and south on a map that is turned like for `cam`.
+fn turned_by(by: (f64, f64), cam: Camera) -> (f64, f64) {
     let (sin, cos) = std.f64.sin_cos(cam.bearing * std.f64.PI / 180.0)
-    (x * cos - y * sin, x * sin + y * cos)
+    (by.0 * cos - by.1 * sin, by.0 * sin + by.1 * cos)
 }
 
 /// Device pixels to texels of a pattern that is fixed to the ground and `ratio` texels per CSS pixel.

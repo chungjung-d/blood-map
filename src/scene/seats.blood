@@ -76,7 +76,7 @@ fn World.basis(w: World, on: Stage, layers: Vec<u64>) -> Basis {
     for i in layers {
         let l = w.style.layers[i]
         out.layers.push((l.serial, w.reading(l, on.cam)))
-        if !out.places.contains(l.source) { out.places.insert(l.source.clone(), in_turn(w.places(l.source, on))) }
+        if !out.places.contains(l.source) { out.places.insert(l.source.clone(), on.in_turn(l.source).to_owned()) }
     }
     out
 }
@@ -92,7 +92,7 @@ fn World.is_as_before(w: World, s: Basis, on: Stage, layers: Vec<u64>, part: boo
     let same = true
     s.places.for_each { source, all =>
         if same {
-            let now = in_turn(w.places(source, on))
+            let now = on.in_turn(source)
             if (!part && now.len() != all.len()) || !are_among(now, all) || w.has_news(source, now, s.since) { same = false }
         }
     }
@@ -123,7 +123,7 @@ priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
     let src = tile.layers[seat.origin.1.to_u64()]
     let f = seat.origin.2.to_u64()
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
-    let up = d.height.at(d.cam.zoom, f, src)
+    let up = d.how.height.at(d.cam.zoom, f, src)
     let anchors: Vec<Anchor> = []
     for s in seat.stands {
         let found: Option<Anchor> = .None
@@ -147,12 +147,12 @@ fn World.keep_labels(w: World, shot: Shot, layers: Vec<u64>, s: Seats) -> Map<u6
     let order: Vec<u64> = [k for k in 0..layers.len()]
     let all = std.tasks.par_map_dynamic(order.view_of(), 1, { k =>
         let l = w.style.layers[layers[k]]
-        let own = w.look_anew(l, shot.cam)
-        let d = w.desk(l, w.look(l, shot.cam) ?? own, shot.stage, shot.air)
+        let own = w.guise_anew(l, shot.cam)
+        let d = w.desk(l, w.guise(l, shot.cam) ?? own, shot.stage, shot.air)
         let .Some(seats) = s.of[k] else { return match move w.prepare(l, d, .None, false, true) { .Placed { ink, .. } => ink, _ => Inked.new() } }
         let some: Vec<Ready> = Vec.with_capacity(seats.len())
         for seat in seats { if move reseated(w, d, seat) is .Some(r) { some.push(move r) } }
-        let order = order_of(d, w.nowhere)
+        let order = d.how.order
         let ink = Inked.new()
         settle(w, some, [], d, order, mut Rulings.new(false), mut Taken.new(1.0, 1.0, 0.0), mut ink)
         if order is .Down { (move ink).downwards(shot.height) } else { ink }

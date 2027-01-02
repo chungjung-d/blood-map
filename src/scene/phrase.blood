@@ -86,7 +86,7 @@ priv fn World.tidy_book(mut w: World) {
 }
 
 /// Whether property `key` has a say in phrases. Sizes only matter to some, and these know which one they are made for.
-priv fn is_wording(key: str) -> bool {
+fn is_wording(key: str) -> bool {
     match key {
         "icon-image" => true
         "text-rotate" | "text-overlap" | "text-optional" | "text-max-angle" => false
@@ -95,25 +95,16 @@ priv fn is_wording(key: str) -> bool {
 }
 
 /// What phrases of `l` are worked out for now.
-fn World.reading(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading { w.reading_of(l, cam, { k => is_wording(k) }) }
+fn World.reading(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading { w.reading_by(if w.known_of(l) is .Some(k) { k.words } else { heed_of(l, { k => is_wording(k) }) }, l, cam) }
 
-/// The same for those properties that `counts`.
-fn World.reading_of(w: World, l: bloodmap.style.Layer, cam: Camera, counts: str -> bool) -> Reading {
-    let (zoomed, turned, told) = (false, false, false)
-    l.props.for_each { k, e =>
-        if counts(k) {
-            let (z, t) = e.reads_view()
-            zoomed = zoomed || z
-            turned = turned || t
-            told = told || e.reads_state()
-        }
-    }
+/// The same for properties that go by `h`.
+fn World.reading_by(w: World, h: Heed, l: bloodmap.style.Layer, cam: Camera) -> Reading {
     Reading {
         changes: l.changes
-        zoom: if zoomed { std.f64.floor(cam.zoom) } else { 0.0 }
-        pitch: if turned { cam.pitch } else { 0.0 }
-        bearing: if turned { cam.bearing } else { 0.0 }
-        said: if told { w.said } else { 0 }
+        zoom: if h.zoomed { std.f64.floor(cam.zoom) } else { 0.0 }
+        pitch: if h.turned { cam.pitch } else { 0.0 }
+        bearing: if h.turned { cam.bearing } else { 0.0 }
+        said: if h.told { w.said } else { 0 }
         icons: if w.sprite is .Some(s) { w.assets.textures[s].edition } else { 0 }
         local: w.local
     }
@@ -143,7 +134,7 @@ fn World.known(w: World, d: Desk, wanted: Vec<Wish>) -> Vec<u32> {
                 let .Some(n): Option<u32> = page.of.get_cloned(wanted[i].feature) else { continue }
                 let p = w.book.all[n.to_u64() - 1]
                 if p.lacking && p.letters != w.letters_edition { continue }
-                if p.size is .Some(s) { if s != d.print.size_of(d.cam.zoom, wanted[i].feature.to_u64(), tile.layers[wanted[i].layer.to_u64()]) { continue } }
+                if p.size is .Some(s) { if s != d.how.print.size_of(d.cam.zoom, wanted[i].feature.to_u64(), tile.layers[wanted[i].layer.to_u64()]) { continue } }
                 out[i] = n
             }
         } }
@@ -159,17 +150,17 @@ fn World.phrase(w: World, d: Desk, f: u64, src: bloodmap.tile.Layer) -> Phrase {
     out.speaks = true
     out.letters = w.letters_edition
     if !words.parts.is_empty() {
-        let size = d.print.size_of(d.cam.zoom, f, src)
+        let size = d.how.print.size_of(d.cam.zoom, f, src)
         if w.spell(words, size, mut out.pictures, mut out.tints) is .Some(text) {
             let split: Set<str> = Set.new()
-            if !d.on_line { for p in words.parts { w.words_of(p.text, mut split) } }
-            out.lacking = d.falls || !split.is_empty() || text.any({ i => i.picture == 0 && i.glyph.is_none() })
+            if !d.how.on_line { for p in words.parts { w.words_of(p.text, mut split) } }
+            out.lacking = d.how.falls || !split.is_empty() || text.any({ i => i.picture == 0 && i.glyph.is_none() })
             out.options = options_of(d, text, size, f, src)
         } else {
             out.silent = true
             out.lacking = true
         }
-        if d.free || !out.pictures.is_empty() { out.size = .Some(size) }
+        if d.how.free || !out.pictures.is_empty() { out.size = .Some(size) }
         out.text = words.text()
         out.sound = sound_of(out.text)
     }
@@ -288,8 +279,8 @@ priv fn World.close_page(mut w: World, key: str, serial: u64, move page: Page) {
 
 /// What is not in the book yet about layer `l`.
 priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> Lesson needs { std.tasks.Tasks } {
-    let look = w.look_anew(l, on.cam)
-    let d = w.desk(l, w.look(l, on.cam) ?? look, on, air)
+    let own = w.guise_anew(l, on.cam)
+    let d = w.desk(l, w.guise(l, on.cam) ?? own, on, air)
     let cue = w.cue(l, d)
     let left = w.unlearnt(d, cue)
     let starts: Vec<u64> = [i * SYMBOLS for i in 0..(left.len() + SYMBOLS - 1) / SYMBOLS]
@@ -303,9 +294,9 @@ priv fn World.learn(w: World, l: bloodmap.style.Layer, on: Stage, air: Air) -> L
             let f = wish.feature.to_u64()
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
             let new = News { wish: left[k], place: wish.place, feature: wish.feature, phrase: .None, strand: wish.cell, strung: .None }
-            if !d.on_line {
+            if !d.how.on_line {
                 // What cannot be seen may say what it likes.
-                if points_of(w, d, src, f, fit, d.height.at(d.cam.zoom, f, src)).is_empty() { continue }
+                if points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src)).is_empty() { continue }
                 new.phrase = .Some(w.phrase(d, f, src))
                 out.push(move new)
                 continue
@@ -504,22 +495,22 @@ priv fn anchors_for(props: Props, f: u64, src: bloodmap.tile.Layer, on_line: boo
 /// Shapes `text` once for every anchor and direction it may use.
 priv fn options_of(d: Desk, text: Vec<Item>, size: f64, f: u64, src: bloodmap.tile.Layer) -> Vec<Shaped> {
     let props = d.props
-    let room = if d.free { props.num("text-padding", 2.0, f, src) * EM / size } else { 0.0 }
+    let room = if d.how.free { props.num("text-padding", 2.0, f, src) * EM / size } else { 0.0 }
     let justify = props.text("text-justify", "center", f, src)
     let set = Setting {
-        max: if d.on_line { std.f64.INFINITY } else { props.num("text-max-width", 10.0, f, src) * EM },
+        max: if d.how.on_line { std.f64.INFINITY } else { props.num("text-max-width", 10.0, f, src) * EM },
         // Letters that hang together are not pulled apart.
         spacing: if text.any({ c => (c.cp >= 0x600 && c.cp < 0x700) || (c.cp >= 0x750 && c.cp < 0x780) || (c.cp >= 0x8a0 && c.cp < 0x900) || (c.cp >= 0xfb50 && c.cp < 0xfe00) || (c.cp >= 0xfe70 && c.cp < 0xff00) }) { 0.0 } else { props.num("text-letter-spacing", 0.0, f, src) * EM },
         line_height: props.num("text-line-height", 1.2, f, src) * EM,
         by: (0.0, 0.0),
     }
     let ways: Vec<bool> = [false]
-    let modes = if d.on_line { [] } else { props.texts("text-writing-mode", f, src) }
+    let modes = if d.how.on_line { [] } else { props.texts("text-writing-mode", f, src) }
     if modes.contains("vertical") && may_run_down(text) { ways = [m == "vertical" for m in modes] }
     let out: Vec<Shaped> = []
     let standing: Vec<Item> = if ways.contains(true) { facing_down(text) } else { [] }
     for down in ways {
-        let places = anchors_for(props, f, src, d.on_line)
+        let places = anchors_for(props, f, src, d.how.on_line)
         for (name, at) in places {
             let (h, v) = anchor_of(name)
             // The room around a text that has the choice starts at the anchor, not the text.

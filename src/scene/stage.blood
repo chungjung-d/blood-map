@@ -391,6 +391,10 @@ pub struct Stage {
     priv edge: Vec<bloodmap.tile.Pt>
     /// The tiles to draw of each source, once that is settled.
     laid: Map<str, Vec<Place>>
+    /// The same in the order their symbols choose places, of those with any.
+    turns: Map<str, Vec<Place>> = Map.new()
+    /// Those of sources that are not laid out: none.
+    none: Vec<Place> = []
 }
 
 /// A flat world, straight from the camera.
@@ -540,16 +544,32 @@ priv fn above_ground(cam: Camera, base: f64, metre: f64, ground: f64) -> Option<
 /// Settles which tiles of the sources of `layers` to draw, which every one of them asks for.
 pub fn World.lay_out(w: World, mut s: Stage, layers: Vec<u64>) {
     for i in layers {
-        let name = w.style.layers[i].source.clone()
-        if name.is_empty() || s.laid.contains(name) { continue }
-        let all = w.places(name, s)
-        for k in 0..all.len() { if w.spot_of(all[k]) is .Some(spot) { all[k].spot = spot } }
-        s.laid.insert(name, all)
+        let l = w.style.layers[i]
+        if l.source.is_empty() { continue }
+        if !s.laid.contains(l.source) {
+            let all = w.places(l.source, s)
+            for k in 0..all.len() { if w.spot_of(all[k]) is .Some(spot) { all[k].spot = spot } }
+            s.laid.insert(l.source.clone(), all)
+        }
+        if l.kind is .Symbol && !s.turns.contains(l.source) { if s.laid.get_view(l.source) is .Some(all) { s.turns.insert(l.source.clone(), in_turn(all.to_owned())) } }
     }
 }
 
-/// The same without what is laid out.
-fn Stage.bare(s: Stage) -> Stage { Stage { cam: s.cam, ground: s.ground, seen: s.seen, metre: s.metre, base: s.base, aloft: s.aloft, low: s.low, rise: s.rise, land: s.land.clone(), ball: s.ball.clone(), edge: s.edge.clone(), laid: Map.new() } }
+/// Forgets what is laid out.
+fn Stage.lay_nothing(mut s: Stage) {
+    s.laid = Map.new()
+    s.turns = Map.new()
+}
+
+/// Lays out nothing but `place` of source `name`.
+fn Stage.lay_only(mut s: Stage, name: str, place: Place) {
+    s.lay_nothing()
+    s.laid.insert(name.clone(), [place.clone()])
+    s.turns.insert(name.clone(), [place.clone()])
+}
+
+/// The tiles of `source` that are laid out, in the order their symbols choose places.
+fn Stage.in_turn(s: Stage, source: str) -> view Vec<Place> from { s } { s.turns.get_view(source) ?? s.none }
 
 pub fn Stage.laid_out(s: Stage, source: str) -> Option<view Vec<Place>> from { s } { s.laid.get_view(source) }
 

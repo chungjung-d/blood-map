@@ -106,16 +106,15 @@ pub fn World.ripen(mut w: World, cam0: Camera, mut stock: Stock) -> bool needs {
         let all = w.places(l.source, stage)
         let .Some(at) = all.find_index({ p => p.key == key }) else { continue }
         done += 20 + (w.pick(key, serial, mut []) ?? 0)
-        stage.laid.insert(l.source.clone(), [all[at].clone()])
+        stage.lay_only(l.source, all[at])
         w.keep(l, stage.cam.zoom, stage, air, mut stock)
-        stage.laid = Map.new()
+        stage.lay_nothing()
         w.show(key)
     }
     while done < BITE && !w.green.is_empty() {
         let g = w.green.remove(0) catch { _ => return true }
         let place = Place { key: g.key.clone(), id: g.id, part: WHOLE }
-        stage.laid = Map.new()
-        stage.laid.insert(g.source.clone(), [place])
+        stage.lay_only(g.source, place)
         let here = true
         while done < BITE && here && !g.left.is_empty() {
             let .Some(serial) = g.left.try_pop() else { break }

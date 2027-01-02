@@ -246,7 +246,7 @@ priv fn World.hits(w: World, cam0: Camera, area: bloodmap.gfx.Bounds, reach: f64
         if l.kind is .Symbol {
             let .Some(all) = notes.get_view(at) else { continue }
             // In the order that the labels were placed in, since a note counts tiles by it.
-            let places = in_turn(w.places(l.source, shot.stage))
+            let places = shot.stage.in_turn(l.source)
             let turn = [i for i in 0..all.len()]
             turn.sort_by { a, b =>
                 if all[a].row != all[b].row { return if all[a].row > all[b].row { .Less } else { .Greater } }
