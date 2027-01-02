@@ -100,6 +100,30 @@ CORE(void, draw)(JNIEnv *env, jclass c, jlong h, jdouble now, jint margin, jobje
     if (out && (*env)->GetDirectBufferCapacity(env, pixels) >= size) map_draw((uint64_t)h, now, (uint32_t)margin, out, (size_t)size);
 }
 
+/* The pixels of a picture, if there are as many as it says. */
+static const uint8_t *pixels_in(JNIEnv *env, jobject pixels, jint w, jint h) {
+    return w > 0 && h > 0 && (*env)->GetDirectBufferCapacity(env, pixels) >= (jlong)w * h * 4 ? (*env)->GetDirectBufferAddress(env, pixels) : NULL;
+}
+
+CORE(void, picture)(JNIEnv *env, jclass c, jlong h, jbyteArray url, jobject pixels, jint w, jint ht) {
+    const uint8_t *from = pixels_in(env, pixels, w, ht);
+    if (!from) return;
+    jsize n = (*env)->GetArrayLength(env, url);
+    jbyte *u = (*env)->GetByteArrayElements(env, url, NULL);
+    map_picture((uint64_t)h, (const uint8_t *)u, (size_t)n, from, (size_t)w * (size_t)ht * 4, (uint32_t)w, (uint32_t)ht);
+    (*env)->ReleaseByteArrayElements(env, url, u, JNI_ABORT);
+}
+
+CORE(jboolean, show)(JNIEnv *env, jclass c, jlong h, jbyteArray source, jobject pixels, jint w, jint ht) {
+    const uint8_t *from = pixels_in(env, pixels, w, ht);
+    if (!from) return JNI_FALSE;
+    jsize n = (*env)->GetArrayLength(env, source);
+    jbyte *s = (*env)->GetByteArrayElements(env, source, NULL);
+    uint32_t there = map_show((uint64_t)h, (const uint8_t *)s, (size_t)n, from, (size_t)w * (size_t)ht * 4, (uint32_t)w, (uint32_t)ht);
+    (*env)->ReleaseByteArrayElements(env, source, s, JNI_ABORT);
+    return there == 1;
+}
+
 /* A context of OpenGL ES that no window belongs to, and calls that not every phone has. */
 typedef struct {
     EGLDisplay display;

@@ -50,6 +50,18 @@ public final class MainActivity extends Activity {
     }
 
     private void change() {
+        map.setOnOpen(() -> {
+            Bitmap kite = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+            Path edge = new Path();
+            edge.moveTo(50, 0);
+            edge.lineTo(100, 50);
+            edge.lineTo(50, 100);
+            edge.lineTo(0, 50);
+            Paint orange = new Paint(Paint.ANTI_ALIAS_FLAG);
+            orange.setColor(Color.rgb(255, 150, 0));
+            new Canvas(kite).drawPath(edge, orange);
+            map.show("kite", kite, this::hear);
+        });
         map.setStyle("file:///android_asset/style.json");
         map.fitBounds(126.958, 37.5512, 127.0098, 37.5957, 30, 22, 1);
     }

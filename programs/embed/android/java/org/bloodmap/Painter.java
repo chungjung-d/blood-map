@@ -1,8 +1,9 @@
 package org.bloodmap;
 
-import android.content.res.AssetManager;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -23,6 +24,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -60,7 +66,7 @@ final class Painter {
     private static final double MARGIN = 64;
     private static final int AT_ONCE = 16;
     /** How addresses of files begin that come with the app. */
-    private static final String ASSETS = "file:///android_asset/";
+    static final String ASSETS = "file:///android_asset/";
     /** Milliseconds after which a picture counts as slow, and is drawn with fewer pixels while the map turns. */
     private static final long SLOW = 45;
     /** If pictures of a map that is not flat take less than this, they are shown as they are instead of moving them to
@@ -85,7 +91,7 @@ final class Painter {
     /** Those that are not drawn yet. */
     private final ArrayDeque<String> letters = new ArrayDeque<>();
     private final Listener listener;
-    private final AssetManager assets;
+    private final Context context;
     private final long started = SystemClock.uptimeMillis();
     private final Runnable turn = this::turn;
 
@@ -121,13 +127,19 @@ final class Painter {
     /** Null without a graphics card. */
     private Card card;
     private ByteBuffer pixels;
+    /** How the addresses of videos and canvases begin, which go on as JSON. */
+    private static final String LIVE = "live:";
+    /** What moves on the map, by source: what plays it, null if it is a canvas, which the app has. */
+    private final ConcurrentHashMap<String, Reel> reels = new ConcurrentHashMap<>();
+    /** The addresses that the first pictures of these are the answers to. */
+    private final HashMap<String, String> asked = new HashMap<>();
     /** What stands on the map: numbers, and longitudes and latitudes. */
     private int[] pins = {};
     private double[] places = {};
 
-    Painter(Listener listener, AssetManager assets) {
+    Painter(Listener listener, Context context) {
         this.listener = listener;
-        this.assets = assets;
+        this.context = context;
         thread.start();
         work = new Handler(thread.getLooper());
     }
@@ -184,6 +196,7 @@ final class Painter {
             past++;
             waiting.clear();
             letters.clear();
+            still();
             begin(style);
         });
     }
@@ -211,7 +224,114 @@ final class Painter {
         });
     }
 
+    /** Stops all videos. */
+    private void still() {
+        for (Reel reel : reels.values()) reel.stop();
+        reels.clear();
+        asked.clear();
+    }
+
+    /** What plays the video of `source`, null if nothing does. */
+    MediaPlayer video(String source) {
+        Reel reel = reels.get(source);
+        return reel == null ? null : reel.player();
+    }
+
+    /** Whether the videos go on, which they do not while nobody sees the map. */
+    void watch(boolean seen) {
+        for (Reel reel : reels.values()) reel.watch(seen);
+    }
+
+    /** Plays what the map asks for at `url`, until it is not there any more. */
+    private void live(String url) {
+        try {
+            JSONObject what = new JSONObject(url.substring(LIVE.length()));
+            String source = what.getString("source");
+            asked.put(source, url);
+            Reel old = reels.remove(source);
+            if (old != null) old.stop();
+            JSONArray video = what.optJSONArray("video");
+            if (video == null) return;
+            List<Reel.Kind> kinds = new ArrayList<>();
+            for (int i = 0; i < video.length(); i++) kinds.add(kind(video.getString(i)));
+            reels.put(source, new Reel(context, kinds, new Reel.Listener() {
+                @Override
+                public void shows(Reel reel, ByteBuffer pixels, int width, int height) {
+                    work.post(() -> {
+                        if (reels.get(source) != reel) return;
+                        if (asked.containsKey(source)) Log.i("blood-map", "the video of " + source + " plays");
+                        if (!show(source, pixels, width, height)) {
+                            reels.remove(source);
+                            reel.stop();
+                        }
+                        reel.seen();
+                    });
+                }
+
+                @Override
+                public void fails(Reel reel) {
+                    work.post(() -> {
+                        if (reels.get(source) != reel) return;
+                        Log.w("blood-map", "the phone cannot play the video of " + source);
+                        reels.remove(source);
+                        reel.stop();
+                        if (asked.remove(source) != null) Core.give(map, bytes(url), new byte[0], 404);
+                        soon();
+                    });
+                }
+            }));
+        } catch (JSONException e) {
+            Core.give(map, bytes(url), new byte[0], 404);
+        }
+    }
+
+    /** A video at `url` as `prepare` would have it. */
+    private Reel.Kind kind(String url) {
+        Map<String, String> headers = new HashMap<>();
+        if (prepare == null || url.startsWith(ASSETS)) return new Reel.Kind(url, headers);
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            prepare.accept(c);
+            for (Map.Entry<String, List<String>> h : c.getRequestProperties().entrySet()) headers.put(h.getKey(), String.join(", ", h.getValue()));
+            return new Reel.Kind(c.getURL().toString(), headers);
+        } catch (IOException | ClassCastException e) {
+            return new Reel.Kind(url, headers);
+        }
+    }
+
+    /** Has a picture be what `source` shows. Says no if there is no such source. */
+    private boolean show(String source, ByteBuffer pixels, int width, int height) {
+        String url = asked.remove(source);
+        if (url != null) Core.picture(map, bytes(url), pixels, width, height);
+        else if (!Core.show(map, bytes(source), pixels, width, height)) return false;
+        dirty = true;
+        soon();
+        return true;
+    }
+
+    /** The same with one of the app's own. */
+    void show(String source, Bitmap picture, Consumer<String> done) {
+        Bitmap plain = picture.copy(Bitmap.Config.ARGB_8888, false);
+        work.post(() -> {
+            int width = plain.getWidth();
+            int height = plain.getHeight();
+            int[] colors = new int[width * height];
+            plain.getPixels(colors, 0, width, 0, 0, width, height);
+            ByteBuffer to = ByteBuffer.allocateDirect(width * height * 4);
+            for (int c : colors) to.put((byte) (c >> 16)).put((byte) (c >> 8)).put((byte) c).put((byte) (c >>> 24));
+            boolean there = show(source, to, width, height);
+            main.post(() -> done.accept(there ? "" : "there is no source `" + source + "` that shows pictures"));
+        });
+    }
+
     void change(JSONObject what, Consumer<String> done) {
+        Reel reel = reels.get(what.optString("source"));
+        String does = what.optString("do");
+        if (reel != null && (does.equals("play") || does.equals("pause"))) {
+            reel.play(does.equals("play"));
+            done.accept("");
+            return;
+        }
         work.post(() -> {
             String wrong = text(Core.change(map, bytes(what.toString())));
             dirty = true;
@@ -269,6 +389,7 @@ final class Painter {
         net.shutdownNow();
         work.post(() -> {
             work.removeCallbacksAndMessages(null);
+            still();
             Core.free(map);
             if (card != null) card.close();
             card = null;
@@ -287,6 +408,10 @@ final class Painter {
             String url = waiting.removeFirst();
             // The view may have moved on.
             if (!Core.wants(map, bytes(url))) continue;
+            if (url.startsWith(LIVE)) {
+                live(url);
+                continue;
+            }
             flying++;
             int mine = past;
             net.execute(() -> {
@@ -294,7 +419,7 @@ final class Painter {
                 byte[] body = new byte[0];
                 try {
                     if (url.startsWith(ASSETS)) {
-                        body = all(assets.open(url.substring(ASSETS.length())));
+                        body = all(context.getAssets().open(url.substring(ASSETS.length())));
                         status = 200;
                     } else {
                         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();

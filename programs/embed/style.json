@@ -18,11 +18,15 @@
           ]]
         }
       }
-    }
+    },
+    "pond": { "type": "video", "urls": ["nowhere.mp4", "pond.mp4"], "coordinates": [[126.967, 37.587], [126.977, 37.587], [126.977, 37.579], [126.967, 37.579]] },
+    "kite": { "type": "canvas", "canvas": "kite", "animate": false, "coordinates": [[126.991, 37.566], [127.001, 37.566], [127.001, 37.558], [126.991, 37.558]] }
   },
   "layers": [
     { "id": "ground", "type": "background", "paint": { "background-color": "#dfe7d5" } },
     { "id": "town", "type": "fill", "source": "walls", "paint": { "fill-color": "#f6efe0" } },
+    { "id": "pond", "type": "raster", "source": "pond" },
+    { "id": "kite", "type": "raster", "source": "kite" },
     { "id": "walls", "type": "line", "source": "walls", "layout": { "line-join": "round" }, "paint": { "line-color": "#8a6f4d", "line-width": 6 } },
     { "id": "name", "type": "symbol", "source": "walls", "layout": { "text-field": ["get", "name"], "text-size": 24 }, "paint": { "text-color": "#5b4630" } }
   ]

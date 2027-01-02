@@ -24,6 +24,9 @@ final class Core {
     static native byte[] find(long map, byte[] what);
     static native byte[] change(long map, byte[] what);
     static native byte[] image(long map, byte[] name, byte[] picture, byte[] options);
+    /** Pictures of red, green, blue and alpha: what there is at an address, and what a source shows from now on. */
+    static native void picture(long map, byte[] url, ByteBuffer pixels, int width, int height);
+    static native boolean show(long map, byte[] source, ByteBuffer pixels, int width, int height);
     static native void draw(long map, double now, int margin, ByteBuffer pixels, int size);
 
     /** A context of OpenGL ES for the thread that calls, 0 if there is none. */

@@ -14,7 +14,10 @@ const EMOJI = /\p{Extended_Pictographic}\ufe0f?(\u200d\p{Extended_Pictographic}\
 const PROGRAMS = ['7f454c46', '4d5a', 'cffaedfe', 'cefaedfe', 'cafebabe', '0061736d', '213c617263683e', '504b0304']
 const PICTURES = /\.(png|jpe?g|webp|ico|gif|woff2)$/
 // Each by what is in it, so that no other goes by its name.
-const FILMS = { 'site/intro.mp4': 'a628249162dbbb4b9ced55cfdb980124e30e0c575b1917d87fec4839c8fb6b49' }
+const FILMS = {
+  'site/intro.mp4': 'a628249162dbbb4b9ced55cfdb980124e30e0c575b1917d87fec4839c8fb6b49',
+  'programs/embed/pond.mp4': '817a2b9df2cf85f9cce835fbcf19a99e58ab3435df19cdf577d66545667c2e6d',
+}
 
 for (const file of files) {
   const bytes = readFileSync(file)
