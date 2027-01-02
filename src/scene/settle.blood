@@ -513,8 +513,8 @@ priv fn Taken.seat(mut t: Taken, r: Ready, nth: u64, ruling: Ruling) {
     }
     let .Some(all) = std.mem.take(mut t.seats) else { return }
     let a = r.anchors[nth]
-    let stand = Stand { at: a.at, road: if a.along is .Some((i, s)) { .Some(Road { path: r.lines[i.to_u64()].clone(), at: s }) } else { .None }, ruling }
-    if all.len() > 0 && all[all.len() - 1].origin == r.origin { all[all.len() - 1].stands.push(move stand) } else { all.push(Seat { phrase: r.phrase, origin: r.origin, stands: [move stand] }) }
+    let stand = Stand { at: a.at, along: a.along, ruling }
+    if all.len() > 0 && all[all.len() - 1].origin == r.origin && all[all.len() - 1].strand == r.strand { all[all.len() - 1].stands.push(stand) } else { all.push(Seat { phrase: r.phrase, origin: r.origin, strand: r.strand, lines: r.lines.clone(), stands: [stand] }) }
     t.seats = .Some(move all)
 }
 

@@ -6,11 +6,13 @@
 /// camera rests they are chosen for just that view.
 namespace bloodmap.scene
 
-/// The symbols of one feature that have a place, and what it says, as a number of a phrase in the book.
-struct Seat { phrase: u32, origin: (u32, u32, u32), stands: Vec<Stand> }
+/// The symbols of one feature that have a place, and what it says, as a number of a phrase in the book. They are on strand
+/// number `strand` in the book, or else on `lines`, if they are on any.
+struct Seat { phrase: u32, origin: (u32, u32, u32), strand: u32, lines: Vec<Path>, stands: Vec<Stand> }
 
-/// Where one of them stands, the line it follows, and what of it shows.
-struct Stand { at: bloodmap.tile.Pt, road: Option<Road>, ruling: Ruling }
+/// Where one of them stands, which of these lines it follows and how far along, and what of it shows.
+@derive(Copy)
+struct Stand { at: bloodmap.tile.Pt, along: Option<(u32, f64)>, ruling: Ruling }
 
 /// What labels are worked out for.
 struct Basis {
@@ -124,7 +126,11 @@ priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
     let up = d.height.at(d.cam.zoom, f, src)
     let anchors: Vec<Anchor> = []
     for s in seat.stands {
-        let found = if s.road is .Some(r) { d.strung(w, fit, s.at, up, r.path, r.at) } else { d.anchor(w, fit, s.at, up) }
+        let found: Option<Anchor> = .None
+        if s.along is .Some((i, along)) {
+            let .Some(lines) = w.lines_of(d, place.key, seat.strand, seat.lines) else { continue }
+            found = d.strung(w, fit, s.at, up, lines[i.to_u64()], along)
+        } else { found = d.anchor(w, fit, s.at, up) }
         if move found is .Some(a) {
             a.told = .Some(s.ruling)
             anchors.push(move a)
@@ -133,7 +139,7 @@ priv fn reseated(w: World, d: Desk, seat: Seat) -> Option<Ready> {
     if anchors.is_empty() { return .None }
     let said = w.phrase_at(seat.phrase, [])
     let (sign, homeless) = w.outfit(d, said, f, src)
-    .Some(d.made(seat.phrase, seat.origin, src, fit, place, anchors, [], sign, homeless))
+    .Some(d.made(seat.phrase, seat.origin, src, fit, place, anchors, seat.strand, [], sign, homeless))
 }
 
 /// The symbols of `layers`, given bottom to top, by layer, like `World.place_labels`, where the last picture had them.

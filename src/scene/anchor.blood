@@ -465,50 +465,83 @@ fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: 
     .Some(a)
 }
 
+/// The most pieces that lines are looked at in.
+const SQUARES: f64 = 400.0
+
+/// The squares `side` wide of which the lines of `src` in `parts`, or the line `instead` of them, may come within `near`,
+/// as far as these are in `b`, by row and column: each with its number on a map that goes around the world.
+priv fn squares_on(src: bloodmap.tile.Layer, parts: (u64, u64), instead: Option<Vec<bloodmap.tile.Pt>>, b: bloodmap.tile.Box2, side: f64, near: f64) -> Vec<(u64, bloodmap.tile.Box2)> {
+    let (x0, y0) = (std.f64.floor(b.x0 / side), std.f64.floor(b.y0 / side))
+    let wide = std.f64.floor(b.x1 / side) - x0 + 1.0
+    let tall = std.f64.floor(b.y1 / side) - y0 + 1.0
+    if !(wide >= 1.0 && tall >= 1.0) { return [] }
+    // Of more than that, the first ones.
+    tall = std.f64.min(tall, std.f64.ceil(SQUARES / wide))
+    let cols = std.f64.min(wide, SQUARES).to_u64()
+    let hit: Vec<bool> = Vec.filled(cols * tall.to_u64(), cols * tall.to_u64() < 4)
+    if hit.len() >= 4 {
+        let (right, down) = (cols.to_f64() - 1.0, tall - 1.0)
+        for part in parts.0..parts.1 {
+            let line = if instead is .Some(l) { l.view_of() } else { src.part(part) }
+            for i in 1..line.len() {
+                let (p, q) = (line[i - 1], line[i])
+                let from = (std.f64.max(std.f64.floor((std.f64.min(p.x, q.x) - near) / side) - x0, 0.0), std.f64.max(std.f64.floor((std.f64.min(p.y, q.y) - near) / side) - y0, 0.0))
+                let to = (std.f64.min(std.f64.floor((std.f64.max(p.x, q.x) + near) / side) - x0, right), std.f64.min(std.f64.floor((std.f64.max(p.y, q.y) + near) / side) - y0, down))
+                if from.0 > to.0 || from.1 > to.1 { continue }
+                for y in from.1.to_u64()..to.1.to_u64() + 1 { for x in from.0.to_u64()..to.0.to_u64() + 1 { hit[y * cols + x] = true } }
+            }
+        }
+    }
+    let out: Vec<(u64, bloodmap.tile.Box2)> = []
+    for i in 0..std.num.min(hit.len(), SQUARES.to_u64()) {
+        if !hit[i] { continue }
+        let (x, y) = (x0 + (i % cols).to_f64(), y0 + (i / cols).to_f64())
+        out.push(((std.f64.rem_euclid(y, 65536.0) * 65536.0 + std.f64.rem_euclid(x, 65536.0)).to_u64(), bloodmap.tile.Box2 { x0: x * side, y0: y * side, x1: (x + 1.0) * side, y1: (y + 1.0) * side }))
+    }
+    out
+}
+
 /// Every place along the lines of feature `f`, or along the line `instead` of them, `row` saying how symbols are strung on them,
-/// and the lines they are on. Data that comes in one piece is looked at in `cells` to a side, as if it were cut into tiles.
-pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, fit: Fit, up: f64, row: Row, cells: f64) -> (Vec<Anchor>, Vec<Path>) {
-    let out: Vec<Anchor> = []
-    let paths: Vec<Path> = []
+/// and how far around a tile a line counts as part of it. What is in one piece for several zoom levels is looked at in `cells`
+/// to a side, as if it were cut into tiles, as far as it is in `view`.
+fn string_along(src: bloodmap.tile.Layer, f: u64, instead: Option<Vec<bloodmap.tile.Pt>>, view: bloodmap.tile.Box2, row: Row, margin: f64, cells: f64) -> Strung {
+    let out = Strung { paths: [], stations: [] }
     let feature = src.features[f]
-    let boxes: Vec<(u64, bloodmap.tile.Box2)> = []
-    if cells <= 1.0 { boxes.push((0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })) } else {
+    let boxes: Vec<(u64, bloodmap.tile.Box2)> = [(0, bloodmap.tile.Box2 { x0: 0.0, y0: 0.0, x1: src.extent, y1: src.extent })]
+    if cells > 1.0 {
         let side = src.extent / cells
         let b = feature.bounds
         if instead is .Some(l) { for q in l { b = b.with(q) } }
-        b = b.within(fit.view.grow(side / 2.0))
-        let y = std.f64.floor(b.y0 / side)
-        while y <= std.f64.floor(b.y1 / side) {
-            let x = std.f64.floor(b.x0 / side)
-            while x <= std.f64.floor(b.x1 / side) {
-                if boxes.len() < 400 { boxes.push(((std.f64.rem_euclid(y, 65536.0) * 65536.0 + std.f64.rem_euclid(x, 65536.0)).to_u64(), bloodmap.tile.Box2 { x0: x * side, y0: y * side, x1: (x + 1.0) * side, y1: (y + 1.0) * side })) }
-                x += 1.0
-            }
-            y += 1.0
-        }
+        boxes = squares_on(src, feature.parts, instead, b.within(view.grow(side / 2.0)), side, if row.middle { side * margin } else { 0.0 })
     }
     for part in feature.parts.0..feature.parts.1 {
         let whole = if instead is .Some(l) { l.view_of() } else { src.part(part) }
         if whole.len() < 2 { continue }
         for (cell, box) in boxes {
             // What is in the middle of a line may be so of all of it that the tile has.
-            let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
+            let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * margin) } else { box }) }
             for line in runs {
                 let .Some(path) = Path.new(line.view_of()) else { continue }
-                let before = out.len()
-                for (p, s) in stations(path, line[0], row, box) {
-                    if !owns(box, p) { continue }
-                    if move d.strung(w, fit, p, up, path, s) is .Some(a) {
-                        a.cell = cell
-                        a.along = .Some((paths.len().to_u32(), s))
-                        out.push(move a)
-                    }
-                }
-                if out.len() > before { paths.push(move path) }
+                let before = out.stations.len()
+                for (at, along) in stations(path, line[0], row, box) { if owns(box, at) { out.stations.push(Station { at, path: out.paths.len().to_u32(), along, cell }) } }
+                if out.stations.len() > before { out.paths.push(move path) }
             }
         }
     }
-    (out, paths)
+    out
+}
+
+/// Those of the places `s`, `up` metres above the ground or the sea, that can be seen.
+fn Desk.posts(d: Desk, w: World, fit: Fit, s: Strung, up: f64) -> Vec<Anchor> {
+    let out: Vec<Anchor> = []
+    for t in s.stations {
+        if move d.strung(w, fit, t.at, up, s.paths[t.path.to_u64()], t.along) is .Some(a) {
+            a.cell = t.cell
+            a.along = .Some((t.path, t.along))
+            out.push(move a)
+        }
+    }
+    out
 }
 
 /// How much larger than the ground something that lies on it is drawn: it shrinks with distance, but only half
@@ -584,6 +617,24 @@ test "a polygon as thin as a hair is looked through in a moment" {
     l.end_part()
     let p = deepest(l, (0, 1), 1.0)
     assert p.x > 0.0 && p.x < 1.0e9
+}
+
+test "no square is left out that a line has a piece in" {
+    let l = bloodmap.tile.Layer.new("", 800.0)
+    let (x, y) = (1.0f64, 1.0f64)
+    for _ in 0..4 {
+        x = std.f64.fract(x * 97.31 + 0.137)
+        y = std.f64.fract(y * 53.7 + 0.311)
+        l.pts.push(bloodmap.tile.Pt { x: x * 900.0 - 50.0, y: y * 300.0 })
+    }
+    l.end_part()
+    let b = bloodmap.tile.Box2.empty()
+    for p in l.pts { b = b.with(p) }
+    for near in [0.0f64, 20.0] {
+        let (some, all) = (squares_on(l, (0, 1), .None, b, 50.0, near), squares_on(l, (0, 1), .None, b, 50.0, 1.0e6))
+        assert all.len() > 30 && some.len() < all.len()
+        for (n, box) in all { if !pieces_in(l.part(0), box.grow(near)).is_empty() { assert some.any({ s => s.0 == n && s.1 == box }) } }
+    }
 }
 
 test "a line that goes on behind the camera is followed as far as there" {

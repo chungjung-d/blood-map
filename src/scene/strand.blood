@@ -1,0 +1,348 @@
+/// The lines of a tile that labels go along. Which these are, and where on them there are labels, is the same for all
+/// pictures of a whole zoom level, so it is worked out once and kept in the book with what the labels say.
+namespace bloodmap.scene
+
+/// A line that is labelled, or several with the same text that go on from one another: it is better to write along one
+/// long line than along many short ones. `feature` is the first of them, which says how.
+struct Strand {
+    feature: u32
+    order: f64
+    bounds: bloodmap.tile.Box2
+    /// Those of each of them, if they are several.
+    of: Vec<bloodmap.tile.Box2>
+    /// The line, unless it is simply that of the feature.
+    line: Option<Vec<bloodmap.tile.Pt>>
+    /// What is on it, once somebody has looked.
+    strung: Option<Strung>
+}
+
+/// A place for a symbol: how far along which of the lines it is, and in which tile of the zoom level if the data comes in one
+/// piece.
+@derive(Copy)
+struct Station { at: bloodmap.tile.Pt, path: u32, along: f64, cell: u64 }
+
+/// The places for symbols on a strand, and the lines with any.
+struct Strung { paths: Vec<Path>, stations: Vec<Station> }
+
+/// The strands of one tile in one layer, in the order in which they take turns. `laying` is what they were worked out for, and
+/// with `whole` they are all there are, and not only those near the view.
+struct Strands { laying: Reading, whole: bool, all: Vec<Strand> }
+
+/// More than any tile.
+const ANYWHERE: bloodmap.tile.Box2 = bloodmap.tile.Box2 { x0: -1.0e300, y0: -1.0e300, x1: 1.0e300, y1: 1.0e300 }
+
+/// What the places of symbols on the lines of `l` are worked out for now.
+fn World.laying(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading {
+    let out = w.reading_of(l, cam, { k => is_layout(k) || k == "text-size" })
+    out.zoom = std.f64.floor(cam.zoom)
+    out
+}
+
+/// The zoom level that symbols on lines are laid out for on `place`.
+fn Desk.level(d: Desk, place: Place) -> f64 { if place.id.z >= d.deepest { std.f64.floor(d.cam.zoom) } else { place.id.z.to_f64() } }
+
+/// Into how many pieces to a side what is on `place` is cut, as if it were tiles.
+priv fn Desk.cells(d: Desk, place: Place) -> f64 { std.f64.exp2(std.f64.max(std.f64.min(d.level(place), d.finest) - place.id.z.to_f64(), 0.0)) }
+
+/// The strands of place `p` of `d`, which are among `own` if they are not in the book.
+fn World.strands_at(w: World, d: Desk, own: Vec<Option<Strands>>, p: u64) -> Option<view Strands> from { w, own } {
+    if own[p] is .Some(s) { return .Some(s) }
+    w.strands_of(d, d.places[p].key)
+}
+
+/// Those that are in the book for tile `key`, if they are still true.
+fn World.strands_of(w: World, d: Desk, key: str) -> Option<view Strands> from { w } {
+    let .Some(page) = w.page_of(d, key) else { return .None }
+    page.strands_for(d.laying)
+}
+
+priv fn Page.strands_for(p: Page, laying: Reading) -> Option<view Strands> from { p } {
+    if p.strands is .Some(s) { if s.laying == laying { return .Some(s) } }
+    .None
+}
+
+/// Whether the strand of `wish` is, or is going to be, in the book.
+fn World.is_bookish(w: World, own: Vec<Option<Strands>>, wish: Wish) -> bool { if own[wish.place.to_u64()] is .Some(s) { s.whole } else { true } }
+
+/// Whether nobody has looked yet what is on it, although it is.
+fn World.is_bare(w: World, d: Desk, own: Vec<Option<Strands>>, wish: Wish) -> bool {
+    if !w.is_bookish(own, wish) { return false }
+    let .Some(all) = w.strands_at(d, own, wish.place.to_u64()) else { return false }
+    all.all[wish.cell.to_u64()].strung.is_none()
+}
+
+/// The strands of layer `l` that are not in the book, by place.
+fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Option<Strands>> { [if !d.on_line || w.strands_of(d, p.key).is_some() { .None } else { .Some(w.strands_on(l, d, p)) } for p in d.places] }
+
+/// The lines that symbols of strand `n` of tile `key` are on, which are `own` if there are any.
+fn World.lines_of(w: World, d: Desk, key: str, n: u32, own: Vec<Path>) -> Option<view Vec<Path>> from { w, own } {
+    if !own.is_empty() { return .Some(own) }
+    let .Some(all) = w.strands_of(d, key) else { return .None }
+    all.lines(n)
+}
+
+priv fn Strands.lines(s: Strands, n: u32) -> Option<view Vec<Path>> from { s } { if s.all[n.to_u64()].strung is .Some(on) { .Some(on.paths) } else { .None } }
+
+/// Finds the strands of layer `l` on `place`.
+priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Place) -> Strands {
+    let out = Strands { laying: d.laying, whole: true, all: [] }
+    let .Some(tile) = w.tiles.get_view(place.key) else { return out }
+    let .Some(at) = source_layer(tile, l.source_layer) else { return out }
+    let src = tile.layers[at]
+    let keep = keep_of(w, l, d.cam)
+    let still = if keep is .Some(e) { !e.reads_view().1 } else { true }
+    // Data in one piece may be a lot, and there is no end to the places on it from close up.
+    out.whole = still && d.cells(place) <= if d.in_one { 1.0 } else { 16.0 }
+    let near = d.nearness(place, src)
+    let found = nearby(tile, at, l, if out.whole { ANYWHERE } else { near.view }, d.cam.zoom)
+    let key = d.props.dial("symbol-sort-key", 0.0)
+    let ids: Vec<(f64, u32)> = []
+    for i in found.ids {
+        let f = i.to_u64()
+        let b = src.features[f].bounds
+        if src.features[f].kind is .Point || (!out.whole && !near.has(b)) { continue }
+        if !found.sifted && !passes_at(keep, bloodmap.style.At { zoom: d.cam.zoom, feature: f, distance: near.fit.mat.w((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) }, src) { continue }
+        ids.push((key.at(d.cam.zoom, f, src), i))
+    }
+    if d.props.has("symbol-sort-key") { ids.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+    let joins = !d.centred && d.props.has("text-field")
+    // The strand that ends at a point, and the one that starts there, by text.
+    let ending: Map<LineEnd, u64> = Map.new()
+    let starting: Map<LineEnd, u64> = Map.new()
+    let gone: Vec<bool> = Vec.with_capacity(ids.len())
+    for (order, feature) in ids {
+        let bounds = src.features[feature.to_u64()].bounds
+        let i = out.all.len()
+        gone.push(false)
+        out.all.push(Strand { feature, order, bounds, of: [], line: .None, strung: .None })
+        let text = if joins { line_text(d.props, feature.to_u64(), src) } else { 0 }
+        if text == 0 { continue }
+        let line = src.part(src.features[feature.to_u64()].parts.0)
+        let a = LineEnd.of(text, line[0])
+        let b = LineEnd.of(text, line[line.len() - 1])
+        let before = ending.get_cloned(a)
+        let after = starting.get_cloned(b)
+        if before is .Some(p) {
+            let _ = ending.remove(a)
+            out.all[p].go_on(line, [bounds], src)
+            gone[i] = true
+            if after is .Some(q) && p != q {
+                let _ = starting.remove(b)
+                let next = std.mem.replace(mut out.all[q], Strand { feature: 0, order: 0.0, bounds, of: [], line: .None, strung: .None })
+                let rest = next.points(src).to_vec()
+                gone[q] = true
+                out.all[p].go_on(rest.view_of(), if next.of.is_empty() { [next.bounds] } else { next.of.clone() }, src)
+                ending.insert(LineEnd.of(text, rest[rest.len() - 1]), p)
+            } else { ending.insert(b, p) }
+            continue
+        }
+        if after is .Some(q) {
+            // It is the line that starts later, but its place is that of the one that came first.
+            let _ = starting.remove(b)
+            let whole = joined_at(line.to_vec(), out.all[q].points(src))
+            out.all[q].line = .Some(move whole)
+            out.all[q].take_in([bounds])
+            gone[i] = true
+            starting.insert(a, q)
+            continue
+        }
+        starting.insert(a, i)
+        ending.insert(b, i)
+    }
+    if gone.any({ g => g }) {
+        let all: Vec<Strand> = Vec.with_capacity(out.all.len())
+        let i: u64 = 0
+        for s in move std.mem.take(mut out.all) {
+            if !gone[i] { all.push(move s) }
+            i += 1
+        }
+        out.all = move all
+    }
+    out
+}
+
+/// The line, if it is one.
+priv fn Strand.points(s: Strand, src: bloodmap.tile.Layer) -> [bloodmap.tile.Pt] from { s, src } { if s.line is .Some(l) { l[0..l.len()] } else { src.part(src.features[s.feature.to_u64()].parts.0) } }
+
+/// Goes on with `line`, which begins where it ends; `of` are the bounds of what that consists of.
+priv fn Strand.go_on(mut s: Strand, line: [bloodmap.tile.Pt], of: Vec<bloodmap.tile.Box2>, src: bloodmap.tile.Layer) {
+    let whole: Vec<bloodmap.tile.Pt> = if std.mem.take(mut s.line) is .Some(l) { l } else { s.points(src).to_vec() }
+    s.line = .Some(joined_at(move whole, line))
+    s.take_in(of)
+}
+
+priv fn Strand.take_in(mut s: Strand, of: Vec<bloodmap.tile.Box2>) {
+    if s.of.is_empty() { s.of.push(s.bounds) }
+    for b in of {
+        s.of.push(b)
+        s.bounds = s.bounds.with(bloodmap.tile.Pt { x: b.x0, y: b.y0 }).with(bloodmap.tile.Pt { x: b.x1, y: b.y1 })
+    }
+}
+
+/// An end of a line that is labelled with `text`.
+@derive(Copy, Eq, Hash)
+priv struct LineEnd { text: u64, x: u64, y: u64 }
+
+priv fn LineEnd.of(text: u64, p: bloodmap.tile.Pt) -> LineEnd { LineEnd { text, x: std.f64.to_bits(p.x + 0.0), y: std.f64.to_bits(p.y + 0.0) } }
+
+/// `a` and then `b`, which starts where `a` ends.
+priv fn joined_at(move a: Vec<bloodmap.tile.Pt>, b: [bloodmap.tile.Pt]) -> Vec<bloodmap.tile.Pt> {
+    for i in std.num.min(b.len(), if a.is_empty() { 0 } else { 1 })..b.len() { a.push(b[i]) }
+    a
+}
+
+/// What a line is labelled with, as a number, or 0 for what is not a single line.
+priv fn line_text(props: Props, f: u64, src: bloodmap.tile.Layer) -> u64 {
+    let feature = src.features[f]
+    if !(feature.kind is .Line) || feature.parts.1 != feature.parts.0 + 1 || src.part(feature.parts.0).len() < 2 { return 0 }
+    let text = text_of(props, f, src)
+    if text.is_empty() { 0 } else { sound_of(text) }
+}
+
+/// What tells whether something on a place is near the view.
+@derive(Copy)
+struct Vicinity {
+    fit: Fit
+    view: bloodmap.tile.Box2
+    /// On level ground and with the symbols on it, it is enough to look at where it is; otherwise it may show somewhere else.
+    grounded: bool
+    beside: f64
+    width: f64
+    height: f64
+}
+
+fn Desk.nearness(d: Desk, place: Place, src: bloodmap.tile.Layer) -> Vicinity {
+    let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.seen())
+    Vicinity { fit, view: if d.grounded() || !d.stage.is_flat() { fit.view } else { fit.clip }, grounded: d.grounded(), beside: d.beside * d.cam.scale, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale }
+}
+
+fn Vicinity.has(v: Vicinity, b: bloodmap.tile.Box2) -> bool { b.meets(v.view) && (!v.grounded || v.fit.nearness(v.fit.mat, b, v.beside, v.width, v.height).is_some()) }
+
+/// What is up in the air shows somewhere else than its point on the ground.
+fn Desk.grounded(d: Desk) -> bool { d.height.is_fixed() && d.height.fixed == 0.0 && !d.absolute && d.stage.is_flat() }
+
+fn Desk.seen(d: Desk) -> bloodmap.tile.Box2 { if d.grounded() { d.cam.box_beside(d.beside) } else { d.stage.seen } }
+
+/// Every strand near the view, as wishes whose `cell` is its number.
+fn World.strand_wishes(w: World, l: bloodmap.style.Layer, d: Desk, own: Vec<Option<Strands>>) -> Vec<Wish> {
+    let out: Vec<Wish> = []
+    for p in 0..d.places.len() {
+        let .Some(tile) = w.tiles.get_view(d.places[p].key) else { continue }
+        let .Some(at) = source_layer(tile, l.source_layer) else { continue }
+        let .Some(strands) = w.strands_at(d, own, p) else { continue }
+        let near = d.nearness(d.places[p], tile.layers[at])
+        for i in 0..strands.all.len() {
+            let s = strands.all[i]
+            if !near.has(s.bounds) || (!s.of.is_empty() && !s.of.any({ b => near.has(b) })) { continue }
+            out.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: s.feature, cell: i.to_u32(), order: s.order })
+        }
+    }
+    if d.props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
+    out
+}
+
+/// Finds the places on strand `s` of `src` on `place` for symbols that say `said` and look like `sign`.
+fn Desk.string(d: Desk, said: Phrase, sign: Option<Sign>, s: Strand, src: bloodmap.tile.Layer, place: Place, fit: Fit) -> Strung {
+    let options = said.options
+    if options.is_empty() && sign.is_none() { return Strung { paths: [], stations: [] } }
+    let f = s.feature.to_u64()
+    let print = d.print
+    // Tiles are worked out for whole zoom levels; in between everything grows.
+    let level = d.level(place)
+    let unit = 512.0 * std.f64.exp2(level) * fit.to_world.a
+    let top = d.top_size.at(18.0, f, src)
+    let long = if options.is_empty() { 0.0 } else { options[0].x1 - options[0].x0 }
+    if sign is .Some(g) {
+        let b = g.box()
+        long = std.f64.max(long, b.x1 - b.x0)
+    }
+    let row = Row {
+        spacing: print.spacing.at(d.cam.zoom, f, src) / unit
+        label: long * top / EM / unit
+        before: 2.0 * top / unit
+        window: if options.is_empty() { 0.0 } else { 0.6 * top / unit }
+        bend: print.bend.at(d.cam.zoom, f, src) * std.f64.PI / 180.0
+        middle: d.centred
+        over: std.f64.exp2(std.f64.max(level - d.finest, 0.0))
+    }
+    string_along(src, f, s.line, if d.in_one { fit.view } else { ANYWHERE }, row, d.margin, d.cells(place))
+}
+
+/// A world of one vector tile in which three lines named "aab" go on from one another and a fourth one goes its own way, all
+/// letters being there.
+priv fn streets() -> World fails { std.Malformed, std.json.Bad } {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"],"maxzoom":0}},"layers":[
+        {"id":"names","type":"symbol","source":"v","source-layer":"x","layout":{"symbol-placement":"line","symbol-spacing":80,"text-field":["get","name"],"text-font":["A"]}}]}"##)) catch { _ => fail std.Malformed { at: 0 } }
+    let w = World.new(move style)
+    let t = bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"name":"aab"},"geometry":{"type":"LineString","coordinates":[[-20,1],[20,2]]}},
+        {"type":"Feature","properties":{"name":"ba"},"geometry":{"type":"LineString","coordinates":[[-70,-30],[0,-20],[70,-30]]}},
+        {"type":"Feature","properties":{"name":"aab"},"geometry":{"type":"LineString","coordinates":[[20,2],[70,1]]}},
+        {"type":"Feature","properties":{"name":"aab"},"geometry":{"type":"LineString","coordinates":[[-70,1],[-20,1]]}}]}"#)?)
+    t.layers[0].name = "x"
+    w.put("v/0/0/0", move t)
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    w
+}
+
+/// How many places there are on each strand in the book.
+priv fn places_of(w: World) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(leaf) = w.book.leaves.get_view("v/0/0/0") else { return out }
+    for p in leaf.pages.values_view() { if p.strands is .Some(all) { for s in all.all { out.push(if s.strung is .Some(on) { on.stations.len() } else { 0 }) } } }
+    out
+}
+
+/// Where the letters in the picture of `cam` are.
+priv fn World.letters_of_all(w: World, cam: Camera) -> Vec<f64> needs { std.tasks.Tasks } {
+    let out: Vec<f64> = []
+    for c in w.compose(cam).cmds { if c is .Glyph { bounds: b, .. } { for v in [b.x0, b.y0, b.x1, b.y1] { out.push(v) } } }
+    out
+}
+
+test "lines are joined and labels strung on them once for all pictures of a zoom level" {
+    let w = streets()?
+    let plain = streets()?
+    provide { std.tasks.Tasks.Deterministic } {
+        let cam = Camera { lng: 60.0, lat: 0.0, zoom: 2.5, width: 300, height: 200 }
+        w.rehearse(cam)
+        // One of three lines and one by itself, and only part of the long one is in view.
+        let first = places_of(w)
+        assert first.len() == 2 && first[0] > 2
+        let edition = w.book.edition
+        for lng in [60.0f64, 0.0, -65.0] { for bearing in [0.0f64, 30.0] {
+            let there = Camera { lng, bearing, ..cam }
+            w.rehearse(there)
+            let drawn = w.letters_of_all(there)
+            assert !drawn.is_empty() && drawn == plain.letters_of_all(there)
+        } }
+        assert places_of(w) == first && w.book.edition == edition
+        // Another zoom level, and another distance between them.
+        w.rehearse(Camera { zoom: 3.5, ..cam })
+        let more = places_of(w)
+        assert more[0] > first[0]
+        w.style.layers[0].set("symbol-spacing", .Lit(.Num(300.0)), (0.0, 0.0), 0.0)
+        w.rehearse(Camera { zoom: 3.5, ..cam })
+        assert places_of(w)[0] < more[0]
+    }
+}
+
+test "labels are strung anew when their letters come" {
+    let w = streets()?
+    let font = w.fonts.remove("A") ?? Map.new()
+    let some = font.clone()
+    let _ = some.remove('b')
+    w.fonts.insert("A", some)
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 2.5, width: 300, height: 200 }
+    provide { std.tasks.Tasks.Deterministic } {
+        w.rehearse(cam)
+        let before = w.letters_of_all(cam)
+        w.fonts.insert("A", font)
+        w.letters_edition += 1
+        w.rehearse(cam)
+        let plain = streets()?
+        assert w.letters_of_all(cam).len() > before.len() && w.letters_of_all(cam) == plain.letters_of_all(cam)
+    }
+}
