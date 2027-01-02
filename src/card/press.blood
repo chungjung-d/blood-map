@@ -463,7 +463,7 @@ priv fn Press.mark(mut p: Press, m: bloodmap.gfx.Mat3, src: (f64, f64, f64, f64)
     let all: [f32; 20] = [
         m.a.to_f32(), m.b.to_f32(), m.c.to_f32(), m.d.to_f32(), m.e.to_f32(), m.f.to_f32(), m.g.to_f32(), m.h.to_f32(), m.i.to_f32()
         src.0.to_f32(), src.1.to_f32(), src.2.to_f32(), src.3.to_f32(), (ink & 0xffff).to_f32(), (ink >> 16).to_f32(), kind.to_f32()
-        (edge.scale * 8.0 / 255.0).to_f32(), edge.grow.to_f32(), (if edge.blur > 0.0 { edge.blur * 1.19 + 0.8 } else { 0.0 }).to_f32(), 0.0
+        (edge.scale * 8.0 / 255.0).to_f32(), edge.grow.to_f32(), bloodmap.gfx.softness(edge.blur).to_f32(), 0.0
     ]
     for v in all { p.marks.floats.push(v) }
 }

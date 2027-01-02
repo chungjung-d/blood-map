@@ -76,7 +76,8 @@ void main() {
             stop[i] = S[3].x > 0.5 ? -half_wide : 0.0;
         } else if (blunt) {
             turn[i] = half_cos * slope;
-            stop[i] = (outer - half_wide) * half_cos;
+            // Where it turns by more than 120 degrees it is cut off at the corner itself.
+            stop[i] = (half_cos < 0.5 ? outer : outer - half_wide) * half_cos;
         }
     }
     // Numbers stay small, and so exact, when what is far outside of the view is cut off.

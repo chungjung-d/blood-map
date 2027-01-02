@@ -208,7 +208,8 @@ fn line_shape(src: bloodmap.tile.Layer, ids: Vec<u32>, id: u32, r: Ruler) -> blo
             }
             let n = at.len()
             if n < 2 { continue }
-            let closed = n > 3 && at[0] == at[n - 1]
+            // Who draws a line that ends where it began wants it to have ends. A polygon has none.
+            let closed = f.kind is .Polygon && n > 3 && at[0] == at[n - 1]
             for i in 1..n {
                 r.put(at[i - 1], mut words)
                 r.put(at[i], mut words)

@@ -22,7 +22,7 @@ priv struct Letter {
 priv fn letter(mut px: [u32], w: u64, g: bloodmap.gfx.Sdf, l: Letter, x0: u64, y0: u64, x1: u64, y1: u64, mut line: Vec<f32>) {
     if g.w == 0 || g.h == 0 || l.du <= 0.0 || x1 <= x0 { return }
     // What the field has to say for a pixel to be touched at all.
-    let least = std.f32.max(191.25 - (l.rim.grow + if l.rim.half > 0.0 { l.rim.half } else { 0.5 }) / l.steps, 0.0)
+    let least = std.f32.max(191.25 - (l.rim.grow + l.rim.half) / l.steps, 0.0)
     line.clear()
     for _ in 0..g.w + 2 { line.push(0.0) }
     let du = l.du.to_f32()

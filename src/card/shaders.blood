@@ -253,7 +253,7 @@ void main() {
         } else if (!shallow && (ends.y > 0.5 || half_cos * ends.z < 1.0)) {
             // Cut off straight.
             float half_sin = slope * half_cos;
-            float d = past * half_sin + (outer - size.x - size.y) * half_cos;
+            float d = past * half_sin + (half_cos < 0.5 ? outer : outer - size.x - size.y) * half_cos; // at the corner itself where it is sharp
             full *= cut(-d / mix(across, ahead, half_sin));
         } else if (mine.y > 1.5) full *= cut((outer * slope - past) / ahead);
     }
