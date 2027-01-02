@@ -421,18 +421,20 @@ pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
     let reach = props.num("fill-extrusion-ambient-occlusion-ground-radius", 3.0, 0, w.nowhere)
     let sheets = w.plots(l, props, "fill-extrusion", shot)
     if how.lamp.shadow * strength > 0.0 {
-        let ink = bloodmap.color.Rgba { a: how.lamp.shadow * strength * 0.7, ..bloodmap.color.BLACK }
         let parts = std.tasks.par_map_dynamic(sheets.view_of(), 1, { s =>
             let part = bloodmap.gfx.List.new(list.width, list.height)
             let run = Run { from: 0, color: .None }
             let src = w.on(s)
             let pen = bloodmap.gfx.Pen.new(s.fit.mat, s.fit.clip.grow(src.extent), s.fit.view.grow(src.extent), s.fit.device())
-            for id in w.picked(s, l, shot, 400.0) { shadow(src, id.to_u64(), how, shot, s.fit, ink, mut pen, mut run, mut part) }
+            for id in w.picked(s, l, shot, 400.0) { shadow(src, id.to_u64(), how, shot, s.fit, mut pen, mut run, mut part) }
             run.flush(mut part)
             part
         })
+        // As one picture, so that where the shadows of two buildings meet it is no darker than in one.
+        list.cmds.push(.Begin { opacity: how.lamp.shadow * strength * 0.7, solid: false })
         list.reserve(parts)
         for part in parts { list.join(part) }
+        list.cmds.push(.End)
     }
     if gloom <= 0.0 || reach <= 0.0 { return }
     let ink = bloodmap.color.Rgba { a: gloom * 0.6, ..bloodmap.color.BLACK }
@@ -455,7 +457,7 @@ pub fn shade_layer(w: World, l: bloodmap.style.Layer, props: Props, shot: Shot, 
 }
 
 /// The shadow of feature `f`: its footprint, and what every side of it sweeps over.
-priv fn shadow(src: bloodmap.tile.Layer, f: u64, how: Build, shot: Shot, fit: Fit, ink: bloodmap.color.Rgba, mut pen: bloodmap.gfx.Pen, mut run: Run, mut list: bloodmap.gfx.List) {
+priv fn shadow(src: bloodmap.tile.Layer, f: u64, how: Build, shot: Shot, fit: Fit, mut pen: bloodmap.gfx.Pen, mut run: Run, mut list: bloodmap.gfx.List) {
     let feature = src.features[f]
     let top = std.f64.max(how.top.at(shot.cam.zoom, f, src), 0.0)
     let base = std.f64.max(how.base.at(shot.cam.zoom, f, src), 0.0)
@@ -468,7 +470,7 @@ priv fn shadow(src: bloodmap.tile.Layer, f: u64, how: Build, shot: Shot, fit: Fi
     let all = b.with(bloodmap.tile.Pt { x: b.x0 + from.x + by.x, y: b.y0 + from.y + by.y }).with(bloodmap.tile.Pt { x: b.x1 + from.x + by.x, y: b.y1 + from.y + by.y })
     let .Some(far) = fit.nearness(fit.mat, all, 0.0, shot.width, shot.height) else { return }
     if std.f64.hypot(by.x, by.y) * fit.device() / far < TINY || shot.air.clear(far) < GONE { return }
-    run.switch(mut list, shot.fade(ink, far))
+    run.switch(mut list, shot.fade(bloodmap.color.BLACK, far))
     for part in feature.parts.0..feature.parts.1 {
         let ring = src.part(part)
         let foot = [bloodmap.tile.Pt { x: q.x + from.x, y: q.y + from.y } for q in ring]
@@ -496,4 +498,23 @@ test "a rig knows where the camera is" {
     // It is south-west of what it looks at when looking north-east.
     let at = bloodmap.tile.place(cam.chart, cam.lng, cam.lat)
     assert r.foot.x < at.x && r.foot.y > at.y
+}
+
+test "where two shadows meet it is no darker than in one" {
+    // The sun is low in the south-west, so that the shadow of one tower falls on that of the other. In the haze the
+    // one further away is a little lighter.
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"light":{"anchor":"map","position":[1,225,70],"intensity":0,"shadow-intensity":1},"sky":{"fog-ground-blend":0},
+        "sources":{"g":{"type":"geojson","data":{}}},"layers":[{"id":"ground","type":"background","paint":{"background-color":"#fff"}},
+        {"id":"house","type":"fill-extrusion","source":"g","paint":{"fill-extrusion-height":90,"fill-extrusion-color":"#fff"}}]}"##).view_of())?
+    let w = World.new(move style)
+    w.tiles.insert("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-0.0009,0.0001],[-0.0007,0.0001],[-0.0007,0.0003],[-0.0009,0.0003],[-0.0009,0.0001]]]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[-0.0006,0.0004],[-0.0004,0.0004],[-0.0004,0.0006],[-0.0006,0.0006],[-0.0006,0.0004]]]}}]}"#)?))
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 16.0, pitch: 70.0, width: 200, height: 200 }
+    provide { std.tasks.Tasks.Deterministic, bloodmap.soft.Cpu } {
+        let frame = bloodmap.gfx.Renderer.draw(w.compose(cam), w.assets)
+        let least: u32 = 255
+        for p in frame.px { least = std.num.min(least, p & 255) }
+        assert least > 73 && least < 85
+    }
 }
