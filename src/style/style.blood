@@ -344,15 +344,20 @@ pub fn Layer.from_json(j: std.json.Value, mut warnings: Vec<str>) -> Option<Laye
         kind,
         source: text_of(j, "source"),
         source_layer: text_of(j, "source-layer"),
-        // The camera can go below zoom 0, and layers without a limit come along.
-        min_zoom: number_of(j, "minzoom", -100.0),
-        max_zoom: number_of(j, "maxzoom", 24.0),
+        min_zoom: least_zoom(number_of(j, "minzoom", 0.0)),
+        max_zoom: most_zoom(number_of(j, "maxzoom", 0.0)),
         filter: keep,
         props,
         glides,
         fades: Map.new(),
     })
 }
+
+/// The zoom a layer is drawn from, as a style has it. 0 is no limit, as in MapLibre GL JS: the camera can go below that.
+pub fn least_zoom(z: f64) -> f64 { if z == 0.0 { -100.0 } else { z } }
+
+/// The zoom a layer is drawn up to. 0 is no limit here as well, and there are styles that have it.
+pub fn most_zoom(z: f64) -> f64 { if z == 0.0 { 24.0 } else { z } }
 
 /// Reads an entry that takes everything but its paint from another one, as older styles have them.
 priv fn Layer.from_ref(j: std.json.Value, all: std.json.Value, mut warnings: Vec<str>) -> Option<Layer> {
@@ -544,6 +549,13 @@ test "font files and the characters they are for" {
     let j = std.json.Value.parse(r#"{"font-faces":{"A":"a.ttf","B":[{"url":"k.ttf","unicode-range":["U+1780-17FF","U+4??","nope"]}]}}"#)?
     let f = read_fonts(j, mut w)
     assert f.get("A")?[0].ranges == [(0, 0x10ffff)] && f.get("B")?[0].ranges == [(0x1780, 0x17ff), (0x400, 0x4ff)] && w.len() == 1
+}
+
+test "a limit of zoom 0 is none" {
+    let s = read(std.bytes.of_str(r#"{"version":8,"sources":{},"layers":[{"id":"a","type":"background","minzoom":0,"maxzoom":0},{"id":"b","type":"background","minzoom":3,"maxzoom":5},{"id":"c","type":"background"}]}"#))?
+    assert s.layers[0].min_zoom < -2.0 && s.layers[0].max_zoom == 24.0
+    assert s.layers[1].min_zoom == 3.0 && s.layers[1].max_zoom == 5.0
+    assert s.layers[2].min_zoom < -2.0 && s.layers[2].max_zoom == 24.0
 }
 
 test "layers that differ in looks only place their symbols alike" {

@@ -258,17 +258,6 @@ priv fn Walk.marks(walk: Walk, s: Shaped, path: Path, a: Anchor, d: Desk, base: 
     out
 }
 
-/// Whether all of `b` is inside the fence.
-priv fn kept_in(fence: (bloodmap.gfx.Mat3, bloodmap.tile.Box2), b: bloodmap.gfx.Bounds) -> bool {
-    let (inv, tile) = fence
-    let corners: [(f64, f64); 4] = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
-    for (x, y) in corners {
-        let (u, v) = inv.apply(x, y)
-        if u < tile.x0 || v < tile.y0 || u > tile.x1 || v > tile.y1 { return false }
-    }
-    true
-}
-
 /// Where a text is, and the room it takes: at `base`, or along the line of its anchor. `grain` is how many device pixels a
 /// unit of it comes to.
 pub struct Laid { spaces: Vec<Space>, base: bloodmap.gfx.Mat3, grain: f64, walk: Option<Walk> }
@@ -443,7 +432,7 @@ priv fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Or
             let around = fits_icon && has_text
             if r.sign is .Some(s) && !around {
                 hung = hang(s, s.box(), s.box(), a, d)
-                if !past.followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
+                if !past.followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) }
                 if brief && !icon_fits && !d.icon.optional { continue }
             }
             // Text: the first option that fits, at first without anything under it.
@@ -463,7 +452,7 @@ priv fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Or
                 let over: Overlap = if twice && turn < some { .Never } else { d.text_over }
                 match move lay_text(r, options[i], some > 1, a, d) {
                     .Some(l) => {
-                        fits = l.spaces.all({ b => taken.is_free(b, over) }) && (if r.fence is .Some(f) { l.spaces.all { b => kept_in(f, b.box) } } else { true })
+                        fits = l.spaces.all({ b => taken.is_free(b, over) })
                         laid = .Some(move l)
                         chosen = i
                     }
@@ -475,7 +464,7 @@ priv fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Or
             if brief && has_text && !fits && !d.text.optional { continue }
             if r.sign is .Some(s) && around {
                 hung = w.hang_around(s, r, options[chosen], a, d)
-                if !past.followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) && (if r.fence is .Some(f) { kept_in(f, h.room) } else { true }) }
+                if !past.followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) }
             }
             // Both parts must fit, unless the one that does not is optional.
             let text_shown = has_text && fits && (!has_icon || icon_fits || d.icon.optional)

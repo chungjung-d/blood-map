@@ -145,11 +145,11 @@ pub fn Engine.set_property(mut e: Engine, id: str, key: str, j: std.json.Value) 
     e.world.style.layers[i].set(key, made, e.world.style.glide, e.world.now)
 }
 
-/// Shows a layer from `least` zoom up to, not including, `most`.
+/// Shows a layer from `least` zoom up to, not including, `most`. 0 is no limit for either.
 pub fn Engine.set_zoom_range(mut e: Engine, id: str, least: f64, most: f64) fails { ControlError } {
     let i = e.layer_at(id)?
-    e.world.style.layers[i].min_zoom = least
-    e.world.style.layers[i].max_zoom = most
+    e.world.style.layers[i].min_zoom = bloodmap.style.least_zoom(least)
+    e.world.style.layers[i].max_zoom = bloodmap.style.most_zoom(most)
 }
 
 /// Merges the object `j` into the state of feature `id`, which `feature-state` reads.

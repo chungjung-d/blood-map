@@ -102,11 +102,25 @@ pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2
     for (prefix, address) in e.world.style.sprites.clone() {
         // The sheet for fine screens or the other one, or whichever there is.
         let at = absolute(base, address)
-        let (fine, plain): (Vec<str>, Vec<str>) = (["$at@2x.json", "$at@2x.png"], ["$at.json", "$at.png"])
+        let (fine, plain) = (sheet_at(at, "@2x"), sheet_at(at, ""))
         let ways: Vec<Vec<str>> = if scale > 1.0 { [fine, plain] } else { [plain, fine] }
         e.opening.push(Opening.new(Need { key: "sprite/$prefix", urls: [], what: .Sprite(prefix.clone()) }, move ways))
     }
     e
+}
+
+/// The index and the picture of the sheet of icons at `at`. What follows a question mark, such as a key, stays at the end.
+fn sheet_at(at: str, size: str) -> Vec<str> {
+    let mark: Option<u64> = try at.find("?")
+    let cut = mark ?? at.len()
+    let path = at[..cut]
+    let rest = at[cut..]
+    ["$path$size.json$rest", "$path$size.png$rest"]
+}
+
+test "the key of a sheet of icons stays at the end" {
+    assert sheet_at("https://a.org/sprite", "@2x") == ["https://a.org/sprite@2x.json", "https://a.org/sprite@2x.png"]
+    assert sheet_at("https://a.org/sprite?key=a.b", "") == ["https://a.org/sprite.json?key=a.b", "https://a.org/sprite.png?key=a.b"]
 }
 
 /// Something to be loaded before the first tile, and where else it may be found if it is not where `need` says.
