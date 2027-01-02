@@ -113,9 +113,9 @@ pub struct Spot {
 }
 
 /// A text with everything in its place. When it runs `down`, all of this is still as if it ran to the
-/// right: it takes a quarter turn to the right around the anchor to get there. `drop` is how much of how far
-/// down it is was asked for.
-pub struct Shaped { pub spots: Vec<Spot>, pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64, pub down: bool, pub drop: f64 }
+/// right: it takes a quarter turn to the right around the anchor to get there. `slide` and `drop` are how
+/// much of how far to the right and down it is was asked for.
+pub struct Shaped { pub spots: Vec<Spot>, pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64, pub down: bool, pub slide: f64, pub drop: f64 }
 
 /// Alignment as fractions: 0 puts the left or top edge at the anchor, 1 the right or bottom.
 pub fn anchor_of(name: str) -> (f64, f64) {
@@ -357,7 +357,7 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
             spots[k].row += dy + drop
         }
     }
-    .Some(Shaped { spots, x0: right - widest * h, y0: dy, x1: right + widest * (1.0 - h), y1: dy + tall, down: s.down, drop: s.by.1 })
+    .Some(Shaped { spots, x0: right - widest * h, y0: dy, x1: right + widest * (1.0 - h), y1: dy + tall, down: s.down, slide: s.by.0, drop: s.by.1 })
 }
 
 /// Every glyph 10 wide and 20 tall, for tests.

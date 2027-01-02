@@ -380,8 +380,8 @@ priv fn World.stance(w: World, props: Props, part: str, cam: Camera, on_line: bo
     Stance {
         turns,
         steps: rotation == "viewport-glyph" && on_line,
-        // On a map seen from straight above there is no difference.
-        lies: (pitch == "map" || (pitch == "auto" && turns)) && cam.pitch > 0.0,
+        // On a flat map seen from straight above there is no difference.
+        lies: (pitch == "map" || (pitch == "auto" && turns)) && (cam.pitch > 0.0 || w.roundness(cam) > 0.0),
         upright: props.flag("$part-keep-upright", upright, 0, w.nowhere),
         by,
         icon: part == "icon",
@@ -609,6 +609,7 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
         }
         let f = wish.feature.to_u64()
         let feature = src.features[f]
+        ink.turn()
         if !(feature.kind is .Point) {
             for a in points_of(w, d, src, f, fit, up) { w.stamp_at(d, s, box, a, order, heeded, mut taken, mut ink) }
             continue
