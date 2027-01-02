@@ -19,8 +19,19 @@ priv fn held(h: u64) -> Option<Page> { std.hot.try_box_take<Page>(h) }
 
 priv fn back(h: u64, move p: Page) { let _ = std.hot.try_box_put(h, move p) }
 
+/// Which edition of these calls this is. It goes up when one of them changes so that who called it before no longer can.
+@export("map_abi")
+pub fn map_abi() -> u32 { 1 }
+
 /// A map in the style at `url`. `options` is JSON: `center` as [longitude, latitude], `zoom`, `bearing`, `pitch`,
 /// `roll`, all where the style starts by default, and `scale`, the device pixels to a CSS pixel.
+///
+/// Who makes pictures instead of showing a map that moves has some more:
+/// `still`: true asks for no more tiles than the view needs, and not for coarser ones in case it moves.
+/// `clear`: true has `map_draw` leave clear what no layer covers, instead of laying it on a colour.
+/// `fonts`: font files to take letters from that the style and its server do not have, as a list of files, best first, or
+/// true for those that computers usually have. An entry can also be `{"url": "a.ttc", "index": 1, "bold": true,
+/// "script": "arab"}`. `map_asks` names them as `font:` and the file. Nothing in a style can bring about such an address.
 @export("map_new")
 pub fn map_new(url: [u8], options: [u8]) -> u64 {
     match std.hot.try_box_new_shared(Page.new(text_of(url), json_of(options))) {
@@ -93,12 +104,14 @@ pub fn map_take(h: u64) -> u32 {
     out
 }
 
-/// Draws the map, with `margin` more CSS pixels on every side, into `out`, which has four bytes for every device pixel.
+/// Draws the map, with `margin` more CSS pixels on every side, into `out`, which has four bytes for every device pixel:
+/// width times `scale`, rounded, and height likewise. 0 when it did not, as the style is not here or `out` has another size.
 @export("map_draw")
-pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) {
-    let .Some(p) = held(h) else { return }
-    if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) } } else { provide { std.tasks.PoolTasks } { p.draw(now, margin.to_u64(), mut out) } }
+pub fn map_draw(h: u64, now: f64, margin: u32, mut out: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let drawn = if std.os.target() is .Wasm { provide { std.tasks.Tasks.Deterministic } { p.draw(now, margin.to_u64(), mut out) } } else { provide { std.tasks.PoolTasks } { p.draw(now, margin.to_u64(), mut out) } }
     back(h, move p)
+    if drawn { 1 } else { 0 }
 }
 
 /// Works out what several drawers need to draw the map together, and says how many words that is. `anew` is 1 when they

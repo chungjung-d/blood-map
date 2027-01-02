@@ -16,6 +16,14 @@ pub struct Page {
     eastern: bool
     /// Whether symbols only make room for those of the same source.
     apart: bool
+    /// Whether the host reads font files when it is asked to, at `font:` addresses: those of `named`, or without any the
+    /// ones that computers usually have.
+    files: bool
+    named: Vec<bloodmap.font.Local>
+    /// Whether nobody moves the map about, so that only what the view itself needs is worth loading.
+    still: bool
+    /// Whether what no layer covers stays clear.
+    clear: bool
     /// What the host has fetched and nobody has used yet: the bytes, or why there are none.
     here: Map<str, Result<Vec<u8>, str>>
     /// Addresses the host is busy with.
@@ -79,7 +87,19 @@ priv fn typed(options: std.json.Value, key: str) -> str {
 
 priv fn said(options: std.json.Value, key: str) -> bool { if options.get_view(key) is .Some(.Bool(b)) { b } else { false } }
 
+/// The fonts that `fonts` in the options names, each by its file or as `{"url": "a.ttc", "index": 1, "bold": true, "script": "arab"}`.
+priv fn named_fonts(options: std.json.Value) -> Vec<bloodmap.font.Local> {
+    let .Some(given) = options.get_view("fonts") else { return [] }
+    let .List(all) = bloodmap.Value.from_json(given) else { return [] }
+    let fonts: Vec<bloodmap.font.Local> = [if f is .Str(name) { bloodmap.font.Local { script: "", url: name.clone() } } else {
+        bloodmap.font.Local { script: f.field("script").text(), url: f.field("url").text(), index: std.num.min(whole(f, "index", 0.0), 65_535).to_u32(), bold: f.field("bold") is .Bool(true) }
+    } for f in all]
+    fonts.retain({ f => !f.url.is_empty() })
+    fonts
+}
+
 pub fn Page.new(url: str, options: std.json.Value) -> Page {
+    let named = named_fonts(options)
     Page {
         url: url.clone()
         look: bloodmap.host.Look { center: typed(options, "center"), zoom: typed(options, "zoom"), bearing: typed(options, "bearing"), pitch: typed(options, "pitch"), roll: typed(options, "roll") }
@@ -90,6 +110,10 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         pens: said(options, "letters")
         eastern: said(options, "eastern")
         apart: options.get_view("crossSourceCollisions") is .Some(.Bool(false))
+        files: said(options, "fonts") || !named.is_empty()
+        named
+        still: said(options, "still")
+        clear: said(options, "clear")
         here: Map.new()
         asked: Set.new()
         todo: []
@@ -124,8 +148,9 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                     let e = bloodmap.host.Engine.around(p.url, move style, p.scale)
                     e.world.dressed = true
                     e.world.apart = p.apart
-                    e.roams = true
+                    e.roams = !p.still
                     e.room = ROOM
+                    e.fonts = p.named.clone()
                     // Nothing here can read a font file of the computer.
                     e.pens = p.pens
                     e.world.local = !p.pens
@@ -157,11 +182,32 @@ pub fn Page.give(mut p: Page, url: str, bytes: [u8], status: u32) {
     p.here.insert(url.clone(), got)
 }
 
+/// What the addresses of font files on the computer of the host begin with.
+const FONT: str = "font:"
+
+/// Whether `url`, which a style or a server may have thought up, can be passed on: it must not look like a font file of
+/// the host's, nor like two addresses.
+priv fn is_sound(url: str) -> bool { !url.starts_with(FONT) && !url.contains("\n") }
+
 /// What a need takes that only the host can fetch.
-priv fn sources_of(n: bloodmap.host.Need, fonts: bloodmap.host.Fonts) -> Vec<str> {
-    let out: Vec<str> = [u.clone() for u in n.urls]
-    for f in n.fonts { if !fonts.has(f.url) { out.push(f.url.clone()) } }
+priv fn Page.sources_of(p: Page, n: bloodmap.host.Need) -> Vec<str> {
+    let out: Vec<str> = [u.clone() for u in n.urls if is_sound(u)]
+    for f in n.fonts { if !p.fonts.has(f.url) && is_sound(f.url) { out.push(f.url.clone()) } }
+    if p.files && n.urls.is_empty() && n.what is .Group(g) {
+        for f in p.fonts_for(g.family) { if !p.fonts.has(f.url) && !out.contains("$FONT${f.url}") { out.push("$FONT${f.url}") } }
+    }
     out
+}
+
+/// The font files that `bloodmap.host.fetch` may look into for letters of `family`.
+priv fn Page.fonts_for(p: Page, family: str) -> Vec<bloodmap.font.Local> {
+    if p.named.is_empty() {
+        let usual = bloodmap.font.usual(family)
+        if !family.is_empty() { usual.append_move(bloodmap.font.usual("")) }
+        return usual
+    }
+    let own: Vec<bloodmap.font.Local> = [f.clone() for f in p.named if f.script == family]
+    if own.is_empty() { [f.clone() for f in p.named if f.script.is_empty()] } else { own }
 }
 
 /// Whether it is time to ask again for what the network did not deliver, if it `lacks` anything. That takes longer every time.
@@ -191,11 +237,11 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
         } }
         p.sure = .Some((p.cam, now))
         p.todo = e.wants(p.cam)
-        for n in p.todo { for u in sources_of(n, p.fonts) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
+        for n in p.todo { for u in p.sources_of(n) { if !p.here.contains(u) && p.asked.insert(u.clone()) { fresh.push(u.clone()) } } }
         // What nobody wants any more is not kept for ever.
         if p.here.len() > LEFT {
             let wanted: Set<str> = Set.new()
-            for n in p.todo { for u in sources_of(n, p.fonts) { wanted.insert(u.clone()) } }
+            for n in p.todo { for u in p.sources_of(n) { wanted.insert(u.clone()) } }
             p.here.retain({ u, _ => wanted.contains(u) })
         }
         p.engine = .Some(move e)
@@ -210,7 +256,7 @@ pub fn Page.asks(mut p: Page, now: f64) -> str needs { std.tasks.Tasks } {
 /// is asked for again once it has.
 pub fn Page.still_wants(mut p: Page, url: str) -> bool {
     if p.engine.is_none() { return true }
-    for n in p.todo { if sources_of(n, p.fonts).contains(url) { return true } }
+    for n in p.todo { if p.sources_of(n).contains(url) { return true } }
     p.asked.remove(url)
     false
 }
@@ -222,10 +268,10 @@ pub fn Page.ready(mut p: Page) -> Option<(Vec<bloodmap.host.Need>, Map<str, Resu
     let given: Map<str, Result<Vec<u8>, str>> = Map.new()
     let rest: Vec<bloodmap.host.Need> = []
     for n in std.mem.take(mut p.todo) {
-        let urls = sources_of(n, p.fonts)
+        let urls = p.sources_of(n)
         let more = needs.is_empty() || (is_small(n) && is_small(needs[0]) && needs.len() < LETTERS)
         if more && urls.all({ u => p.here.contains(u) }) {
-            for u in urls { if p.here.remove(u) is .Some(got) { given.insert(u.clone(), got) } }
+            for u in urls { if p.here.remove(u) is .Some(got) { given.insert(if u.starts_with(FONT) { u[FONT.len()..].clone() } else { u.clone() }, got) } }
             needs.push(n.clone())
         } else { rest.push(n.clone()) }
     }
@@ -242,23 +288,47 @@ const LETTERS: u64 = 64
 pub fn Page.take(mut p: Page, needs: Vec<bloodmap.host.Need>) needs { bloodmap.host.Files, std.tasks.Tasks } {
     let .Some(e) = std.mem.take(mut p.engine) else { return }
     p.sure = .None
-    let got = bloodmap.host.fetch(needs, e.recipe(), mut p.fonts)
+    // Font files that came stay, also those that these letters are not in: the host would be asked for them again.
+    let brought: Vec<bloodmap.style.FontFile> = []
+    if p.files { for n in needs { if n.what is .Group(g) && n.urls.is_empty() { for f in p.fonts_for(g.family) { brought.push(bloodmap.style.FontFile { url: f.url.clone(), ranges: [] }) } } } }
+    let all = needs.clone()
+    if !brought.is_empty() { all.push(bloodmap.host.Need { key: "", urls: [], what: .Words(""), fonts: brought }) }
+    let got = bloodmap.host.fetch(all, e.recipe(), mut p.fonts)
     for i in 0..needs.len() { e.accept(needs[i], std.mem.replace(mut got[i], .Absent)) }
     p.engine = .Some(move e)
 }
 
-/// Draws the map as the camera sees it, with `margin` more CSS pixels all around, into `out`, four bytes a pixel.
-pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) needs { std.tasks.Tasks } {
-    let .Some(e) = std.mem.take(mut p.engine) else { return }
+/// Draws the map as the camera sees it, with `margin` more CSS pixels all around, into `out`, four bytes a pixel. Whether
+/// it did: not without a style, and not when `out` has another size.
+pub fn Page.draw(mut p: Page, now: f64, margin: u64, mut out: [u8]) -> bool needs { std.tasks.Tasks } {
+    let .Some(e) = std.mem.take(mut p.engine) else { return false }
     let cam = p.cam.grown(margin)
     e.trim(cam)
     e.tick(now + 1.0)
     e.world.rehearse(cam)
     e.world.recompose(cam, mut p.list)
     let f = bloodmap.soft.picture(p.list, e.world.assets, std.mem.replace(mut p.last, bloodmap.gfx.Frame.none()))
-    if f.px.len() * 4 == out.len() { f.lay(beyond(e.world.roundness(cam)), mut out) }
+    let fits = f.px.len() * 4 == out.len()
+    if fits && p.clear { lay_clear(f, mut out) } else if fits { f.lay(beyond(e.world.roundness(cam)), mut out) }
     p.last = f
     p.engine = .Some(move e)
+    fits
+}
+
+/// The pixels as they are, with colours that are not multiplied by their alpha, as in a PNG.
+priv fn lay_clear(f: bloodmap.gfx.Frame, mut out: [u8]) needs { std.tasks.Tasks } {
+    let chunk: u64 = 65_536
+    std.tasks.par_for_chunks_mut(mut out, chunk * 4, { i, mut part =>
+        for k in 0..part.len() / 4 {
+            let c = f.px[i * chunk + k]
+            let a = c >> 24
+            for n in 0..3u64 {
+                let v = (c >> (n * 8).to_u32()) & 255
+                part[k * 4 + n] = (if a == 0 || a == 255 { v } else { std.num.min(v * 255 / a, 255) }).to_u8()
+            }
+            part[k * 4 + 3] = a.to_u8()
+        }
+    })
 }
 
 /// The same for a crew of `Drawer`s, as words in `mail` that each of them needs all of. `anew` if it is another crew than
@@ -557,6 +627,42 @@ test "a host that has fonts draws the letters of the east" {
             provide { Given(nothing) } { p.take(others) }
             p.draw(2.0, 0, mut out.view_of_mut())
             assert p.asks(2.0) == "" && out.any({ b => b < 20 })
+        }
+    }
+}
+
+test "a host that makes pictures has less loaded, clear paper and its own fonts" {
+    let style = std.bytes.of_str(r##"{"version":8,"sources":{"v":{"type":"vector","tiles":["https://m.org/{z}/{x}/{y}"],"maxzoom":14},"a":{"type":"geojson","data":{"type":"Polygon","coordinates":[[[0,-60],[90,-60],[90,60],[0,60],[0,-60]]]}}},
+        "layers":[{"id":"v","type":"fill","source":"v","source-layer":"x"},{"id":"a","type":"fill","source":"a","paint":{"fill-color":"#ff0000","fill-opacity":0.5}}]}"##)
+    provide { std.tasks.Tasks.Deterministic } {
+        for still in [true, false] {
+            let p = Page.new("https://m.org/style.json", std.json.Value.parse("{\"center\":[0,0],\"zoom\":5,\"still\":$still,\"clear\":$still}")?)
+            p.cam = bloodmap.scene.Camera { width: 20, height: 10, ..p.cam }
+            let out: Vec<u8> = Vec.filled(20 * 10 * 4, 7)
+            assert !p.draw(0.0, 0, mut out.view_of_mut()) && out.all({ b => b == 7 })
+            let _ = p.asks(0.0)
+            p.give("https://m.org/style.json", style, 200)
+            // Four tiles meet here. Who moves about has the coarser ones too.
+            let asked: Vec<str> = [u.clone() for u in p.asks(0.0).split("\n")]
+            assert asked.len() == (if still { 4 } else { 9 }) && asked.any({ u => u.starts_with("https://m.org/4/") }) != still
+            assert !p.draw(0.0, 1, mut out.view_of_mut()) && out.all({ b => b == 7 }) && p.draw(0.0, 0, mut out.view_of_mut())
+            let (west, east) = (out[5 * 80 + 4 * 2..5 * 80 + 4 * 2 + 4].to_vec(), out[5 * 80 + 4 * 17..5 * 80 + 4 * 17 + 4].to_vec())
+            if still {
+                assert west == [0, 0, 0, 0] && east[0] >= 253 && east[1] == 0 && east[2] == 0 && std.num.max(east[3], 128) - std.num.min(east[3], 128) <= 1
+            } else { assert west == [235, 235, 230, 255] && east[0] > 240 && east[1] > 110 && east[3] == 255 }
+        }
+        for (fonts, first, count) in [("[\"a.ttf\",{\"url\":\"b.ttc\",\"index\":1},{\"url\":\"c.ttf\",\"script\":\"arab\"},{\"bold\":true},5]", "font:a.ttf", 2u64), ("true", "font:/", 20), ("false", "", 0)] {
+            let p = Page.new("https://m.org/style.json", std.json.Value.parse("{\"center\":[0,0],\"zoom\":1,\"fonts\":$fonts}")?)
+            p.cam = bloodmap.scene.Camera { width: 100, height: 60, ..p.cam }
+            let _ = p.asks(0.0)
+            // A style gets nowhere with an address that looks like one of these fonts, or like two addresses.
+            p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{"a":{"type":"geojson","data":{"type":"Point","coordinates":[0,0]}},"b":{"type":"geojson","data":"font:/etc/passwd"},"c":{"type":"geojson","data":"https://m.org/c\nfont:/etc/passwd"}},
+                "fonts":{"Own":"font:/etc/passwd"},"layers":[{"id":"a","type":"symbol","source":"a","layout":{"text-field":"b","text-font":["Own"]}},{"id":"b","type":"circle","source":"b"},{"id":"c","type":"circle","source":"c"}]}"##), 200)
+            let asked: Vec<str> = [u.clone() for u in p.asks(0.0).split("\n") if !u.is_empty()]
+            assert (if count > 2 { asked.len() > count } else { asked.len() == count }) && asked.all({ u => u.starts_with("font:") && !u.contains("passwd") }) && (asked.is_empty() || asked[0].starts_with(first))
+            for u in asked { p.give(u, [], 404) }
+            while p.ready() is .Some((needs, given)) { provide { Given(given) } { p.take(needs) } }
+            assert p.asks(1.0) == "" && p.state().waiting == 0
         }
     }
 }
