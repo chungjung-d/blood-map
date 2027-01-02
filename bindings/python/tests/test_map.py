@@ -228,6 +228,11 @@ class Styles(Made):
             self.map(os.path.join(self.at, "nowhere.json"))
         with self.assertRaises(blood_map.FetchError):
             self.map(self.at)
+        # One with a mistake is shown without what that is about, unless the map is strict.
+        bad = {**PLAIN, "layers": [*PLAIN["layers"], {"id": "land", "type": "fill", "source": "nowhere", "paint": {"fill-opacity": "half"}}]}
+        self.assertEqual(differs(self.map(bad).render(), self.map(PLAIN, strict=True).render()), 0)
+        with self.assertRaisesRegex(blood_map.StyleError, r"(?s)nowhere.*layers\[1\]\.paint\.fill-opacity"):
+            self.map(bad, strict=True)
         # A bit here and there: what comes of it is a picture or an error, and no end of the program.
         for at in range(0, len(text), 23):
             hurt = bytearray(text)

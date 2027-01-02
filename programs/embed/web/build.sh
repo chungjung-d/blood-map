@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds blood-map.wasm and blood-map-files.wasm next to the scripts that load them. Takes wasm-ld, which is part of LLVM:
+# Builds blood-map.wasm, blood-map-files.wasm and blood-map-rules.wasm next to the scripts that load them. Takes wasm-ld, which is part of LLVM:
 # `brew install lld`, or `apt-get install lld`.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,3 +12,4 @@ done
 build() { BLOOD_WASM_LD=$ld blood build --release --opt s "$1" --target wasm32-unknown-unknown --emit cdylib -o "$here/$2"; }
 build bloodmap.embed blood-map.wasm
 build bloodmap.files blood-map-files.wasm
+build bloodmap.rules blood-map-rules.wasm

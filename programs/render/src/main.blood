@@ -29,6 +29,8 @@ pub struct Render {
     globe: bool
     @cli.Command(help: "Report what each layer costs")
     explain: bool
+    @cli.Command(help: "Draw nothing if there is any mistake in the style, and list them all")
+    strict: bool
 }
 
 priv fn camera(r: Render, style: bloodmap.style.Style) -> bloodmap.scene.Camera fails { bloodmap.host.BadArgument } {
@@ -42,7 +44,7 @@ priv fn millis(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1.0e6, 1) 
 
 priv fn render(r: Render) needs { bloodmap.host.Files, std.tasks.Tasks, bloodmap.gfx.Renderer, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bloodmap.host.BadArgument, bloodmap.host.LoadError, std.sys.IoError, image.Error } {
     let t0 = std.time.Timer.start()
-    let e = bloodmap.host.Engine.open(r.style, bloodmap.host.number(r.scale, "--scale")?)?
+    let e = bloodmap.host.Engine.open(r.style, bloodmap.host.number(r.scale, "--scale")?, r.strict)?
     e.world.dressed = true
     if r.globe { e.set_globe(true) }
     let cam = camera(r, e.world.style)?

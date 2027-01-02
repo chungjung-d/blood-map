@@ -257,3 +257,23 @@ priv fn answer(root: str, only: str) needs { std.sys.Fs, std.sys.Stdio } fails {
     }
     std.sys.Stdio.write_out("\n$same of $done expression tests agree.\n")?
 }
+
+/// Looks for mistakes in the styles under `root`, and lists those of which the reference thinks otherwise: `NAME.input.json`
+/// is a style, and `NAME.output.json` what it says about it.
+priv fn judge(root: str, only: str) needs { std.sys.Fs, std.sys.Stdio } fails { bloodmap.host.BadArgument, std.sys.IoError } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(root)
+    let names: Vec<str> = [e.name.replace(".input.json", "") for e in all ?? [] if e.name.ends_with(".input.json") && e.name.contains(only)]
+    if names.is_empty() { fail bloodmap.host.BadArgument { what: "there are no styles in $root" } }
+    names.sort()
+    let (same, ours, theirs): (u64, u64, u64) = (0, 0, 0)
+    for name in names {
+        let found = bloodmap.style.mistakes(std.sys.Fs.read("$root/$name.input.json")?)
+        let j: Option<std.json.Value> = try std.json.Value.parse_bytes(std.sys.Fs.read("$root/$name.output.json")?)
+        let wanted = if j is .Some(v) { v.len() } else { 0 }
+        ours += found.len()
+        theirs += wanted
+        if found.is_empty() == (wanted == 0) { same += 1 } else { std.sys.Stdio.write_out("$name: $wanted mistakes, and ${found.len()} here\n")? }
+        if !only.is_empty() { for m in found { std.sys.Stdio.write_out("  ${m.text()}\n")? } }
+    }
+    std.sys.Stdio.write_out("\n$same of ${names.len()} styles are told right from wrong, by $ours mistakes where the reference has $theirs.\n")?
+}

@@ -23,10 +23,12 @@ import { load } from 'blood-map/map.mjs'
 import { readFile } from 'node:fs/promises'
 await load(await readFile(new URL(import.meta.resolve('blood-map/blood-map.wasm'))))
 const { files } = await import('blood-map/files.mjs')
-await files(await readFile(new URL(import.meta.resolve('blood-map/blood-map-files.wasm'))))"
+await files(await readFile(new URL(import.meta.resolve('blood-map/blood-map-files.wasm'))))
+const { rules } = await import('blood-map/rules.mjs')
+await rules(await readFile(new URL(import.meta.resolve('blood-map/blood-map-rules.wasm'))))"
 cat > try.ts <<'TS'
 import { BloodMap, type View } from 'blood-map'
-const map = new BloodMap(document.body, { style: 'style.json', center: [1, 2], gpu: false })
+const map = new BloodMap(document.body, { style: 'style.json', center: [1, 2], gpu: false, strict: true })
 map.addEventListener('picture', ({ detail }) => detail.took.toFixed())
 map.addEventListener('used', e => e.detail.threads + 1)
 const view: View = (await map.ready).view

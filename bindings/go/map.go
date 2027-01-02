@@ -87,6 +87,10 @@ type Options struct {
 	// is called on several goroutines at once. An error that is [fs.ErrNotExist] says that there is nothing, which is an
 	// answer too. Beside a style that is a file, files are read from its directory and below, without Fetch.
 	Fetch func(ctx context.Context, address string) ([]byte, error)
+
+	// Strict refuses a style that has any mistake, by the style specification, with an error that lists them. Without it the
+	// map shows what it can of it, and [Map.Notes] tells of what it cannot.
+	Strict bool
 }
 
 // View is where a map is looked at from.
@@ -174,7 +178,7 @@ func begin(o Options) (*Map, error) {
 }
 
 func (m *Map) open(name, address string, style []byte, o Options) (*Map, error) {
-	options := map[string]any{"still": true, "clear": true, "scale": m.scale, "fonts": !o.NoFonts}
+	options := map[string]any{"still": true, "clear": true, "scale": m.scale, "fonts": !o.NoFonts, "strict": o.Strict}
 	if len(o.Fonts) > 0 && !o.NoFonts {
 		m.fonts = map[string]bool{}
 		for _, font := range o.Fonts {

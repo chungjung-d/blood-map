@@ -1,0 +1,8 @@
+Package {
+    name: "bloodmap.rules"
+    version: "0.7.0"
+    deps: [
+        Dep { name: "bloodmap", caps: [] },
+    ]
+    ffi: Ffi { symbols: ["rules_*"] }
+}

@@ -152,4 +152,6 @@ the system, which it does with the first address; `multiprocessing` does not for
 
 **Errors.** `StyleError` is for styles and changes that cannot be used. If the style itself does not come, `Map` raises
 `FetchError`, and `render` raises `IncompleteError` for the rest. `LibraryError` says that something went wrong in the library:
-that map is gone then, and the others stay. `map.notes` lists what in a style cannot be used and was left out.
+that map is gone then, and the others stay. `map.notes` lists what in a style cannot be used and was left out. With
+`Map(..., strict=True)` a style with any mistake raises a `StyleError` that lists them all, which is for checking styles of your
+own before they go out.

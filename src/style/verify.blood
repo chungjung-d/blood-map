@@ -123,7 +123,7 @@ priv fn becomes(want: Kind, got: Kind) -> bool {
 }
 
 /// Whether the call `name` is anywhere in `j`.
-priv fn uses(j: std.json.Value, name: str) -> bool {
+fn uses(j: std.json.Value, name: str) -> bool {
     if !j.is_array() || head_of(j) == "literal" { return false }
     if head_of(j) == name { return true }
     for i in 1..j.len() { if !is_label(j, i) && j.at_view(i) is .Some(v) { if uses(v, name) { return true } } }
@@ -163,7 +163,7 @@ priv fn curve_in(j: std.json.Value) -> u64 fails { Flaw } {
 
 priv fn is_zoom(j: std.json.Value, i: u64) -> bool { if j.at_view(i) is .Some(v) { v.is_array() && head_of(v) == "zoom" } else { false } }
 
-priv fn head_of(j: std.json.Value) -> str { if j.at_view(0) is .Some(h) { h.as_str() ?? "" } else { "" } }
+fn head_of(j: std.json.Value) -> str { if j.at_view(0) is .Some(h) { h.as_str() ?? "" } else { "" } }
 
 /// The kind of a value that is written out.
 priv fn kind_of_literal(j: std.json.Value) -> Kind {
@@ -485,12 +485,16 @@ priv fn judge(j: std.json.Value, want: Option<Kind>, scope: Vec<(str, Kind)>) ->
         }
         "format" => {
             count(j, 1, MANY)?
+            let after = false
             for i in 1..n {
                 let v = arg(j, i)?
                 if !v.is_object() {
                     let _ = judge(v, .None, scope)?
+                    after = true
                     continue
                 }
+                if !after { fail Flaw { what: "how `format` shows something has to come after what that is" } }
+                after = false
                 let at = if v.get_view("vertical-align") is .Some(a) { a.as_str() ?? "center" } else { "center" }
                 if at != "bottom" && at != "center" && at != "top" { fail Flaw { what: "`vertical-align` must be one of bottom, center, top, not `$at`" } }
                 if v.get_view("text-font") is .Some(f) { let _ = need(f, Kind { base: .Array, each: .String }, scope)? }

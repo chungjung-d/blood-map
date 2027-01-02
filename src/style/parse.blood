@@ -451,7 +451,7 @@ priv fn takes_list(key: str) -> bool {
 }
 
 /// Whether a filter is written as an expression rather than in the legacy form.
-priv fn is_expression(j: std.json.Value) -> bool {
+fn is_expression(j: std.json.Value) -> bool {
     if !j.is_array() { return j.is_bool() }
     let n = j.len()
     if n == 0 { return false }

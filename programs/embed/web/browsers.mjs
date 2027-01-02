@@ -472,6 +472,39 @@ async function recovers(page) {
   assert.equal(asked.filter(url => url === '/land.json').length, 2)
 }
 
+/** A map that is strict shows no style with a mistake, and says what is wrong with it. */
+async function judges(page) {
+  await page.goto(home)
+  asked = []
+  const found = await page.evaluate(async () => {
+    const { BloodMap } = await import('./blood-map.mjs')
+    const sea = { id: 'sea', type: 'background', paint: { 'background-color': '#ff0000' } }
+    const good = { version: 8, sources: {}, layers: [sea] }
+    const bad = { version: 8, sources: {}, layers: [sea, { id: 'land', type: 'fill', source: 'land', paint: { 'fill-opacity': 'half' } }] }
+    const all = []
+    const told = promise => promise.then(() => 'shown', e => e.mistakes?.map(m => m.at) ?? e.message)
+    for (const style of [bad, good, 'style.json', 'nowhere.json']) {
+      document.querySelector('#map').replaceChildren()
+      const map = new BloodMap(document.querySelector('#map'), { style, strict: true })
+      // For a style that is not there `ready` waits, as ever.
+      const trouble = new Promise(done => map.addEventListener('trouble', e => setTimeout(() => done(e.detail), 100), { once: true }))
+      all.push(await Promise.race([told(map.ready), trouble]))
+      if (style === good) {
+        all.push(await told(map.setStyle(bad)), await map.featuresAt(200, 150).catch(e => e.message), await trouble)
+        all.push(await told(map.setStyle(good)))
+      }
+      map.remove()
+    }
+    // Without `strict` a map shows what it can.
+    document.querySelector('#map').replaceChildren()
+    all.push(await told(new BloodMap(document.querySelector('#map'), { style: bad }).ready))
+    return all
+  })
+  const wrong = ['layers[1]', 'layers[1].paint.fill-opacity']
+  const why = 'The style has 2 mistakes:\nlayers[1]: there is no source "land"\nlayers[1].paint.fill-opacity: number expected, string found'
+  assert.deepEqual(found, [wrong, 'shown', wrong, why, why, 'shown', 'shown', `${home}nowhere.json: HTTP 404`, 'shown'])
+}
+
 /** What can come along with the map itself does not wait for it, and comes once. The same goes for a thread that does not
  * start at first, and for a page that takes the map from another server. */
 async function early(page) {
@@ -713,6 +746,7 @@ for (const name of process.argv.slice(2)) {
   await waits(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await recovers(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await early(await browser.newPage({ viewport: { width: 400, height: 300 } }))
+  await judges(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await letters(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   await fonts(await browser.newPage({ viewport: { width: 400, height: 300 } }))
   for (const gpu of [true, false]) console.log(name, 'plays', await reels(await browser.newPage({ viewport: { width: 400, height: 300 } }), gpu))

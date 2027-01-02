@@ -91,9 +91,11 @@ fn load_one(url: str, how: Freshness) -> Vec<u8> needs { Files } fails { LoadErr
 }
 
 /// Opens the style at `url` (an address or a file path). Its sources and icons come with what the first
-/// picture needs. Icons are taken from the sheet that suits `scale` device pixels to a CSS pixel.
-pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails { LoadError } {
+/// picture needs. Icons are taken from the sheet that suits `scale` device pixels to a CSS pixel. If it is `strict` a style
+/// with any mistake is refused; otherwise `Engine.notes` tells of those that change what there is to see.
+pub fn Engine.open(url: str, scale: f64 = 2.0, strict: bool = false) -> Engine needs { Files } fails { LoadError } {
     let bytes = load_one(url, .Current)?
+    if strict { if bloodmap.style.refusal(bytes) is .Some(why) { fail LoadError { url: url.clone(), why } } }
     let style = bloodmap.style.read(bytes) catch { e => fail LoadError { url: url.clone(), why: e.message() } }
     Engine.around(url, move style, scale)
 }

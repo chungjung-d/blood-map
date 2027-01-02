@@ -10,6 +10,8 @@ pub struct Conform {
     tests: str
     @cli.Command(help: "The directory test/integration/expression/tests of maplibre-style-spec, to try expressions instead", default: "")
     expressions: str
+    @cli.Command(help: "The directory test/integration/style-spec/tests of maplibre-style-spec, to look for mistakes in its styles instead", default: "")
+    styles: str
     @cli.Command(help: "Instead of drawing, ask what is at places on screen, as the tests in query/tests do")
     queries: bool
     @cli.Command(help: "Only tests whose name contains this", default: "")
@@ -383,7 +385,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, bloodmap.soft.Cpu } {
         try {
             let c = cli.parse<Conform>(std.os.args())?
-            if c.expressions.is_empty() { compare(c)? } else { answer(c.expressions, c.only)? }
+            if !c.styles.is_empty() { judge(c.styles, c.only)? } else if c.expressions.is_empty() { compare(c)? } else { answer(c.expressions, c.only)? }
             0
         } catch {
             bloodmap.host.BadArgument { what } => complain(what),

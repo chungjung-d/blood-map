@@ -119,6 +119,15 @@ blood run --release bloodmap.conform.main -- --tests ../maplibre-gl-js/test/inte
 With `--queries` the program does not draw: it asks what is at places on screen, as the query tests of the reference do, and
 lists the answers that differ. Four do, by less than a pixel or in the order of what does not touch.
 
+What `strict` finds wrong with a style is compared with the tests of the specification:
+
+```sh
+blood run --release bloodmap.conform.main -- --styles ../maplibre-style-spec/test/integration/style-spec/tests
+```
+
+It tells all 53 styles there right from wrong. What keys there are and what they may be is in `src/style/rules.blood`, which
+`node .github/scripts/rules.mjs v27.7.0` makes from the specification.
+
 Broken files must not end or stop a map. With `--harm` the same tests are drawn with their files damaged, another way for
 every number above 0, and nothing is compared. When it ends early, the last name it wrote is the one to look at, with
 `--only`; `--out DIR` keeps the damaged files:

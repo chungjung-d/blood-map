@@ -4,7 +4,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [src/**, programs/embed/**, programs/files/**, site/**, docs/brand/**, workspace.blood, package.lock, programs/bench/compare/package-lock.json, .github/workflows/pages.yml]
+    paths: [src/**, programs/embed/**, programs/files/**, programs/rules/**, site/**, docs/brand/**, workspace.blood, package.lock, programs/bench/compare/package-lock.json, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir _site
           cp -r site/. _site
-          cp programs/embed/web/{blood-map.mjs,map.mjs,thread.mjs,worker.mjs,crew.mjs,drawer.mjs,gl.mjs,pen.mjs,pictures.mjs,files.mjs,blood-map.wasm,blood-map-files.wasm} _site
+          cp programs/embed/web/{blood-map.mjs,map.mjs,thread.mjs,worker.mjs,crew.mjs,drawer.mjs,gl.mjs,pen.mjs,pictures.mjs,reel.mjs,files.mjs,rules.mjs,blood-map.wasm,blood-map-files.wasm,blood-map-rules.wasm} _site
           cp docs/brand/{logo-light.svg,logo-dark.svg,icon.svg,social.jpg} _site
       - name: Add MapLibre GL JS, which the map page compares with
         run: |

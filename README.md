@@ -121,7 +121,8 @@ or something as new (glibc 2.34 for the pictures, 2.35 for the window), and on x
 Wayland or X11 there, and a Vulkan driver; the pictures need neither.
 
 Without `--style` they show [OpenFreeMap](https://openfreemap.org)'s Liberty style. `--style` takes any address or file
-of a MapLibre style, also one on a tile server of your own (`--style http://localhost:3000/…`). Downloads are kept in
+of a MapLibre style, also one on a tile server of your own (`--style http://localhost:3000/…`). With `--strict` a style with
+any mistake is not drawn, but every mistake listed. Downloads are kept in
 `~/.cache/bloodmap`, or where `BLOODMAP_CACHE` says.
 
 ### In a Blood program
@@ -259,13 +260,14 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
   every one it shows.
 - **3D**: terrain, globe, sky, haze and atmosphere; buildings with roof shapes, rounded corners, shadows and
   ambient occlusion; lines and symbols in the air.
+- **Mistakes**: a style with mistakes is drawn as well as can be, and `Engine.notes` tells what was left out. Where it
+  should be refused instead, `--strict` lists all that is wrong with it by the specification, and where. Web pages, Blood,
+  C, Python and Go have the same as an option.
 
 Not covered:
 
 - Outside of web pages, video other than WebM with VP8, and its sound. In a page the browser plays it, and whatever it can
   play will do.
-- Refusing bad styles. What is wrong with one, down to the types in its expressions, is told in `Engine.notes`;
-  it is still drawn as well as can be.
 - A GPU for pictures without a window. In web pages, apps and the window it draws everything a style can ask for.
 
 ### Compared with the reference
