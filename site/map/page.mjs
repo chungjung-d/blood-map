@@ -37,7 +37,9 @@ const typed = location.hash.slice(1).split('/').map(Number)
 const first = Number.isFinite(typed[2]) ? { zoom: typed[0], center: [typed[2], typed[1]], bearing: typed[3] || 0, pitch: typed[4] || 0 } : PLACES.Seoul
 
 let map // the map in front
+let fresh // the map that is being opened behind it
 let style // { key, url, dark }
+let wanted // the style that was asked for last, which may still be on its way
 let hills = false, ball = false
 let by = query.get('by') === 'cpu' ? 'cpu' : 'gpu'
 let rival // MapLibre GL JS, when it is there to compare with
@@ -122,15 +124,30 @@ function load(waiting) {
 
 // ——— Styles ———
 
-/** The style as its server gives it, to look at, once for each address. */
-const read = (kept => url => (kept[url] ??= fetch(url).then(r => { if (!r.ok) throw new Error(`The server answered ${r.status}.`); return r.json() })))({})
+/** The style as its server gives it, to look at, once for each address that answers. */
+const read = (kept => url => (kept[url] ??= fetch(url).then(r => { if (!r.ok) throw new Error(`The server answered ${r.status}.`); return r.json() }).catch(e => { delete kept[url]; throw e })))({})
 
 const projection = () => ({ type: ball ? 'globe' : 'mercator' })
-/** Terrain and globe of the page, put on a map that was just opened. Some styles say themselves that they are globes,
- * but whether there is one is for the button to say. */
-async function dress(m, url) {
-  await m.change({ do: 'set_projection', value: projection() }).catch(() => {})
-  if (hills) await raise(m, url)
+/** Gives a map the globe and the terrain that the buttons say, one change after the other however quickly they are
+ * pressed. Some styles say themselves that they are globes, but that is for the button. */
+function dress(m) {
+  const done = (m.dressing ?? Promise.resolve()).then(async () => {
+    const { worn } = m, now = { ball, hills }
+    if (worn.ball !== now.ball) { await m.change({ do: 'set_projection', value: projection() }); worn.ball = now.ball }
+    if (worn.hills !== now.hills) { await (now.hills ? raise(m, m.from) : lower(m)); worn.hills = now.hills }
+  })
+  m.dressing = done.catch(() => {})
+  // A map that is taken away does not answer any more.
+  return Promise.race([done, m.away]).catch(e => {
+    if (m !== map && m !== fresh) return
+    say(`That could not be done. ${e.message ?? e}`)
+    if (hills !== m.worn.hills) setHills(m.worn.hills)
+  })
+}
+function shut(m) {
+  m.leave()
+  m.box.parentElement.remove()
+  m.remove()
 }
 async function raise(m, url) {
   const { layers } = await read(url)
@@ -159,7 +176,8 @@ async function open(next, view) {
   const mine = (open.last = {})
   const box = el('div', { className: 'layer' })
   $('maps').append(box)
-  const m = new BloodMap(box, { style: new URL(next.url, location.href).href, gpu: by === 'gpu', ...view })
+  const m = (fresh = new BloodMap(box, { style: new URL(next.url, location.href).href, gpu: by === 'gpu', ...view }))
+  Object.assign(m, { from: next.url, worn: { hills: false }, away: new Promise(done => (m.leave = done)) })
   let waiting = true, trouble
   m.addEventListener('trouble', ({ detail }) => { trouble = detail; say(detail) })
   m.addEventListener('picture', ({ detail }) => {
@@ -172,20 +190,21 @@ async function open(next, view) {
   // With nothing in front yet, every picture on the way is worth seeing.
   if (!map) box.classList.add('shown')
   for (let t = 0; !m.cam && !trouble && t < 400; t++) await wait(50)
-  if (open.last !== mine || !m.cam) { m.remove(); box.remove(); if (!m.cam && open.last === mine) { load(0); throw new Error(trouble ?? 'It took too long.') } return }
-  await dress(m, next.url).catch(e => say(String(e)))
+  if (open.last !== mine || !m.cam) { shut(m); if (!m.cam && open.last === mine) { load(0); throw new Error(trouble ?? 'It took too long.') } return }
+  await dress(m)
   // Should it break down, it comes back undressed.
-  m.addEventListener('open', () => dress(m, next.url).catch(() => {}))
+  m.addEventListener('open', () => { m.worn = { hills: false }; dress(m) })
   if (map) for (let t = 0; (t < 3 || waiting) && t < 120; t++) { m.jumpTo(map.view); await wait(50) }
-  if (open.last !== mine) { m.remove(); box.remove(); return }
+  if (open.last !== mine) return shut(m)
   const old = map
   map = m
+  fresh = undefined
   credit(m.credit.textContent)
   if (m.used) spend(m.used, !!old)
   style = next
   // At once: of two maps that fade into each other both would be seen for a while.
   box.classList.add('shown')
-  if (old) { const layer = old.box.parentElement; old.remove(); layer.remove() }
+  if (old) shut(old)
   steep.last = undefined
   document.documentElement.dataset.tone = next.dark ? 'dark' : 'light'
   document.querySelector('meta[name=theme-color]').content = next.dark ? '#171112' : '#ffffff'
@@ -196,24 +215,29 @@ async function open(next, view) {
   moved()
   window.map = m
 }
+/** Draws `wanted` the way it is asked for now. If that cannot be had, the page says again what there is. */
+async function renew(view) {
+  await open(wanted, view).catch(e => {
+    say(`This style could not be drawn. ${e.message}`)
+    wanted = style
+    chosen(style)
+    if (map) paints(map.options.gpu ? 'gpu' : 'cpu')
+  })
+  const other = coming ?? rival
+  if (other && style && wanted === style && other.from !== style.url) challenge().catch(() => {})
+}
 async function pick(next) {
-  const before = style
+  wanted = next
   chosen(next)
   if (next.ball && !ball) { ball = true; press('ball', true); lift() }
   $('found').replaceChildren()
   if (rival) challenge(next).catch(() => {})
-  try {
-    await open(next, map?.view ?? first)
-  } catch (e) {
-    if (rival && before) challenge(before).catch(() => {})
-    say(`This style could not be drawn. ${e.message}`)
-    chosen(before)
-  }
+  await renew(map?.view ?? first)
 }
 
 for (const [key, s] of Object.entries(STYLES)) {
   s.key = key
-  const b = el('button', { type: 'button', onclick: () => style !== s && pick(s) }, el('img', { src: `styles/${key}.jpg`, alt: '', width: 88, height: 56 }), s.name)
+  const b = el('button', { type: 'button', onclick: () => wanted !== s && pick(s) }, el('img', { src: `styles/${key}.jpg`, alt: '', width: 88, height: 56 }), s.name)
   b.dataset.key = key
   $('styles').append(b)
 }
@@ -249,12 +273,18 @@ $('own').querySelector('form').onsubmit = async e => {
   }
 }
 
-/** Has the graphics card or the processor draw the map from here on: another map in place of this one. */
-async function draw(next) {
-  if (!style || next === (use.gpu ? 'gpu' : 'cpu')) return
+function paints(next) {
   by = next
   for (const b of ['gpu', 'cpu']) { press(`by-${b}`, b === by); press(`ours-${b}`, b === by) }
-  await open(style, map.view).catch(e => say(e.message))
+}
+/** Has the graphics card or the processor draw the map from here on: another map in place of this one. */
+async function draw(next) {
+  if (!style || (next === by && (next === 'cpu' || use.gpu))) return
+  paints(next)
+  const before = map
+  await renew(map.view)
+  // Somebody may have asked for something else meanwhile.
+  if (map === before || by !== next) return
   if (by === 'gpu') for (let t = 0; !map.used && t < 40; t++) await wait(50)
   if (by === 'gpu' && !map.used?.gpu) say('This browser has no graphics card for a page to draw with.')
 }
@@ -304,16 +334,16 @@ async function visit(name, { hills: high = false, ball: round = false, ...view }
 async function setHills(on) {
   hills = on
   press('hills', on)
-  await (on ? raise(map, style.url) : lower(map)).catch(e => say(String(e)))
-  for (const m of others()) on ? heap(m) : m.setTerrain(null) && m.getLayer(SHADE.id) && m.removeLayer(SHADE.id)
+  await Promise.all([map, fresh].filter(m => m?.cam).map(dress))
+  for (const m of others()) if (m.there) on ? heap(m) : m.setTerrain(null) && m.getLayer(SHADE.id) && m.removeLayer(SHADE.id)
 }
 async function setBall(on) {
   ball = on
   press('ball', on)
   lift()
   if (map) steep(map.view.zoom)
-  await map.change({ do: 'set_projection', value: projection() })
-  for (const m of others()) m.setProjection(projection())
+  await Promise.all([map, fresh].filter(m => m?.cam).map(dress))
+  for (const m of others()) if (m.there) m.setProjection(projection())
 }
 const act = (id, does) => { $(id).onclick = async () => { spin(0); await map?.ready; does() } }
 act('in', () => map.zoomBy(1))
@@ -457,7 +487,7 @@ async function challenge(s = style) {
     box.remove()
     throw e
   }
-  m.box = box
+  Object.assign(m, { box, from: s.url })
   const show = () => {
     box.classList.add('shown')
     away(rival)
@@ -465,7 +495,7 @@ async function challenge(s = style) {
     coming = undefined
   }
   if (rival) { coming = m; m.on('render', () => coming === m && m.loaded() && show()) } else show()
-  m.once('style.load', () => { m.setProjection(projection()); if (hills) heap(m) })
+  m.once('style.load', () => { m.there = true; m.setProjection(projection()); if (hills) heap(m) })
   const paint = m._render
   if (paint) m._render = (...a) => { const start = performance.now(), done = paint.apply(m, a); if (m === rival) theirs.picture(performance.now() - start); return done }
   const gl = m.getCanvas().getContext('webgl2'), names = gl?.getExtension('WEBGL_debug_renderer_info')
