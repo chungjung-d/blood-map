@@ -13,7 +13,7 @@ struct Rehearsal { basis: Basis, whole: bool, book: u64, rooms: bool, of: Vec<Cu
 /// What layer `l`, which `d` is for, shows.
 fn World.cue(w: World, l: bloodmap.style.Layer, d: Desk) -> Cue needs { std.tasks.Tasks } {
     let strands = w.strands(l, d)
-    let wanted = if d.on_line { w.strand_wishes(l, d, strands) } else { wishes(w, l, d) }
+    let wanted = if d.how.on_line { w.strand_wishes(l, d, strands) } else { wishes(w, l, d) }
     let known = w.known(d, wanted)
     Cue { strands, wanted, known }
 }
@@ -35,7 +35,7 @@ fn World.unlearnt(w: World, d: Desk, c: Cue) -> Vec<u64> {
         let here = c.wanted[from].place
         let to = from
         while to < c.wanted.len() && c.wanted[to].place == here { to += 1 }
-        let on: Option<view Strands> = if d.on_line && w.is_bookish(c.strands, c.wanted[from]) { w.strands_at(d, c.strands, here.to_u64()) } else { .None }
+        let on: Option<view Strands> = if d.how.on_line && w.is_bookish(c.strands, c.wanted[from]) { w.strands_at(d, c.strands, here.to_u64()) } else { .None }
         for i in from..to {
             let bare = if on is .Some(s) { s.all[c.wanted[i].cell.to_u64()].strung.is_none() } else { false }
             if c.known[i] == NO_PHRASE || bare { out.push(i) }

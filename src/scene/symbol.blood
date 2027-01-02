@@ -32,12 +32,10 @@ pub struct Group { pub stack: str, pub text: str, pub family: str }
 pub struct Letters { pub ranges: Vec<GlyphRange>, pub groups: Vec<Group>, pub words: Vec<str> }
 
 /// Whether nothing in the layer may overlap, whatever the feature.
-priv fn is_strict(props: Props, src: bloodmap.tile.Layer) -> bool {
-    for part in ["icon", "text"] {
-        if !(overlap_of(props, part, src) is .Never) || props.flag("$part-ignore-placement", false, 0, src) { return false }
-    }
-    true
-}
+priv fn Manner.is_strict(k: Manner) -> bool { k.icon_over is .Never && k.text_over is .Never && !k.icon.quiet && !k.text.quiet }
+
+/// Where feature `f` comes among those of a layer.
+fn Manner.rank_of(k: Manner, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> f64 { if k.rank is .Some(by) { by.at(zoom, f, src) } else { 0.0 } }
 
 /// How the `part` ("icon" or "text") of a layer's symbols takes to others.
 priv fn overlap_of(props: Props, part: str, src: bloodmap.tile.Layer) -> Overlap {
@@ -56,10 +54,9 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
     let width = cam.width.to_f64() * cam.scale
     let height = cam.height.to_f64() * cam.scale
     let keep = keep_of(w, l, cam)
-    let key = props.dial("symbol-sort-key", 0.0)
-    let points = props.text("symbol-placement", "point", 0, w.nowhere) == "point"
+    let points = !d.how.on_line
     let patch = PATCH * cam.scale
-    let beside = d.beside * cam.scale
+    let beside = d.how.beside * cam.scale
     let few = (width + 2.0 * beside) / patch * ((height + 2.0 * beside) / patch) < CELLS
     let cols = if few { ((width + 2.0 * beside) / patch).to_u64() + 1 } else { 1 }
     let grounded = d.grounded()
@@ -90,16 +87,15 @@ fn wishes(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Wish> needs { std.t
                         if x >= -beside && y >= -beside && x < width + beside && y < height + beside { cell = (((y + beside) / patch).to_u64() * cols + ((x + beside) / patch).to_u64()).to_u32() }
                     }
                 }
-                part.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: ids[k], cell, order: key.at(cam.zoom, f, src) })
+                part.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: ids[k], cell, order: d.how.rank_of(cam.zoom, f, src) })
             }
             part
         })
         for part in parts { out.append_copy(part) }
     }
-    if props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
+    if d.how.rank.is_some() { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
     // A text that may go to any side of its anchor has more chances.
-    let ways = std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, w.nowhere).len(), props.texts("text-variable-anchor-offset", 0, w.nowhere).len() / 2), 1, 16).to_u8()
-    if points && few && is_strict(props, w.nowhere) && !w.marks.rooms { thin(out, cols * (((height + 2.0 * beside) / patch).to_u64() + 1), RIVALS * ways) } else { out }
+    if points && few && d.how.is_strict() && !w.marks.rooms { thin(out, cols * (((height + 2.0 * beside) / patch).to_u64() + 1), RIVALS * d.how.ways) } else { out }
 }
 
 /// Leaves out symbols that stand no chance: those with several earlier ones in the same small patch.
@@ -252,17 +248,17 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
         let split: Set<str> = Set.new()
         let l = w.style.layers[i]
         if l.props.contains_str("text-field") {
-            let own = w.look_anew(l, on.cam)
-            let d = w.desk(l, w.look(l, on.cam) ?? own, on, air)
-            let falls = l.props.contains_str("text-writing-mode")
-            let wanted = if d.on_line { w.strand_wishes(l, d, w.strands(l, d)) } else { wishes(w, l, d) }
+            let own = w.guise_anew(l, on.cam)
+            let d = w.desk(l, w.guise(l, on.cam) ?? own, on, air)
+            let falls = d.how.falls
+            let wanted = if d.how.on_line { w.strand_wishes(l, d, w.strands(l, d)) } else { wishes(w, l, d) }
             let known = w.known(d, wanted)
             for i in 0..wanted.len() {
                 let wish = wanted[i]
                 if known[i] != NO_PHRASE {
                     for part in w.phrase_at(known[i], []).parts {
                         w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups)
-                        if !d.on_line { w.words_of(part.text, mut split) }
+                        if !d.how.on_line { w.words_of(part.text, mut split) }
                     }
                     continue
                 }
@@ -270,7 +266,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
                 for part in words.parts {
                     w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups)
-                    if !d.on_line { w.words_of(part.text, mut split) }
+                    if !d.how.on_line { w.words_of(part.text, mut split) }
                 }
             }
         }
@@ -292,16 +288,12 @@ pub struct Desk {
     cam: Camera
     air: Air
     props: view Props
-    places: Vec<Place>
-    stage: Stage
-    /// Metres above the ground, or above the sea when `absolute`.
-    height: Dial
-    absolute: bool
+    how: view Manner
+    places: view Vec<Place>
+    stage: view Stage
+    /// Those of `how`, as the map is turned and pitched now.
     text: Stance
     icon: Stance
-    on_line: bool
-    /// Text size close up, which sets the distances along lines.
-    top_size: Dial
     /// The deepest zoom level of the source.
     deepest: u64
     /// The same for data in one piece, and whether it is that.
@@ -309,37 +301,59 @@ pub struct Desk {
     in_one: bool
     /// How far around a tile a line counts as part of it.
     margin: f64
-    /// Where on a line: only in its middle?
-    centred: bool
-    /// How many CSS pixels beside the screen symbols may stand.
-    beside: f64
-    text_over: Overlap
-    icon_over: Overlap
-    fit: str
-    fit_pad: Vec<f64>
-    print: Print
-    badge: Badge
-    /// Whether texts may go to any of several sides of their anchors, and whether they may run down.
-    free: bool
-    falls: bool
     /// The layer by serial number, and what its phrases and the places along lines are worked out for.
     serial: u64
     reading: Reading
     laying: Reading
 }
 
+/// What the symbols of a layer have in common, as far as its properties say so. It is kept with these.
+pub struct Manner {
+    on_line: bool = false
+    /// Where on a line: only in its middle?
+    centred: bool = false
+    /// Metres above the ground, or above the sea when `absolute`.
+    height: Dial = Dial {}
+    absolute: bool = false
+    text: Stance = Stance {}
+    icon: Stance = Stance {}
+    /// Text size close up, which sets the distances along lines.
+    top_size: Dial = Dial {}
+    /// How many CSS pixels beside the screen symbols may stand.
+    beside: f64 = 0.0
+    text_over: Overlap = .Never
+    icon_over: Overlap = .Never
+    fit: str = ""
+    fit_pad: Vec<f64> = []
+    print: Print = Print {}
+    badge: Badge = Badge {}
+    has_text: bool = false
+    has_icon: bool = false
+    /// Whether texts may go to any of several sides of their anchors, how many these are, and whether that is so at points.
+    varies: bool = false
+    ways: u8 = 1
+    free: bool = false
+    /// Whether they may run down.
+    falls: bool = false
+    /// What places symbols before others, if the style says.
+    rank: Option<Dial> = .None
+    order: Order = .Placed
+    /// Whether those further down the screen come first, tile by tile.
+    by_row: bool = false
+}
+
 /// How the symbols of a layer look, apart from what they say.
 pub struct Print {
-    size: Dial
-    spacing: Dial
-    pad: Dial
-    turn: Dial
-    bend: Dial
-    opacity: Dial
-    ink: Tint
-    halo_ink: Tint
-    halo: Dial
-    blur: Dial
+    size: Dial = Dial {}
+    spacing: Dial = Dial {}
+    pad: Dial = Dial {}
+    turn: Dial = Dial {}
+    bend: Dial = Dial {}
+    opacity: Dial = Dial {}
+    ink: Tint = Tint {}
+    halo_ink: Tint = Tint {}
+    halo: Dial = Dial {}
+    blur: Dial = Dial {}
 }
 
 priv fn Print.new(p: Props) -> Print {
@@ -359,42 +373,48 @@ priv fn Print.new(p: Props) -> Print {
 
 fn Print.size_of(k: Print, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> f64 { std.f64.max(k.size.at(zoom, f, src), 0.01) }
 
+const NOT_MOVED: (f64, f64) = (0.0, 0.0)
+
 /// How texts or icons are turned, and what never differs between features.
 @derive(Copy)
 pub struct Stance {
     /// Turned with the map rather than with the screen; on lines, along the line.
-    turns: bool
+    turns: bool = false
     /// On lines, each character stands upright although the text follows the line.
-    steps: bool
+    steps: bool = false
     /// Flat on the ground rather than facing the viewer.
-    lies: bool
+    lies: bool = false
     /// Never upside down on a line.
-    upright: bool
-    /// Moved by this many CSS pixels on the ground.
-    by: (f64, f64)
+    upright: bool = false
+    /// Moved by this many CSS pixels on the ground, or with `slips` on the screen.
+    by: (f64, f64) = NOT_MOVED
+    slips: bool = false
     /// Whether this is about icons.
-    icon: bool
-    quiet: bool
-    optional: bool
+    icon: bool = false
+    quiet: bool = false
+    optional: bool = false
 }
 
-priv fn World.stance(w: World, props: Props, part: str, cam: Camera, on_line: bool, upright: bool) -> Stance {
-    let rotation = props.text("$part-rotation-alignment", "auto", 0, w.nowhere)
+priv fn Stance.new(props: Props, part: str, on_line: bool, upright: bool, nowhere: bloodmap.tile.Layer) -> Stance {
+    let rotation = props.text("$part-rotation-alignment", "auto", 0, nowhere)
     let turns = rotation == "map" || (rotation == "auto" && on_line)
-    let pitch = props.text("$part-pitch-alignment", "auto", 0, w.nowhere)
-    let by = slide_of(w, props, "$part-translate", cam)
+    let pitch = props.text("$part-pitch-alignment", "auto", 0, nowhere)
+    let (by, slips) = slide_by(props, "$part-translate", nowhere)
     Stance {
         turns,
         steps: rotation == "viewport-glyph" && on_line,
-        // On a flat map seen from straight above there is no difference.
-        lies: (pitch == "map" || (pitch == "auto" && turns)) && (cam.pitch > 0.0 || w.roundness(cam) > 0.0),
-        upright: props.flag("$part-keep-upright", upright, 0, w.nowhere),
+        lies: pitch == "map" || (pitch == "auto" && turns),
+        upright: props.flag("$part-keep-upright", upright, 0, nowhere),
         by,
+        slips,
         icon: part == "icon",
-        quiet: props.flag("$part-ignore-placement", false, 0, w.nowhere),
-        optional: props.flag("$part-optional", false, 0, w.nowhere),
+        quiet: props.flag("$part-ignore-placement", false, 0, nowhere),
+        optional: props.flag("$part-optional", false, 0, nowhere),
     }
 }
+
+/// The same on a map that is turned like for `cam`. On a flat one seen `from_above` nothing lies that does not stand, too.
+priv fn Stance.seen(s: Stance, cam: Camera, from_above: bool) -> Stance { Stance { lies: s.lies && !from_above, by: if s.slips { turned_by(s.by, cam) } else { s.by }, slips: false, ..s } }
 
 /// How many pixels `text-translate` and `icon-translate` move things at most.
 priv fn translated(props: Props, src: bloodmap.tile.Layer) -> f64 {
@@ -427,48 +447,74 @@ fn in_turn(move all: Vec<Place>) -> Vec<Place> {
     all
 }
 
-/// What it takes to prepare the symbols of `l`, whose properties are `props`.
-fn World.desk(w: World, l: bloodmap.style.Layer, props: Props, on: Stage, air: Air) -> Desk from { props } {
-    let cam = on.cam
-    let placement = props.text("symbol-placement", "point", 0, w.nowhere)
+/// What the symbols of `l`, whose properties are `props` at `m`, have in common.
+fn Manner.new(l: bloodmap.style.Layer, props: Props, m: bloodmap.style.Moment, nowhere: bloodmap.tile.Layer) -> Manner {
+    let placement = props.text("symbol-placement", "point", 0, nowhere)
     let on_line = placement != "point"
-    let pad = props.nums("icon-text-fit-padding", 0, w.nowhere)
+    let pad = props.nums("icon-text-fit-padding", 0, nowhere)
     while pad.len() < 4 { pad.push(0.0) }
+    let varies = props.has("text-variable-anchor") || props.has("text-variable-anchor-offset")
+    let out = Manner {
+        on_line,
+        centred: placement == "line-center",
+        height: props.dial("symbol-height-offset", 0.0),
+        absolute: props.has("symbol-height-offset") && props.text("symbol-height-anchor", "ground", 0, nowhere) == "absolute",
+        text: Stance.new(props, "text", on_line, true, nowhere),
+        icon: Stance.new(props, "icon", on_line, false, nowhere),
+        top_size: dial_during(l, "text-size", bloodmap.style.Moment { zoom: 18.0, ..m.clone() }, 16.0, nowhere),
+        beside: BESIDE + 1.5 * translated(props, nowhere) + 1.5 * offset_of(props, nowhere) * props.num("text-size", 16.0, 0, nowhere),
+        text_over: overlap_of(props, "text", nowhere),
+        icon_over: overlap_of(props, "icon", nowhere),
+        fit: props.text("icon-text-fit", "none", 0, nowhere),
+        fit_pad: pad,
+        print: Print.new(props),
+        badge: Badge.new(props, nowhere),
+        has_text: props.has("text-field"),
+        has_icon: props.has("icon-image"),
+        varies,
+        ways: std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, nowhere).len(), props.texts("text-variable-anchor-offset", 0, nowhere).len() / 2), 1, 16).to_u8(),
+        free: !on_line && varies,
+        falls: props.has("text-writing-mode"),
+        rank: props.dial_if("symbol-sort-key"),
+        by_row: props.text("symbol-z-order", "auto", 0, nowhere) == "viewport-y",
+    }
+    out.order = order_of(out, props, nowhere)
+    out
+}
+
+/// What it takes to prepare the symbols of `l`, which look like `k`.
+fn World.desk(w: World, l: bloodmap.style.Layer, k: Guise, on: Stage, air: Air) -> Desk from { k, on } {
+    let cam = on.cam
+    let from_above = cam.pitch <= 0.0 && w.roundness(cam) <= 0.0
+    let (deepest, finest, in_one, margin): (u64, f64, bool, f64) = (0, 0.0, false, 0.0)
+    if w.source(l.source) is .Some(s) {
+        deepest = s.max_zoom
+        in_one = s.kind is .GeoJson
+        finest = std.num.max(s.finest, if in_one { 0 } else { s.max_zoom }).to_f64()
+        margin = s.margin
+    }
     Desk {
         cam,
         air,
-        places: in_turn(w.places(l.source, on)),
-        stage: on.bare(),
-        height: props.dial("symbol-height-offset", 0.0),
-        absolute: props.has("symbol-height-offset") && props.text("symbol-height-anchor", "ground", 0, w.nowhere) == "absolute",
-        text: w.stance(props, "text", cam, on_line, true),
-        icon: w.stance(props, "icon", cam, on_line, false),
-        on_line,
-        top_size: w.dial_at(l, "text-size", 18.0, cam, 16.0),
-        deepest: if w.source(l.source) is .Some(s) { s.max_zoom } else { 0 },
-        finest: if w.source(l.source) is .Some(s) { std.num.max(s.finest, if s.kind is .GeoJson { 0 } else { s.max_zoom }).to_f64() } else { 0.0 },
-        in_one: if w.source(l.source) is .Some(s) { s.kind is .GeoJson } else { false },
-        margin: if w.source(l.source) is .Some(s) { s.margin } else { 0.0 },
-        centred: placement == "line-center",
-        beside: BESIDE + 1.5 * translated(props, w.nowhere) + 1.5 * offset_of(props, w.nowhere) * props.num("text-size", 16.0, 0, w.nowhere),
-        text_over: overlap_of(props, "text", w.nowhere),
-        icon_over: overlap_of(props, "icon", w.nowhere),
-        fit: props.text("icon-text-fit", "none", 0, w.nowhere),
-        fit_pad: pad,
-        print: Print.new(props),
-        badge: Badge.new(props, w.nowhere),
-        free: !on_line && (props.has("text-variable-anchor") || props.has("text-variable-anchor-offset")),
-        falls: props.has("text-writing-mode"),
+        props: k.props,
+        how: k.manner,
+        places: on.in_turn(l.source),
+        stage: on,
+        text: k.manner.text.seen(cam, from_above),
+        icon: k.manner.icon.seen(cam, from_above),
+        deepest,
+        finest,
+        in_one,
+        margin,
         serial: l.serial,
         reading: w.reading(l, cam),
-        laying: if on_line { w.laying(l, cam) } else { Reading {} },
-        props,
+        laying: if k.manner.on_line { w.laying(l, cam) } else { Reading {} },
     }
 }
 
 /// The same for each of `layers`, which look like in the last picture or else like in `own`.
-priv fn World.desks(w: World, layers: Vec<u64>, own: Vec<Props>, shot: Shot) -> Vec<Desk> from { w, own } {
-    [w.desk(w.style.layers[layers[k]], w.look(w.style.layers[layers[k]], shot.cam) ?? own[k], shot.stage, shot.air) for k in 0..layers.len()]
+priv fn World.desks(w: World, layers: Vec<u64>, own: Vec<Guise>, shot: Shot) -> Vec<Desk> from { w, own, shot } {
+    [w.desk(w.style.layers[layers[k]], w.guise(w.style.layers[layers[k]], shot.cam) ?? own[k], shot.stage, shot.air) for k in 0..layers.len()]
 }
 
 /// Labels the haze would leave less of than this are not shown.
@@ -505,7 +551,7 @@ pub struct Ready {
 priv fn ready(w: World, d: Desk, wish: Wish, known: u32, src: bloodmap.tile.Layer, fit: Fit, mut aside: Vec<Phrase>) -> Option<Ready> {
     let f = wish.feature.to_u64()
     // Most points are off screen; shaping them would be wasted.
-    let anchors: Vec<Anchor> = points_of(w, d, src, f, fit, d.height.at(d.cam.zoom, f, src))
+    let anchors: Vec<Anchor> = points_of(w, d, src, f, fit, d.how.height.at(d.cam.zoom, f, src))
     if anchors.is_empty() { return .None }
     let phrase = w.noted(d, known, f, src, mut aside)
     let said = w.phrase_at(phrase, aside)
@@ -519,7 +565,7 @@ priv fn ready(w: World, d: Desk, wish: Wish, known: u32, src: bloodmap.tile.Laye
 priv fn ready_along(w: World, d: Desk, wish: Wish, known: u32, s: Strand, src: bloodmap.tile.Layer, fit: Fit, mut aside: Vec<Phrase>) -> Option<Ready> {
     let f = wish.feature.to_u64()
     let place = d.places[wish.place.to_u64()]
-    let up = d.height.at(d.cam.zoom, f, src)
+    let up = d.how.height.at(d.cam.zoom, f, src)
     let anchors: Vec<Anchor> = []
     // The places in the book are for the phrase in the book.
     let kept = known != NO_PHRASE && s.strung.is_some()
@@ -551,7 +597,7 @@ priv fn World.noted(w: World, d: Desk, known: u32, f: u64, src: bloodmap.tile.La
 fn World.outfit(w: World, d: Desk, said: Phrase, f: u64, src: bloodmap.tile.Layer) -> (Option<Sign>, bool) {
     // What goes around a text that can be on any side of its anchor does not show without one. The reference still
     // keeps room for it, and with that decides which labels there are.
-    let homeless = said.options.is_empty() && d.fit != "none" && (d.props.has("text-variable-anchor") || d.props.has("text-variable-anchor-offset"))
+    let homeless = d.how.varies && said.options.is_empty() && d.how.fit != "none"
     (w.sign_of(d, said.names, f, src), homeless)
 }
 
@@ -559,7 +605,7 @@ fn World.outfit(w: World, d: Desk, said: Phrase, f: u64, src: bloodmap.tile.Laye
 fn Desk.made(d: Desk, phrase: u32, origin: (u32, u32, u32), src: bloodmap.tile.Layer, fit: Fit, place: Place, move anchors: Vec<Anchor>, strand: u32, move lines: Vec<Path>, sign: Option<Sign>, homeless: bool) -> Ready {
     let f = origin.2.to_u64()
     let cam = d.cam
-    let print = d.print
+    let print = d.how.print
     let size = print.size_of(cam.zoom, f, src)
     let opacity = print.opacity.at(cam.zoom, f, src)
     Ready {
@@ -590,24 +636,22 @@ const SYMBOLS: u64 = 64
 enum Prepared { Waiting { all: Vec<Ready>, aside: Vec<Phrase>, order: Order }, Placed { ink: Inked, boxes: Vec<Held> }, Nothing }
 
 /// Whether everything in the layer is shown no matter what it overlaps, and where it is is no matter either.
-priv fn is_loose(d: Desk) -> bool { !d.on_line && !d.props.has("text-variable-anchor") && !d.props.has("text-variable-anchor-offset") && (!d.props.has("icon-image") || d.icon_over is .Always) && (!d.props.has("text-field") || d.text_over is .Always) }
+priv fn is_loose(k: Manner) -> bool { !k.on_line && !k.varies && (!k.has_icon || k.icon_over is .Always) && (!k.has_text || k.text_over is .Always) }
 
 /// Which symbols of a layer cover which.
-fn order_of(d: Desk, src: bloodmap.tile.Layer) -> Order {
-    let mingles = !(d.icon_over is .Never) || !(d.text_over is .Never) || d.icon.quiet || d.text.quiet
-    if !mingles { return .Placed }
-    let how = d.props.text("symbol-z-order", "auto", 0, src)
-    let sorted = d.props.has("symbol-sort-key")
-    if how == "viewport-y" || (how == "auto" && !sorted) { return .Down }
+priv fn order_of(k: Manner, props: Props, src: bloodmap.tile.Layer) -> Order {
+    if k.is_strict() { return .Placed }
+    let sorted = k.rank.is_some()
+    if k.by_row || (!sorted && props.text("symbol-z-order", "auto", 0, src) == "auto") { return .Down }
     // Icons usually go below all halos, and these below all texts; a layer with an order of its own keeps what
     // belongs to one symbol together.
-    if sorted && d.props.has("text-field") { .Woven } else { .Placed }
+    if sorted && k.has_text { .Woven } else { .Placed }
 }
 
 /// The one icon that all symbols of the layer are, when nothing about them differs from feature to
 /// feature but where they are.
 priv fn World.one_sign(w: World, d: Desk) -> Option<Sign> {
-    if d.props.has("text-field") || d.fit != "none" || !d.height.is_fixed() { return .None }
+    if d.how.has_text || d.how.fit != "none" || !d.how.height.is_fixed() { return .None }
     let same = true
     d.props.map.for_each { k, e => if k.starts_with("icon-") && !(e is .Lit(_)) { same = false } }
     if same { w.sign_of(d, d.props.names("icon-image", 0, w.nowhere), 0, w.nowhere) } else { .None }
@@ -617,7 +661,7 @@ priv fn World.one_sign(w: World, d: Desk) -> Option<Sign> {
 /// room they take is only noted when it is `heeded`.
 priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
     let box = s.box()
-    let up = d.height.fixed
+    let up = d.how.height.fixed
     let at: Option<(u32, u32)> = .None
     let fit = Fit { mat: bloodmap.gfx.IDENTITY, to_world: bloodmap.gfx.IDENTITY, clip: bloodmap.tile.Box2.empty(), view: bloodmap.tile.Box2.empty(), unit: 1.0, scale: 1.0 }
     for wish in wanted {
@@ -641,7 +685,7 @@ priv fn World.stamp_all(w: World, d: Desk, s: Sign, wanted: [Wish], order: Order
 
 priv fn World.stamp_at(w: World, d: Desk, s: Sign, box: bloodmap.gfx.Bounds, a: Anchor, order: Order, heeded: bool, mut taken: Taken, mut ink: Inked) {
     let .Some(h) = hang(s, box, box, a, d) else { return }
-    if heeded && !d.icon.quiet { taken.spaces.push(Held { space: Space { box: h.room }, strict: d.icon_over is .Never }) }
+    if heeded && !d.icon.quiet { taken.spaces.push(Held { space: Space { box: h.room }, strict: d.how.icon_over is .Never }) }
     w.paint_sign(s, h, a.clear, false, order is .Woven, mut ink)
     if order is .Down { ink.note(a.text.y) }
 }
@@ -677,8 +721,8 @@ fn World.prepare(w: World, l: bloodmap.style.Layer, d: Desk, cue: Option<view Cu
 priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool) -> Prepared needs { std.tasks.Tasks } {
     let wanted = cue.wanted.view_of()
     let known = cue.known.view_of()
-    let loose = is_loose(d) && !whole
-    let order = order_of(d, w.nowhere)
+    let loose = is_loose(d.how) && !whole
+    let order = d.how.order
     let one: Option<Sign> = if loose { w.one_sign(d) } else { .None }
     let share: u64 = if one.is_some() { WISHES } else { SYMBOLS }
     let starts: Vec<u64> = [i * share for i in 0..(wanted.len() + share - 1) / share]
@@ -701,7 +745,7 @@ priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool)
             let .Some(tile) = w.tile_of(place) else { continue }
             let src = tile.layers[sheet.to_u64()]
             let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.stage.seen)
-            if d.on_line {
+            if d.how.on_line {
                 let .Some(strands) = w.strands_at(d, cue.strands, at.to_u64()) else { continue }
                 for k in first..i { if move ready_along(w, d, wanted[k], known[k], strands.all[wanted[k].cell.to_u64()], src, fit, mut aside) is .Some(r) { out.push(move r) } }
             } else { for k in first..i { if move ready(w, d, wanted[k], known[k], src, fit, mut aside) is .Some(r) { out.push(move r) } } }
@@ -733,9 +777,9 @@ priv fn World.prepare_for(w: World, d: Desk, cue: Cue, whole: bool, alone: bool)
         ink.append(more)
         boxes.append_copy(held)
     }
-    if d.on_line && !d.centred { w.spread_out(mut all, aside) }
+    if d.how.on_line && !d.how.centred { w.spread_out(mut all, aside) }
     // Asked for by name, this order is also that of placing them, tile by tile.
-    if !loose && d.props.text("symbol-z-order", "auto", 0, w.nowhere) == "viewport-y" {
+    if !loose && d.how.by_row {
         all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b).cmp(depth_down(a)) } }
     }
     if loose {
@@ -791,7 +835,7 @@ pub fn World.place_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, In
 
 /// The same, and if that is to be `noted` who has got a place, unless it cannot be.
 fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Map<u64, Inked>, Option<Seats>) needs { std.tasks.Tasks } {
-    let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
+    let own = [w.guise_anew(w.style.layers[i], shot.cam) for i in layers]
     let desks = w.desks(layers, own, shot)
     let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]
@@ -832,7 +876,7 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
 
 /// Where the symbols of `layers` are, by layer.
 pub fn World.trace_labels(w: World, shot: Shot, layers: Vec<u64>) -> Map<u64, Vec<Note>> needs { std.tasks.Tasks } {
-    let own = [w.look_anew(w.style.layers[i], shot.cam) for i in layers]
+    let own = [w.guise_anew(w.style.layers[i], shot.cam) for i in layers]
     let desks = w.desks(layers, own, shot)
     let cues = w.cues(shot.stage, layers)
     let turns = [i for i in 0..layers.len()]

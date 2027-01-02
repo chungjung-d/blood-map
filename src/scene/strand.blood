@@ -31,9 +31,12 @@ struct Strands { laying: Reading, whole: bool, all: Vec<Strand> }
 /// More than any tile.
 const ANYWHERE: bloodmap.tile.Box2 = bloodmap.tile.Box2 { x0: -1.0e300, y0: -1.0e300, x1: 1.0e300, y1: 1.0e300 }
 
+/// Whether property `key` has a say in where symbols are on lines.
+fn is_laying(key: str) -> bool { is_layout(key) || key == "text-size" }
+
 /// What the places of symbols on the lines of `l` are worked out for now.
 fn World.laying(w: World, l: bloodmap.style.Layer, cam: Camera) -> Reading {
-    let out = w.reading_of(l, cam, { k => is_layout(k) || k == "text-size" })
+    let out = w.reading_by(if w.known_of(l) is .Some(k) { k.lays } else { heed_of(l, { k => is_laying(k) }) }, l, cam)
     out.zoom = std.f64.floor(cam.zoom)
     out
 }
@@ -65,7 +68,7 @@ priv fn Page.strands_for(p: Page, laying: Reading) -> Option<view Strands> from 
 fn World.is_bookish(w: World, own: Vec<Option<Strands>>, wish: Wish) -> bool { if own[wish.place.to_u64()] is .Some(s) { s.whole } else { true } }
 
 /// The strands of layer `l` that are not in the book, by place.
-fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Option<Strands>> { [if !d.on_line || w.strands_of(d, p.key).is_some() { .None } else { .Some(w.strands_on(l, d, p)) } for p in d.places] }
+fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Option<Strands>> { [if !d.how.on_line || w.strands_of(d, p.key).is_some() { .None } else { .Some(w.strands_on(l, d, p)) } for p in d.places] }
 
 /// The lines that symbols of strand `n` of tile `key` are on, which are `own` if there are any.
 fn World.lines_of(w: World, d: Desk, key: str, n: u32, own: Vec<Path>) -> Option<view Vec<Path>> from { w, own } {
@@ -88,17 +91,16 @@ priv fn World.strands_on(w: World, l: bloodmap.style.Layer, d: Desk, place: Plac
     out.whole = still && d.cells(place) <= if d.in_one { 1.0 } else { 16.0 }
     let near = d.nearness(place, src)
     let found = nearby(tile, at, l, if out.whole { ANYWHERE } else { near.view }, d.cam.zoom)
-    let key = d.props.dial("symbol-sort-key", 0.0)
     let ids: Vec<(f64, u32)> = []
     for i in found.ids {
         let f = i.to_u64()
         let b = src.features[f].bounds
         if src.features[f].kind is .Point || (!out.whole && !near.has(b)) { continue }
         if !found.sifted && !passes_at(keep, bloodmap.style.At { zoom: d.cam.zoom, feature: f, distance: near.fit.mat.w((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) }, src) { continue }
-        ids.push((key.at(d.cam.zoom, f, src), i))
+        ids.push((d.how.rank_of(d.cam.zoom, f, src), i))
     }
-    if d.props.has("symbol-sort-key") { ids.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
-    let joins = !d.centred && d.props.has("text-field")
+    if d.how.rank.is_some() { ids.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+    let joins = !d.how.centred && d.how.has_text
     // The strand that ends at a point, and the one that starts there, by text.
     let ending: Map<LineEnd, u64> = Map.new()
     let starting: Map<LineEnd, u64> = Map.new()
@@ -204,15 +206,15 @@ struct Vicinity {
 
 fn Desk.nearness(d: Desk, place: Place, src: bloodmap.tile.Layer) -> Vicinity {
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.seen())
-    Vicinity { fit, view: if d.grounded() || !d.stage.is_flat() { fit.view } else { fit.clip }, grounded: d.grounded(), window: Window.new(fit.mat, d.beside * d.cam.scale, d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale) }
+    Vicinity { fit, view: if d.grounded() || !d.stage.is_flat() { fit.view } else { fit.clip }, grounded: d.grounded(), window: Window.new(fit.mat, d.how.beside * d.cam.scale, d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale) }
 }
 
 fn Vicinity.has(v: Vicinity, b: bloodmap.tile.Box2) -> bool { b.meets(v.view) && (!v.grounded || v.window.has(b)) }
 
 /// What is up in the air shows somewhere else than its point on the ground.
-fn Desk.grounded(d: Desk) -> bool { d.height.is_fixed() && d.height.fixed == 0.0 && !d.absolute && d.stage.is_flat() }
+fn Desk.grounded(d: Desk) -> bool { d.how.height.is_fixed() && d.how.height.fixed == 0.0 && !d.how.absolute && d.stage.is_flat() }
 
-fn Desk.seen(d: Desk) -> bloodmap.tile.Box2 { if d.grounded() { d.cam.box_beside(d.beside) } else { d.stage.seen } }
+fn Desk.seen(d: Desk) -> bloodmap.tile.Box2 { if d.grounded() { d.cam.box_beside(d.how.beside) } else { d.stage.seen } }
 
 /// Every strand near the view, as wishes whose `cell` is its number.
 fn World.strand_wishes(w: World, l: bloodmap.style.Layer, d: Desk, own: Vec<Option<Strands>>) -> Vec<Wish> {
@@ -228,7 +230,7 @@ fn World.strand_wishes(w: World, l: bloodmap.style.Layer, d: Desk, own: Vec<Opti
             out.push(Wish { place: p.to_u32(), layer: at.to_u32(), feature: s.feature, cell: i.to_u32(), order: s.order })
         }
     }
-    if d.props.has("symbol-sort-key") { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
+    if d.how.rank.is_some() { out.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } } }
     out
 }
 
@@ -237,11 +239,11 @@ fn Desk.string(d: Desk, said: Phrase, sign: Option<Sign>, s: Strand, src: bloodm
     let options = said.options
     if options.is_empty() && sign.is_none() { return Strung { paths: [], stations: [] } }
     let f = s.feature.to_u64()
-    let print = d.print
+    let print = d.how.print
     // Tiles are worked out for whole zoom levels; in between everything grows.
     let level = d.level(place)
     let unit = 512.0 * std.f64.exp2(level) * fit.to_world.a
-    let top = d.top_size.at(18.0, f, src)
+    let top = d.how.top_size.at(18.0, f, src)
     let long = if options.is_empty() { 0.0 } else { options[0].x1 - options[0].x0 }
     if sign is .Some(g) {
         let b = g.box()
@@ -253,7 +255,7 @@ fn Desk.string(d: Desk, said: Phrase, sign: Option<Sign>, s: Strand, src: bloodm
         before: 2.0 * top / unit
         window: if options.is_empty() { 0.0 } else { 0.6 * top / unit }
         bend: print.bend.at(d.cam.zoom, f, src) * std.f64.PI / 180.0
-        middle: d.centred
+        middle: d.how.centred
         over: std.f64.exp2(std.f64.max(level - d.finest, 0.0))
     }
     string_along(src, f, s.line, if d.in_one { fit.view } else { ANYWHERE }, row, d.margin, d.cells(place))

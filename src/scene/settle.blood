@@ -407,7 +407,7 @@ pub fn hang(s: Sign, box: bloodmap.gfx.Bounds, outer: bloodmap.gfx.Bounds, a: An
 /// The icon `s` around `text`, which is that of `r`.
 priv fn World.hang_around(w: World, s: Sign, r: Ready, text: Shaped, a: Anchor, d: Desk) -> Option<Hung> {
     let around = s.fitted(text)
-    let box = around.around(text, r.size, d.fit, d.fit_pad)
+    let box = around.around(text, r.size, d.how.fit, d.how.fit_pad)
     hang(around, box, w.outside(around, box), a, d)
 }
 
@@ -424,7 +424,7 @@ pub fn Rulings.new(kept: bool) -> Rulings { Rulings { kept, followed: false, of:
 /// Gives the symbols of one layer their places, first come first served. Boxes in `taken` are
 /// respected and extended. Where there are rulings already, those count. Phrases that are not in the book are `aside`.
 fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, mut past: Rulings, mut taken: Taken, mut ink: Inked) {
-    let fits_icon = d.fit != "none"
+    let fits_icon = d.how.fit != "none"
     for r in all {
         ink.turn()
         let said = w.phrase_at(r.phrase, aside)
@@ -445,7 +445,7 @@ fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, 
             let around = fits_icon && has_text
             if r.sign is .Some(s) && !around {
                 hung = hang(s, s.box(), s.box(), a, d)
-                if !followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) }
+                if !followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.how.icon_over) }
                 if brief && !icon_fits && !d.icon.optional { continue }
             }
             // Text: the first option that fits, at first without anything under it.
@@ -453,16 +453,16 @@ fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, 
             let chosen: u64 = 0
             let fits = false
             let some = options.len()
-            let twice = some > 1 && !(d.text_over is .Never)
+            let twice = some > 1 && !(d.how.text_over is .Never)
             // An icon around the text has a say in which side it goes to.
-            let both = some > 1 && fits_icon && d.icon_over is .Never
+            let both = some > 1 && fits_icon && d.how.icon_over is .Never
             if told is .Some(t) {
                 chosen = t.option.to_u64()
                 if t.text { laid = lay_text(r, options[chosen], some > 1, a, d) }
             }
             for turn in 0..if followed { 0 } else if twice { some * 2 } else { some } {
                 let i = turn % some
-                let over: Overlap = if twice && turn < some { .Never } else { d.text_over }
+                let over: Overlap = if twice && turn < some { .Never } else { d.how.text_over }
                 match move lay_text(r, options[i], some > 1, a, d) {
                     .Some(l) => {
                         fits = l.spaces.all({ b => taken.is_free(b, over) })
@@ -477,7 +477,7 @@ fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, 
             if brief && has_text && !fits && !d.text.optional { continue }
             if r.sign is .Some(s) && around {
                 hung = w.hang_around(s, r, options[chosen], a, d)
-                if !followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.icon_over) }
+                if !followed && hung is .Some(h) { icon_fits = taken.is_free(Space { box: h.room }, d.how.icon_over) }
             }
             // Both parts must fit, unless the one that does not is optional.
             let text_shown = has_text && fits && (!has_icon || icon_fits || d.icon.optional)
@@ -495,13 +495,13 @@ fn settle(w: World, all: Vec<Ready>, aside: Vec<Phrase>, d: Desk, order: Order, 
             if taken.seats.is_some() { taken.seat(r, nth, Ruling { option: chosen.to_u32(), text: text_shown, icon: icon_shown }) }
             if icon_shown {
                 if hung is .Some(h) {
-                    if !d.icon.quiet && !followed { taken.add(Space { box: h.room }, d.icon_over) }
+                    if !d.icon.quiet && !followed { taken.add(Space { box: h.room }, d.how.icon_over) }
                     if r.sign is .Some(s) && !r.homeless { w.paint_sign(if around { s.fitted(options[chosen]) } else { s }, h, a.clear, around, order is .Woven, mut ink) }
                 }
             }
             if text_shown {
                 if laid is .Some(l) {
-                    if !d.text.quiet && !followed { for b in l.spaces { taken.add(b, d.text_over) } }
+                    if !d.text.quiet && !followed { for b in l.spaces { taken.add(b, d.how.text_over) } }
                     let from = ink.letters.len()
                     l.letters(r, options[chosen], a, d, mut ink)
                     if ink.letters.len() > from { w.paint_text(r, said, options[chosen], from, l.grain, a.clear, order is .Woven, mut ink) }

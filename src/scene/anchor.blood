@@ -372,14 +372,14 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
     let at = bloodmap.tile.Pt { x: u, y: v }
     let .Some(here) = d.pose(w, fit, p, up) else { return .None }
     let clear = d.air.clear(here.far)
-    if clear < FAINT || !on_screen(d.cam, here.x, here.y, d.beside) { return .None }
-    if !d.stage.is_flat() && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
+    if clear < FAINT || !on_screen(d.cam, here.x, here.y, d.how.beside) { return .None }
+    if !d.stage.is_flat() && d.stage.hides(w, at, if d.how.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
     let .Some(text) = (if d.text.by == (0.0, 0.0) { Option.Some(here) } else { d.pose(w, fit.slid(d.text.by), p, up) }) else { return .None }
     let .Some(icon) = (if d.icon.by == d.text.by { Option.Some(text) } else { d.pose(w, fit.slid(d.icon.by), p, up) }) else { return .None }
     let bent: Option<(bloodmap.gfx.Mat3, f64)> = .None
     let unit = fit.unit
     if d.stage.ball.is_some() && (d.text.lies || d.icon.lies) {
-        bent = .Some((fit.to_world, if d.absolute { up } else { d.stage.height(w, at) + up }))
+        bent = .Some((fit.to_world, if d.how.absolute { up } else { d.stage.height(w, at) + up }))
         unit *= d.stage.shrunk(v)
     }
     .Some(Anchor { at: p, text, icon, clear, unit, bent, cell: 0, flat: .None, seen: .None })
@@ -401,7 +401,7 @@ fn Desk.plane(d: Desk, a: Anchor, mat: bloodmap.gfx.Mat3, x: f64, y: f64) -> blo
 priv fn Desk.pose(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> Option<Pose> {
     let (u, v) = fit.to_world.apply(p.x, p.y)
     let at = bloodmap.tile.Pt { x: u, y: v }
-    let mat = if d.stage.is_flat() && up == 0.0 { fit.mat } else { (if d.absolute { d.stage.level(at, up) } else { d.stage.above(w, at, up) }).after(fit.to_world) }
+    let mat = if d.stage.is_flat() && up == 0.0 { fit.mat } else { (if d.how.absolute { d.stage.level(at, up) } else { d.stage.above(w, at, up) }).after(fit.to_world) }
     let far = mat.w(p.x, p.y)
     if far < 0.1 { return .None }
     let (x, y) = mat.apply(p.x, p.y)
@@ -449,7 +449,7 @@ fn Desk.strung(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64, path: 
             project(path, s, { q =>
                 let (u, v) = slid.to_world.apply(q.x, q.y)
                 let p = bloodmap.tile.Pt { x: u, y: v }
-                d.stage.put(p, if d.absolute { up } else { d.stage.height(w, p) + up })
+                d.stage.put(p, if d.how.absolute { up } else { d.stage.height(w, p) + up })
             })
         }
         match move found {

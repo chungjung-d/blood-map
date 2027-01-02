@@ -27,18 +27,56 @@ struct Guise {
     told: bool
     pitch: f64
     bearing: f64
+    /// What the symbols of the layer have in common, if it has any.
+    manner: Manner
+    /// What the properties go by that say what is written, and those that say where along lines.
+    words: Heed
+    lays: Heed
+}
+
+/// Whether properties depend on the zoom level, on how the map is turned and on what the application has told.
+@derive(Copy)
+struct Heed { zoomed: bool = false, turned: bool = false, told: bool = false }
+
+/// What those properties of `l` go by that `counts`.
+fn heed_of(l: bloodmap.style.Layer, counts: str -> bool) -> Heed {
+    let out = Heed {}
+    l.props.for_each { k, e =>
+        if counts(k) {
+            let (zoomed, turned) = e.reads_view()
+            out = Heed { zoomed: out.zoomed || zoomed, turned: out.turned || turned, told: out.told || e.reads_state() }
+        }
+    }
+    out
 }
 
 /// The properties of `l` for a view like `cam`, if the last picture had them. They are not kept while they change by
 /// themselves.
 pub fn World.look(w: World, l: bloodmap.style.Layer, cam: Camera) -> Option<view Props> from { w } {
+    let .Some(k) = w.guise(l, cam) else { return .None }
+    .Some(k.props)
+}
+
+/// What is known about `l`, whatever the view is, since it was last changed.
+fn World.known_of(w: World, l: bloodmap.style.Layer) -> Option<view Guise> from { w } {
     let .Some(k) = w.looks.get_view(l.serial) else { return .None }
-    if k.is_for(l, w, cam) { .Some(k.props) } else { .None }
+    if k.changes == l.changes { .Some(k) } else { .None }
+}
+
+/// The same with all that is known about them.
+fn World.guise(w: World, l: bloodmap.style.Layer, cam: Camera) -> Option<view Guise> from { w } {
+    let .Some(k) = w.looks.get_view(l.serial) else { return .None }
+    if k.is_for(l, w, cam) { .Some(k) } else { .None }
 }
 
 /// The same if they have to be worked out, and nothing if `look` has them: `w.look(l, cam) ?? w.look_anew(l, cam)`, the
 /// latter in a variable.
 pub fn World.look_anew(w: World, l: bloodmap.style.Layer, cam: Camera) -> Props { if w.look(l, cam).is_some() { Props { map: Map.new(), zoom: cam.zoom } } else { Props.new(l, w.moment(cam), w.nowhere) } }
+
+fn World.guise_anew(w: World, l: bloodmap.style.Layer, cam: Camera) -> Guise {
+    if w.guise(l, cam).is_none() { return looked(l, .None, w.moment(cam), w.said, w.nowhere) }
+    Guise { props: Props { map: Map.new(), zoom: cam.zoom }, changes: 0, said: 0, moving: [], turned: false, told: false, pitch: 0.0, bearing: 0.0, manner: Manner {}, words: Heed {}, lays: Heed {} }
+}
 
 priv fn Guise.is_for(k: Guise, l: bloodmap.style.Layer, w: World, cam: Camera) -> bool {
     k.changes == l.changes && k.props.zoom == cam.zoom && (!k.turned || (k.pitch == cam.pitch && k.bearing == cam.bearing)) && (!k.told || k.said == w.said)
@@ -74,10 +112,16 @@ priv fn looked(l: bloodmap.style.Layer, move old: Option<Guise>, m: bloodmap.sty
             k.said = said
             k.pitch = m.pitch
             k.bearing = m.bearing
+            if l.kind is .Symbol && !k.moving.is_empty() { k.manner = Manner.new(l, k.props, m, nowhere) }
             return k
         }
     }
-    let k = Guise { props: Props.new(l, m, nowhere), changes: l.changes, said, moving: [], turned: false, told: false, pitch: m.pitch, bearing: m.bearing }
+    let k = Guise { props: Props.new(l, m, nowhere), changes: l.changes, said, moving: [], turned: false, told: false, pitch: m.pitch, bearing: m.bearing, manner: Manner {}, words: Heed {}, lays: Heed {} }
+    if l.kind is .Symbol {
+        k.manner = Manner.new(l, k.props, m, nowhere)
+        k.words = heed_of(l, { k => is_wording(k) })
+        k.lays = heed_of(l, { k => is_laying(k) })
+    }
     for i in 0..all.len() {
         if all[i].is_steady() { continue }
         k.moving.push(i)
@@ -89,7 +133,7 @@ priv fn looked(l: bloodmap.style.Layer, move old: Option<Guise>, m: bloodmap.sty
 }
 
 /// Whether property `key` says how something is laid out.
-priv fn is_layout(key: str) -> bool {
+fn is_layout(key: str) -> bool {
     match key {
         "line-cap" | "line-join" | "line-miter-limit" | "line-round-limit" => return true
         "icon-size" | "text-size" | "icon-color" | "text-color" | "icon-opacity" | "text-opacity" => return false
@@ -172,7 +216,7 @@ pub fn Props.names(p: Props, key: str, f: u64, src: bloodmap.tile.Layer) -> Vec<
 
 /// A number that is the same for every feature, or an expression that says otherwise. Settling
 /// the common case once saves a lookup per feature.
-pub struct Dial { pub fixed: f64, priv by: Option<bloodmap.style.Expr> }
+pub struct Dial { pub fixed: f64 = 0.0, priv by: Option<bloodmap.style.Expr> = .None }
 
 pub fn Props.dial(p: Props, key: str, fallback: f64) -> Dial {
     if p.map.get_view(key) is .Some(e) { dial_of(e, fallback) } else { Dial { fixed: fallback, by: .None } }
@@ -186,8 +230,11 @@ priv fn dial_of(e: bloodmap.style.Expr, fallback: f64) -> Dial {
 }
 
 /// Property `key` of `l`, which is no layout, in a view like `cam` if that was of `zoom`.
-fn World.dial_at(w: World, l: bloodmap.style.Layer, key: str, zoom: f64, cam: Camera, fallback: f64) -> Dial {
-    if l.property(key, bloodmap.style.Moment { zoom, ..w.moment(cam) }, w.nowhere) is .Some(e) { dial_of(e, fallback) } else { Dial { fixed: fallback, by: .None } }
+fn World.dial_at(w: World, l: bloodmap.style.Layer, key: str, zoom: f64, cam: Camera, fallback: f64) -> Dial { dial_during(l, key, bloodmap.style.Moment { zoom, ..w.moment(cam) }, fallback, w.nowhere) }
+
+/// The same at `m`.
+fn dial_during(l: bloodmap.style.Layer, key: str, m: bloodmap.style.Moment, fallback: f64, nowhere: bloodmap.tile.Layer) -> Dial {
+    if l.property(key, m, nowhere) is .Some(e) { dial_of(e, fallback) } else { Dial { fixed: fallback, by: .None } }
 }
 
 /// Property `key`, if the layer sets it.
@@ -212,7 +259,7 @@ pub fn Dial.maybe(d: Dial, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> Optio
 }
 
 /// The same for colours.
-pub struct Tint { pub fixed: bloodmap.color.Rgba, priv by: Option<bloodmap.style.Expr> }
+pub struct Tint { pub fixed: bloodmap.color.Rgba = bloodmap.color.CLEAR, priv by: Option<bloodmap.style.Expr> = .None }
 
 pub fn Props.tint(p: Props, key: str, fallback: bloodmap.color.Rgba) -> Tint {
     let .Some(e) = p.map.get_view(key) else { return Tint { fixed: fallback, by: .None } }
@@ -294,4 +341,25 @@ test "the properties of layers are kept until they change" {
     assert w.look(w.style.layers[0], cam).is_none() && w.look_anew(w.style.layers[0], cam).num("line-width", 0.0, 0, w.nowhere) == 3.0
     w.now = 150.0
     assert w.keeps_looks(cam) && w.look_anew(w.style.layers[0], cam).map.is_empty()
+}
+
+test "what symbols have in common goes along with the properties of their layer" {
+    let w = World.new(bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"state":{"over":{"default":"never"}},"sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"a","type":"symbol","source":"g","layout":{"text-field":"a","text-size":["interpolate",["linear"],["zoom"],10,10,12,30],"text-overlap":["global-state","over"],"text-pitch-alignment":"map"},"paint":{"text-translate":[10,0],"text-translate-anchor":"viewport"}}]}"##))?)
+    w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse(r#"{"type":"Point","coordinates":[0,0]}"#)?))
+    let cam = Camera { lng: 0.0, lat: 0.0, zoom: 10.0, width: 100, height: 100 }
+    for (next, over, size, x, y) in [(cam, "never", 10.0f64, 10.0f64, 0.0f64), (Camera { zoom: 11.0, bearing: 90.0, pitch: 30.0, ..cam }, "always", 20.0, 0.0, 10.0), (Camera { zoom: 12.0, ..cam }, "cooperative", 30.0, 10.0, 0.0)] {
+        w.state.insert("over", .Str(over.clone()))
+        w.said += 1
+        w.look_at([0], next)
+        let stage = w.stage(next)
+        w.lay_out(mut stage, [0])
+        let .Some(k) = w.guise(w.style.layers[0], next) else { fail std.Malformed { at: 0 } }
+        let d = w.desk(w.style.layers[0], k, stage, w.air(stage))
+        assert d.how.print.size_of(next.zoom, 0, w.nowhere) == size && d.how.top_size.fixed == 30.0 && d.places.len() == 1
+        assert (d.how.text_over is .Never) == (over == "never") && (d.how.text_over is .Always) == (over == "always")
+        // What lies on the ground cannot be told from the rest from above, and what is moved on the screen goes by the bearing.
+        assert d.text.lies == (next.pitch > 0.0) && std.f64.hypot(d.text.by.0 - x, d.text.by.1 - y) < 1.0e-9
+        assert d.reading == w.reading(w.style.layers[0], next)
+    }
 }

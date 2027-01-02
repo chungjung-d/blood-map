@@ -27,17 +27,17 @@ pub fn Sign.fitted(s: Sign, text: Shaped) -> Sign { Sign { size: 1.0, icon: Icon
 
 /// How the icons of a layer look, apart from which ones they are. What is the same for every feature is looked up once.
 pub struct Badge {
-    size: Dial
-    turn: Dial
-    opacity: Dial
-    halo: Dial
-    blur: Dial
-    ink: Tint
-    halo_ink: Tint
+    size: Dial = Dial {}
+    turn: Dial = Dial {}
+    opacity: Dial = Dial {}
+    halo: Dial = Dial {}
+    blur: Dial = Dial {}
+    ink: Tint = Tint {}
+    halo_ink: Tint = Tint {}
     /// `.None` when it takes a look at the feature.
-    anchor: Option<(f64, f64)>
-    by: Option<(f64, f64)>
-    pad: Option<(f64, f64, f64, f64)>
+    anchor: Option<(f64, f64)> = .None
+    by: Option<(f64, f64)> = .None
+    pad: Option<(f64, f64, f64, f64)> = .None
 }
 
 pub fn Badge.new(p: Props, nowhere: bloodmap.tile.Layer) -> Badge {
@@ -69,7 +69,7 @@ priv fn icon_room(p: Props, f: u64, src: bloodmap.tile.Layer) -> (f64, f64, f64,
 pub fn World.sign_of(w: World, d: Desk, names: Vec<str>, f: u64, src: bloodmap.tile.Layer) -> Option<Sign> {
     if names.is_empty() { return .None }
     let .Some(icon) = w.icon(names) else { return .None }
-    let k = d.badge
+    let k = d.how.badge
     let zoom = d.props.zoom
     let (h, v) = k.anchor ?? icon_anchor(d.props, f, src)
     let room = k.pad ?? icon_room(d.props, f, src)
