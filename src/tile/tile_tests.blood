@@ -55,6 +55,12 @@ test "damaged input fails instead of trapping" {
     assert (try decode([0x1f, 0x8b, 0, 0])) is .Err(_)
 }
 
+test "a tile that gzip packed holds the same, and is refused if anything of it is missing" {
+    let bytes = std.compress.gzip.compress(encoded())
+    assert decode(bytes)?.layers[0].features[0].id == 42.0
+    for cut in 3..bytes.len() { assert (try decode(bytes.slice(0, cut))) is .Err(.Gzip) }
+}
+
 test "GeoJSON polygons get opposite winding for holes" {
     let j = std.json.Value.parse(r#"{"type":"Feature","id":5,"properties":{"a":1},"geometry":{"type":"Polygon","coordinates":
         [[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[4,2],[4,4],[2,4],[2,2]]]}}"#)?

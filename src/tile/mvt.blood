@@ -141,12 +141,24 @@ priv fn read_tile(data: [u8]) -> Tile fails { proto.Error, DecodeError } {
 
 /// Decodes a vector tile, gzip-wrapped or plain.
 pub fn decode(bytes: [u8]) -> Tile fails { DecodeError } {
-    let packed = bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
-    if packed {
-        let plain = std.compress.gzip.decompress(bytes, LIMITS.max_message_bytes) catch { _ => fail .Gzip }
+    if is_packed(bytes) {
+        let plain = unpacked(bytes)?
         return decode_plain(plain)?
     }
     decode_plain(bytes)?
+}
+
+/// Whether a tile comes packed by gzip.
+fn is_packed(bytes: [u8]) -> bool { bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b }
+
+/// Whether this is a build for browsers. They can unpack by themselves, and what it takes here is 50 KB more for every page to
+/// load. See `unpacked` in programs/embed/web/worker.mjs.
+priv const BARE: bool = std.os.target() is .Wasm
+
+/// What is packed in `bytes`.
+fn unpacked(bytes: [u8]) -> Vec<u8> fails { DecodeError } {
+    if BARE { fail .Gzip }
+    std.compress.gzip.decompress(bytes, LIMITS.max_message_bytes) catch { _ => fail .Gzip }
 }
 
 priv fn decode_plain(data: [u8]) -> Tile fails { DecodeError } {

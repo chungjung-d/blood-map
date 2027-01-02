@@ -159,7 +159,8 @@ function Map({ style }) {
 
 It is tried in current versions of Chrome, Firefox and WebKit, the engine of Safari. Where there is no WebGL 2 the
 processor draws. Threads have to be able to load modules, which Firefox can since version 114, Safari since 15 and Chrome
-since 80.
+since 80. Vector tiles that are packed by gzip without the server saying so are missing in Safari before 16.4, which cannot
+unpack them.
 
 The browser itself reads the pictures of a map. `blood-map-files.wasm` does where a browser adds noise to what pages read, as
 some do against tracking, and it reads the font files of a style that has any. `blood-map-rules.wasm` is for `strict`. Other maps

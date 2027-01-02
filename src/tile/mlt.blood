@@ -6,8 +6,8 @@ namespace bloodmap.tile
 
 /// Decodes a MapLibre tile, gzip-wrapped or plain.
 pub fn decode_mlt(bytes: [u8]) -> Tile fails { DecodeError } {
-    if bytes.len() > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let plain = std.compress.gzip.decompress(bytes, LIMITS.max_message_bytes) catch { _ => fail .Gzip }
+    if is_packed(bytes) {
+        let plain = unpacked(bytes)?
         return frames(plain)?
     }
     frames(bytes)?
