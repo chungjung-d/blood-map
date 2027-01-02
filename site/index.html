@@ -45,6 +45,17 @@
     </section>
 
     <main>
+      <section id="try">
+        <div class="say">
+          <h2>What it draws</h2>
+          <p>Pick one, and the map below draws it. The code under it is the code that runs.</p>
+        </div>
+        <div role="tablist" aria-label="What to draw" id="shows"></div>
+        <div class="stage"><div id="map"></div><div id="choices"></div><div class="keys"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button></div><div class="foots"><span class="ms" id="ms"></span><button type="button" id="other"></button></div></div>
+        <pre class="code"><code id="ran"></code></pre>
+        <p class="more"><a href="examples/">Thirteen whole pages to try and to copy</a>, with live data, shadows and a million points.</p>
+      </section>
+
       <section id="next">
         <div class="say">
           <h2>Next to MapLibre GL JS</h2>
@@ -101,17 +112,6 @@
           <p>Manhattan in six of them. Pick one to open it on the live map, or try your own there.</p>
         </div>
         <div id="strip" role="group" aria-label="Styles"></div>
-      </section>
-
-      <section id="try">
-        <div class="say">
-          <h2>More than streets</h2>
-          <p>A live map. Pick something to draw. The code below it is the code that runs.</p>
-        </div>
-        <div class="tabs" role="tablist" aria-label="What to draw" id="shows"></div>
-        <div class="stage"><div id="map"></div><div id="choices"></div><div class="keys"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button></div><span class="ms" id="ms"></span></div>
-        <pre class="code"><code id="ran"></code></pre>
-        <p class="more"><a href="examples/">Thirteen whole pages to try and to copy</a>, with live data, shadows and a million points.</p>
       </section>
 
       <section id="tests">
