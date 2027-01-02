@@ -1,0 +1,42 @@
+name: Something is wrong
+description: The map looks or does something that it should not
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Could somebody do harm with it? Then please [report it privately](https://github.com/chungjung-d/blood-map/security/advisories/new) and not here. A file that crashes the map or keeps it busy without end is such a case.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should?
+      description: Pictures help. So does one of MapLibre GL JS with the same style.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How can it be seen?
+      description: A small style, or a link to the demo, or the commands. The smaller the better.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: 1.2.3, or the commit
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Browser or system, and the graphics card if you know it.
+      placeholder: Firefox 162 on Windows 11, GeForce RTX 4060
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: AI
+      description: If one found this or wrote it, which one, and did you see it happen yourself?

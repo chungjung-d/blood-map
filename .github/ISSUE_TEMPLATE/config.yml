@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A hole in the security
+    url: https://github.com/chungjung-d/blood-map/security/advisories/new
+    about: Please tell it privately. Nobody else can read it there.

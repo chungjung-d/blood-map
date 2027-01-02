@@ -35,7 +35,9 @@ jobs:
       - name: Get a Clang that Blood takes, which this system is too old for
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          curl -fsSLo llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          test "$(gpg --show-keys --with-colons llvm.asc | awk -F: '$1 == "pub" { n++ } $1 == "fpr" && !key { key = $10 } END { print n, key }')" = '1 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421'
+          sudo mv llvm.asc /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang-20 lld-20

@@ -2,7 +2,11 @@
 
 Please report a problem privately, through
 [Report a vulnerability](https://github.com/chungjung-d/blood-map/security/advisories/new), and not in an issue.
-Say what someone could do with it, and add the style, tile, font or picture that shows it if there is one.
+Say what someone could do with it, and add the style, tile, font, picture or command that shows it.
+
+It is fine to have found it with AI. Please see it happen yourself first: a report without a way to see it is closed. You
+are named in the notes of the release that fixes it, unless you would rather not be. Please do not write about it elsewhere
+before that.
 
 Only the newest version gets fixes.
 

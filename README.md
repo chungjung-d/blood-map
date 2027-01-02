@@ -374,7 +374,8 @@ use; sources carry it in `attribution`. The mountains in the picture above come 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Reports, fixes and new things are welcome, and so are those made with AI, as long as a person has read them and answers for
+them. [CONTRIBUTING.md](CONTRIBUTING.md) has the rules, and what gets the closest look: security.
 
 ## License
 

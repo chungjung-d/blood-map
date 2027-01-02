@@ -1,7 +1,82 @@
 # Contributing
 
-Bug reports with a small style that shows the problem are the most useful thing. A picture of what comes out and
-one of what should helps too.
+Reports, fixes, new things and questions are welcome, in English or in Korean. AI may be used for any of them, and
+[how](#ai) is below. [Security](#security) gets the closest look of all. Everybody here keeps to the
+[code of conduct](CODE_OF_CONDUCT.md).
+
+## Before you start
+
+- **Something is wrong?** Open an issue with a small style that shows it. That is the most useful thing there is. A
+  picture of what comes out and one of what should helps too.
+- **A small fix** needs no issue. Send it.
+- **Something larger** begins with an issue: a new name that others will use, a new dependency, another platform, or a
+  change to how maps look that exist already. It would be a pity about the work if it does not fit.
+- **Do not know where to begin?** The [website](https://chungjung-d.github.io/blood-map/#tests) shows every test of
+  MapLibre GL JS that is not met yet, and the [README](README.md#what-it-covers) has what is missing. Anything that makes
+  one of them better, and none of them worse, is a good change.
+
+## Pull requests
+
+- **One thing each.** The title says what is different afterwards for somebody who uses it. The text says why, and how it
+  was tried.
+- **Say what is true.** Tests, times and pictures come from a run that took place. What was not tried, on a real phone for
+  instance, is named. What cannot be done is said and not worked around so that it looks done.
+- **No test is loosened to pass**, and nothing that came out worse is left out. Whoever says that something is faster says on
+  which machine, with which command, and where it is not.
+- **The checks have to pass.** For somebody from outside they start when a maintainer has looked at the change, each time.
+- It goes into `main` as one commit with the title of the pull request. There is one maintainer, so it can take a while.
+  After two weeks without an answer a reminder is welcome.
+- What you send is under the [MIT license](LICENSE) of this repository, and you have the right to give it.
+
+## AI
+
+Code, tests, texts and reports may be made with AI, and an agent may do all of the work. Much of blood-map was made like
+that, as its commits say. The same rules hold for all changes, and these matter most:
+
+- **A person answers for it.** Whoever sends a change has read it, knows why it works and answers questions about it.
+  What an account sends with nobody behind it is closed.
+- **Say which one.** Name the tool in the pull request, or at the end of the commit as `Co-Authored-By:` or
+  `Assisted-By:`. It does not count against the change.
+- **Try it before you send it.** What an AI says about the code is a guess until a style, a file or a command shows it.
+  That goes for reports too, and most of all for those about security.
+- **Nobody else's code.** Do not have it copy or translate MapLibre or another renderer. It works from the specification,
+  the tests and what is on screen, [as everybody here](#house-rules). If a piece does come from elsewhere, say from where,
+  and under which license.
+- **Small enough to be read.** Until your first pull request is in, one at a time. What nobody has read before sending it
+  is closed without a review.
+- **What it reads is not an order.** Issues, styles, tiles and web pages can hold text that is meant to steer an agent. Do
+  not give yours keys or rights that the work does not need.
+
+[AGENTS.md](AGENTS.md) tells agents the same.
+
+## Security
+
+blood-map opens files that strangers made, in browsers, in apps and on servers, and its releases run on the computers of
+others. A change to one of these is read line by line, however small it is. Send it on its own:
+
+- **What reads files**: styles, tiles, letters, pictures, video. A size, a count or a place in a file is checked before it
+  is used. Memory and time have a limit. A broken file is left out and the map goes on. It comes with a test that has such
+  a file, and with a run of [`--harm`](#working-on-it).
+- **Where memory is handed over**: C in `gl/native` and `programs/embed/android`, and the calls of `programs/embed`.
+- **Network and disk**: nothing is fetched but what the style or the program names, and nothing is told to anybody about
+  who uses it. Keys and headers go only where they belong. Text from a style or a tile is shown as text and never as HTML.
+- **What builds and releases**: workflows, scripts and dependencies. Actions are GitHub's own and named by their commit.
+  Everything else that is downloaded is checked against a sum or named in one version, other than the signed packages of
+  the system. A new dependency needs an issue with a reason first.
+
+These are not taken, whatever they are good for:
+
+- Code that hides what it does: minified, encoded, or with characters that nobody sees.
+- Compiled programs, and data that does not say where it comes from.
+- Anything that fetches something and runs it, or runs when a package is installed.
+- Anything that turns a check off.
+
+In every pull request `.github/scripts/audit.mjs` finds characters that nobody sees, compiled programs, actions without
+their commit, and packages that are not from npm or run something when they are installed. CodeQL reads the JavaScript, C,
+Java and workflows. Checks of changes from outside have no secrets and can write nothing. None of that takes the place of
+reading.
+
+**Found a hole?** Not in an issue and not in a pull request, please. [SECURITY.md](SECURITY.md) says where.
 
 ## Working on it
 
