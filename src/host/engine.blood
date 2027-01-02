@@ -69,9 +69,52 @@ fn absolute(base: str, url: str) -> str {
         let dir = std.path.parent(base) ?? ""
         return if url.starts_with("/") || dir.is_empty() { url.clone() } else { "$dir/$url" }
     }
+    if BARE { return joined(base, url) }
     let joined: Option<std.url.Url> = try std.url.resolve(base, url)
     // What is to be filled in later stays as it is.
     if joined is .Some(u) { u.text.replace("%7B", "{").replace("%7D", "}") } else { url.clone() }
+}
+
+/// Whether this is a build for browsers, which have a reader of addresses already.
+priv const BARE: bool = std.os.target() is .Wasm
+
+/// Where the first of the bytes `any` is in `s` from `from` on, or the end.
+priv fn first_of(s: str, any: str, from: u64) -> u64 {
+    for i in from..s.len() { for k in 0..any.len() { if s.byte(i) == any.byte(k) { return i } } }
+    s.len()
+}
+
+/// The same as `std.url.resolve`, which takes 50 KB of what a page has to load, except that nothing is spelled out that may not
+/// be in an address. Browsers do that with everything they fetch.
+priv fn joined(base: str, url: str) -> str {
+    let url = url.trim()
+    let host = first_of(base, ":", 0) + 3
+    let (root, end) = (first_of(base, "/?#", host), first_of(base, "?#", host))
+    if url[first_of(url, ":/?#", 0)..].starts_with(":") { return url }
+    if url.starts_with("//") { return "${base[0..host - 2]}$url" }
+    let more = first_of(url, "?#", 0)
+    let dir = end
+    while dir > root && base.byte(dir - 1) != '/' { dir -= 1 }
+    let path = if url.starts_with("/") { url[0..more].clone() } else if more == 0 { base[root..end].clone() } else { "${base[root..dir]}${url[0..more]}" }
+    let parts = path.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        if i == 0 && parts[i].is_empty() { continue }
+        let (here, up) = (parts[i] == ".", parts[i] == "..")
+        if up && !out.is_empty() { out.truncate(out.len() - 1) }
+        // What ends with either of them is a folder.
+        if !here && !up { out.push(parts[i].clone()) } else if i + 1 == parts.len() { out.push("") }
+    }
+    "${base[0..root]}/${std.text.join(out, "/")}${url[more..]}"
+}
+
+test "addresses come out the same without the long way" {
+    for base in ["https://a.org/styles/x.json", "https://a.org/styles/v1/", "https://a.org", "http://a.org:8080/x?k=1/2#part", "https://a.org/a/b?c"] {
+        for url in ["t.json", "./t.json", "../t.json", "../../../t/./u/../v.json", "/sprite", "/a/../b/.", "//b.org/c", "?d=e/../f", "h?i=j#k", "..", ".", "a//b", "data:x", "blob:https://a.org/1", " t.json "] {
+            assert joined(base, url) == std.url.resolve(base, url)?.text
+        }
+    }
+    assert joined("https://a.org/x.json", "{z}/{x}.pbf") == "https://a.org/{z}/{x}.pbf"
 }
 
 test "addresses are relative to the document they stand in" {
