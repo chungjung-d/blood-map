@@ -729,7 +729,7 @@ fn World.prepare(w: World, l: bloodmap.style.Layer, on: Stage, air: Air, whole: 
         all.sort_by { a, b => if a.origin.0 != b.origin.0 { a.origin.0.cmp(b.origin.0) } else { depth_down(b).cmp(depth_down(a)) } }
     }
     if loose {
-        if order is .Down { ink = ink.downwards(on.cam.height.to_f64() * on.cam.scale) }
+        if order is .Down { ink = (move ink).downwards(on.cam.height.to_f64() * on.cam.scale) }
         return .Placed { ink, boxes }
     }
     .Waiting { all, aside, desk: d, order }
@@ -803,7 +803,7 @@ fn World.seat_labels(w: World, shot: Shot, layers: Vec<u64>, noted: bool) -> (Ma
                     seated[i] = .Some(move some)
                     taken.seats = .Some([])
                 } else { whole = false }
-                out.insert(layers[i], if order is .Down { ink.downwards(shot.height) } else { ink })
+                out.insert(layers[i], if order is .Down { (move ink).downwards(shot.height) } else { ink })
             }
             .Placed { ink, boxes } => {
                 // Nobody asks after the bottom layer.

@@ -94,6 +94,11 @@ pub fn World.order(w: World, cam0: Camera, paper: bloodmap.color.Rgba, mut stock
         } else if hilly && w.lies_flat(l) { continue }
         shot.above = above
         if (!hilly || l.kind is .Extrusion) && w.order_layer(l, shot, mut layers, mut stock, mut out) { continue }
+        if l.kind is .Symbol { if labels.get_view(shown[k]) is .Some(mine) { if mine.tried.is_empty() {
+            if !mine.is_empty() { layers.spread(mut stock.press, mut out) }
+            w.order_labels(mine, mut stock.press, mut out)
+            continue
+        } } }
         let list = stock.lists.another(width.to_u64(), height.to_u64())
         if l.kind is .Symbol { if labels.get_view(shown[k]) is .Some(mine) { w.draw_labels(mine, mut list) } } else { paint(w, shown[k], shot, mut list) }
         if !list.cmds.is_empty() { layers.spread(mut stock.press, mut out) }

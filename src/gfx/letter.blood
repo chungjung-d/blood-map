@@ -1,0 +1,35 @@
+/// Letters on their way to a picture: where each of them is, and the coats of colour they get.
+namespace bloodmap.gfx
+
+/// A letter on the screen. `mat` goes from texels of its glyph to pixels, `bounds` are the pixels it may touch, `scale` is how
+/// many pixels a unit of its font comes to, and `soft` how much smaller than that it is because it leans away. `NO_GLYPH`
+/// is for what is no letter but has a place among them.
+@derive(Copy)
+pub struct Letter { pub glyph: u32, pub mat: Mat3, pub bounds: Bounds, pub scale: f64, pub soft: f64 }
+
+pub const NO_GLYPH: u32 = 0xffff_ffff
+
+/// Letters `from..to` in one colour, `grow` pixels fatter than they are and `blur` pixels soft where they do not lean. Or
+/// else, with `other`, command number `other - 1` of those that come with them.
+@derive(Copy)
+pub struct Coat { pub from: u32, pub to: u32, pub color: bloodmap.color.Rgba, pub grow: f64 = 0.0, pub blur: f64 = 0.0, pub hollow: bool = false, pub other: u32 = 0 }
+
+/// What takes the place of command `other - 1`.
+pub fn Coat.stand_in(other: u32) -> Coat { Coat { from: 0, to: 0, color: bloodmap.color.CLEAR, other } }
+
+/// The same coat where there are `letters` and `others` before those it is for.
+pub fn Coat.after(c: Coat, letters: u32, others: u32) -> Coat { if c.other > 0 { Coat { other: c.other + others, ..c } } else { Coat { from: c.from + letters, to: c.to + letters, ..c } } }
+
+/// Adds `coats` as commands of their own.
+pub fn List.coat(mut l: List, letters: Vec<Letter>, coats: Vec<Coat>, others: Vec<Cmd>) {
+    for c in coats {
+        if c.other > 0 {
+            l.cmds.push(others[c.other.to_u64() - 1])
+            continue
+        }
+        for a in letters[c.from.to_u64()..c.to.to_u64()] {
+            if a.glyph == NO_GLYPH { continue }
+            l.cmds.push(.Glyph { glyph: a.glyph.to_u64(), inv: a.mat.inverse(), bounds: a.bounds, color: c.color, scale: a.scale, grow: c.grow * a.soft, blur: c.blur * a.soft, hollow: c.hollow })
+        }
+    }
+}

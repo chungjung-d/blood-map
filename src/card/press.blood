@@ -53,6 +53,8 @@ pub struct Press {
     /// Whether each of the open groups is a solid, its opacity, and how it is blended.
     groups: Vec<(bool, f64, u32)>
     ears: bloodmap.gfx.Ears
+    /// How many numbers the marks of the last picture had: about as many as the next ones will have.
+    priv had: u64
 }
 
 pub fn Press.new() -> Press {
@@ -64,7 +66,7 @@ pub fn Press.new() -> Press {
         faces: Load { id: 4, layout: LAYOUT_FACES, brief: true }
         run: 0, from: 0, sheet: 0, page: 0, pages: Pages.new(), textures: Map.new(), reliefs: Map.new(), palettes: Map.new()
         levels: Map.new(), meshes: Map.new(), laid: .None, before: .None, easel: 0.0, tint: .None
-        sides: [], veiled: false, groups: [], ears: bloodmap.gfx.Ears.new()
+        sides: [], veiled: false, groups: [], ears: bloodmap.gfx.Ears.new(), had: 0
     }
 }
 
@@ -94,6 +96,7 @@ pub fn Press.begin(mut p: Press, width: f64, height: f64, assets: bloodmap.gfx.A
     p.laid = .None
     p.before = .None
     p.pages.tidy(mut out)
+    p.marks.floats.reserve(p.had)
     let gone: Vec<u64> = [k for k in p.textures.keys() if k >= assets.textures.len() || assets.textures[k].px.is_empty()]
     sweep(mut p.textures, gone, mut out)
     let flat: Vec<u64> = [k for k in p.reliefs.keys() if k >= assets.reliefs.len() || assets.reliefs[k].side == 0]
@@ -105,6 +108,7 @@ pub fn Press.begin(mut p: Press, width: f64, height: f64, assets: bloodmap.gfx.A
 /// Sends what the orders since `begin` need. No orders come after that.
 pub fn Press.finish(mut p: Press, mut out: Orders) {
     p.flush(mut out)
+    p.had = p.marks.floats.len()
     send(mut p.points, mut out)
     send(mut p.marks, mut out)
     send(mut p.dots, mut out)
@@ -256,26 +260,9 @@ priv fn folded(m: bloodmap.gfx.Mat3, w: f64, h: f64, x: f64, y: f64) -> bloodmap
 priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List, assets: bloodmap.gfx.Assets, icons: Option<u64>, mut out: Orders) {
     match c {
         .Glyph { glyph, inv, color, scale, grow, blur, hollow, .. } => {
-            let g = assets.glyphs[glyph]
-            if g.w == 0 || g.h == 0 || color.a <= 0.0 { return }
-            let s = p.pages.find(glyph, g, mut p.last, mut out)
-            if s.sheet == 0 { return }
-            p.gather(PROGRAM_MARK, mut out)
-            if p.page != s.sheet && p.page > 0 {
-                p.flush(mut out)
-                p.gather(PROGRAM_MARK, mut out)
-            }
-            p.page = s.sheet
-            p.mark(inv, (s.x.to_f64(), s.y.to_f64(), g.w.to_f64(), g.h.to_f64()), bloodmap.gfx.packed(color), if hollow { 8 } else { 0 }, bloodmap.gfx.Edge { scale, grow, blur, hollow })
+            if color.a > 0.0 { p.letter(glyph, inv.inverse(), bloodmap.gfx.packed(color), bloodmap.gfx.Edge { scale, grow, blur, hollow }, assets, mut out) }
         }
-        .Stamps { from, to, texture } => {
-            p.take_from(texture, assets, mut out)
-            for s in list.stamps[from..to] {
-                let (a, b, c, d, e, f) = s.inv
-                let inv = bloodmap.gfx.Mat3 { a: a.to_f64(), b: b.to_f64(), c: c.to_f64(), d: d.to_f64(), e: e.to_f64(), f: f.to_f64(), ..bloodmap.gfx.IDENTITY }
-                p.mark(inv, (s.src.x.to_f64(), s.src.y.to_f64(), s.src.w.to_f64(), s.src.h.to_f64()), 0, 1, bloodmap.gfx.Edge { scale: s.opacity.to_f64() * 255.0 / 8.0, grow: 0.0, blur: 0.0 })
-            }
-        }
+        .Stamps { from, to, texture } => p.stamps(list.stamps[from..to], texture, assets, mut out)
         .Image { texture, src, inv, bounds, opacity, tiled, tone, sharp, ink, edge } => {
             let t = assets.textures[texture]
             if t.w == 0 || t.h == 0 { return }
@@ -283,8 +270,8 @@ priv fn Press.command(mut p: Press, c: bloodmap.gfx.Cmd, list: bloodmap.gfx.List
                 p.take_from(texture, assets, mut out)
                 let solid: u32 = if tiled { 2 } else { 0 }
                 let at = (src.x, src.y, std.f64.floor(src.w), std.f64.floor(src.h))
-                if ink == 0 { p.mark(inv, at, 0, 1 + solid, bloodmap.gfx.Edge { scale: opacity * 255.0 / 8.0, grow: 0.0, blur: 0.0 }) } else {
-                    p.mark(inv, at, (ink & 0xffffff) | (((ink >> 24).to_f64() * opacity + 0.5).to_u32() << 24), 5 + solid + if edge.hollow { 8 } else { 0 }, edge)
+                if ink == 0 { p.mark(inv.inverse(), at, 0, 1 + solid, bloodmap.gfx.Edge { scale: opacity * 255.0 / 8.0, grow: 0.0, blur: 0.0 }) } else {
+                    p.mark(inv.inverse(), at, (ink & 0xffffff) | (((ink >> 24).to_f64() * opacity + 0.5).to_u32() << 24), 5 + solid + if edge.hollow { 8 } else { 0 }, edge)
                 }
                 return
             }
@@ -471,14 +458,61 @@ priv fn Press.take_from(mut p: Press, texture: u64, assets: bloodmap.gfx.Assets,
     p.sheet = id
 }
 
-/// Notes a letter or an icon. `inv` goes from the screen to texels of `src`, and `ink` is from `packed`.
-priv fn Press.mark(mut p: Press, inv: bloodmap.gfx.Mat3, src: (f64, f64, f64, f64), ink: u32, kind: u32, edge: bloodmap.gfx.Edge) {
-    let m = inv.inverse()
-    for v in [
-        m.a, m.b, m.c, m.d, m.e, m.f, m.g, m.h, m.i, src.0, src.1, src.2, src.3
-        (ink & 0xffff).to_f64(), (ink >> 16).to_f64(), kind.to_f64()
-        edge.scale * 8.0 / 255.0, edge.grow, if edge.blur > 0.0 { edge.blur * 1.19 + 0.8 } else { 0.0 }, 0.0
-    ] { p.marks.floats.push(v.to_f32()) }
+/// Notes a letter or an icon. `m` goes from texels of `src` to the screen, and `ink` is from `packed`.
+priv fn Press.mark(mut p: Press, m: bloodmap.gfx.Mat3, src: (f64, f64, f64, f64), ink: u32, kind: u32, edge: bloodmap.gfx.Edge) {
+    let all: [f32; 20] = [
+        m.a.to_f32(), m.b.to_f32(), m.c.to_f32(), m.d.to_f32(), m.e.to_f32(), m.f.to_f32(), m.g.to_f32(), m.h.to_f32(), m.i.to_f32()
+        src.0.to_f32(), src.1.to_f32(), src.2.to_f32(), src.3.to_f32(), (ink & 0xffff).to_f32(), (ink >> 16).to_f32(), kind.to_f32()
+        (edge.scale * 8.0 / 255.0).to_f32(), edge.grow.to_f32(), (if edge.blur > 0.0 { edge.blur * 1.19 + 0.8 } else { 0.0 }).to_f32(), 0.0
+    ]
+    for v in all { p.marks.floats.push(v) }
+}
+
+/// Notes letter `glyph`, where `m` puts its texels.
+priv fn Press.letter(mut p: Press, glyph: u64, m: bloodmap.gfx.Mat3, ink: u32, edge: bloodmap.gfx.Edge, assets: bloodmap.gfx.Assets, mut out: Orders) {
+    let g = assets.glyphs[glyph]
+    if g.w == 0 || g.h == 0 { return }
+    let s = p.pages.find(glyph, g, mut p.last, mut out)
+    if s.sheet == 0 { return }
+    p.gather(PROGRAM_MARK, mut out)
+    if p.page != s.sheet && p.page > 0 {
+        p.flush(mut out)
+        p.gather(PROGRAM_MARK, mut out)
+    }
+    p.page = s.sheet
+    p.mark(m, (s.x.to_f64(), s.y.to_f64(), g.w.to_f64(), g.h.to_f64()), ink, if edge.hollow { 8 } else { 0 }, edge)
+}
+
+/// Draws icons that are on `texture`.
+pub fn Press.stamps(mut p: Press, all: [bloodmap.gfx.Stamp], texture: u64, assets: bloodmap.gfx.Assets, mut out: Orders) {
+    p.take_from(texture, assets, mut out)
+    for s in all {
+        let (a, b, c, d, e, f) = s.inv
+        let inv = bloodmap.gfx.Mat3 { a: a.to_f64(), b: b.to_f64(), c: c.to_f64(), d: d.to_f64(), e: e.to_f64(), f: f.to_f64(), ..bloodmap.gfx.IDENTITY }
+        p.mark(inv.inverse(), (s.src.x.to_f64(), s.src.y.to_f64(), s.src.w.to_f64(), s.src.h.to_f64()), 0, 1, bloodmap.gfx.Edge { scale: s.opacity.to_f64() * 255.0 / 8.0, grow: 0.0, blur: 0.0 })
+    }
+}
+
+/// Draws pictures, which need nothing of a list but themselves. Texture `icons` is the sheet of icons.
+pub fn Press.plates(mut p: Press, all: Vec<bloodmap.gfx.Cmd>, assets: bloodmap.gfx.Assets, icons: Option<u64>, mut out: Orders) {
+    if all.is_empty() { return }
+    let none = bloodmap.gfx.List.new(1, 1)
+    for c in all { p.command(c, none, assets, icons, mut out) }
+}
+
+/// Paints letters as `List.coat` has them painted.
+pub fn Press.coats(mut p: Press, letters: Vec<bloodmap.gfx.Letter>, coats: Vec<bloodmap.gfx.Coat>, others: Vec<bloodmap.gfx.Cmd>, assets: bloodmap.gfx.Assets, icons: Option<u64>, mut out: Orders) {
+    for c in coats {
+        if c.other > 0 {
+            p.command(others[c.other.to_u64() - 1], bloodmap.gfx.List.new(1, 1), assets, icons, mut out)
+            continue
+        }
+        let ink = bloodmap.gfx.packed(c.color)
+        for a in letters[c.from.to_u64()..c.to.to_u64()] {
+            if a.glyph == bloodmap.gfx.NO_GLYPH { continue }
+            p.letter(a.glyph.to_u64(), a.mat, ink, bloodmap.gfx.Edge { scale: a.scale, grow: c.grow * a.soft, blur: c.blur * a.soft, hollow: c.hollow }, assets, mut out)
+        }
+    }
 }
 
 /// Counts how often contours `from..to` go around each pixel, and gives the box that holds them, if anything is in the picture.
