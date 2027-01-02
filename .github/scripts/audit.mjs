@@ -1,6 +1,7 @@
 // Looks at every file of the repository for what nobody would see while reading a change, and for what would run where it
 // should not. Needs Node and git, and nothing else.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 
 const wrong = []
@@ -12,13 +13,15 @@ const EMOJI = /\p{Extended_Pictographic}\ufe0f?(\u200d\p{Extended_Pictographic}\
 // Linux, Windows, macOS in its three ways, WebAssembly, archives of objects, Java classes, and zip, which jars are too.
 const PROGRAMS = ['7f454c46', '4d5a', 'cffaedfe', 'cefaedfe', 'cafebabe', '0061736d', '213c617263683e', '504b0304']
 const PICTURES = /\.(png|jpe?g|webp|ico|gif|woff2)$/
+// Each by what is in it, so that no other goes by its name.
+const FILMS = { 'site/intro.mp4': 'a628249162dbbb4b9ced55cfdb980124e30e0c575b1917d87fec4839c8fb6b49' }
 
 for (const file of files) {
   const bytes = readFileSync(file)
   const head = bytes.subarray(0, 8).toString('hex')
   if (PROGRAMS.some(p => head.startsWith(p))) wrong.push(`${file}: a compiled program or an archive`)
   if (bytes.includes(0)) {
-    if (!PICTURES.test(file)) wrong.push(`${file}: neither text nor a picture`)
+    if (!PICTURES.test(file) && FILMS[file] !== createHash('sha256').update(bytes).digest('hex')) wrong.push(`${file}: neither text nor a picture`)
     continue
   }
   bytes.toString('utf8').split('\n').forEach((line, i) => {

@@ -25,9 +25,9 @@
 
 </div>
 
-<a href="https://chungjung-d.github.io/blood-map/"><img src="docs/intro.webp" alt="GPU로 돌다가 GPU 없이 도는 서울, 이어서 뉴욕, 마터호른, 건물 10만 개" width="100%"></a>
+<a href="https://chungjung-d.github.io/blood-map/intro.mp4"><img src="docs/intro.webp" alt="GPU로 돌다가 GPU 없이 도는 서울, 이어서 뉴욕, 마터호른, 건물 10만 개" width="100%"></a>
 
-애플 M5 Pro의 Chrome에서 실제로 돌아가는 모습을 녹화했습니다.
+애플 M5 Pro의 Chrome에서 실제로 돌아가는 모습을 녹화했습니다. **[소리와 함께 전체 보기](https://chungjung-d.github.io/blood-map/intro.mp4)** (44초, 영어)
 
 - **MapLibre 스타일을 그대로 씁니다.** 모든 레이어 종류와 표현식, 지형, 지구본, 하늘, 모든 문자를 지원합니다.
 - **GPU로도 CPU로도 그립니다.** 웹 페이지와 폰 앱, 창에서는 GPU가 있으면 GPU로 그리고, 나머지는 스레드 여러 개가 나눠
