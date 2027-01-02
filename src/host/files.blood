@@ -5,7 +5,7 @@ pub struct LoadError { pub url: str, pub why: str }
 
 /// Whether asking again would only bring the same answer. A server that is overloaded may yet recover.
 pub fn LoadError.is_final(e: LoadError) -> bool {
-    if !is_remote(e.url) { return true }
+    if !is_remote(e.url) && !e.url.starts_with(SET) { return true }
     e.why.starts_with("HTTP ") && !e.why.starts_with("HTTP 5") && e.why != "HTTP 408" && e.why != "HTTP 429"
 }
 
@@ -25,7 +25,21 @@ pub shareable service Files {
     /// One result per address, in order. Addresses without `http` are file paths. A `why` that begins
     /// with `HTTP ` is the server's answer; anything else may be worth another try.
     fn load(urls: Vec<str>, how: Freshness) -> Vec<Result<Vec<u8>, LoadError>>
+
+    /// The picture in one of these files. What is below takes a lot of code. A program whose host does it has a layer that
+    /// leaves it to that, and is a good deal smaller.
+    fn picture(bytes: [u8]) -> Option<Pixels> { picture_in(bytes) }
+
+    /// The font in one of them, unpacked.
+    fn font(move bytes: Vec<u8>) -> Vec<u8> { bloodmap.font.unpacked(move bytes) }
+
+    /// What `bloodmap.font.letters` and `bloodmap.font.groups` make of such fonts.
+    fn letters(faces: [bloodmap.font.Face], from: u32) -> Vec<u8> { bloodmap.font.letters(faces, from) }
+    fn groups(bytes: [u8], index: u32, script: Option<bloodmap.script.Script>, texts: [str]) -> Vec<Option<bloodmap.font.Drawn>> { bloodmap.font.groups(bytes, index, script, texts) }
 }
+
+/// What the addresses begin with at which a program without `Files.font` asks for letters out of font files. See `Engine.sets`.
+pub const SET: str = "set:"
 
 pub fn is_remote(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 

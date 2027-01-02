@@ -32,6 +32,7 @@ pub fn map_abi() -> u32 { 1 }
 /// `fonts`: font files to take letters from that the style and its server do not have, as a list of files, best first, or
 /// true for those that computers usually have. An entry can also be `{"url": "a.ttc", "index": 1, "bold": true,
 /// "script": "arab"}`. `map_asks` names them as `font:` and the file. Nothing in a style can bring about such an address.
+/// Not in WebAssembly, which reads no fonts.
 @export("map_new")
 pub fn map_new(url: [u8], options: [u8]) -> u64 {
     match std.hot.try_box_new_shared(Page.new(text_of(url), json_of(options))) {
@@ -68,6 +69,25 @@ pub fn map_give(h: u64, url: [u8], bytes: [u8], status: u32) {
     let .Some(p) = held(h) else { return }
     p.give(text_of(url), bytes, status)
     back(h, move p)
+}
+
+/// The same for a picture that the host has decoded: `pixels` are four bytes each, red, green, blue and alpha, row by row from
+/// the top, with colours that are not multiplied by alpha. In WebAssembly pictures have to come this way.
+@export("map_picture")
+pub fn map_picture(h: u64, url: [u8], pixels: [u8], width: u32, height: u32) {
+    let .Some(p) = held(h) else { return }
+    p.give(text_of(url), bloodmap.host.bare(width, height, pixels), 200)
+    back(h, move p)
+}
+
+/// What there is at `url`, an address from `map_asks` that the view still has a use for: 1 for a picture, 2 for one whose
+/// colours are heights, so that none of them may come out any different, and 0 for anything else.
+@export("map_kind")
+pub fn map_kind(h: u64, url: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let kind = p.kind_of(text_of(url))
+    back(h, move p)
+    kind
 }
 
 /// The addresses to fetch that were not named before, one a line.
@@ -298,7 +318,17 @@ pub fn map_change(h: u64, what: [u8]) -> u32 {
 @export("map_image")
 pub fn map_image(h: u64, name: [u8], bytes: [u8], options: [u8]) -> u32 {
     let .Some(p) = held(h) else { return 0 }
-    let wrong = p.image(text_of(name), bytes, json_of(options))
+    let wrong = p.image(text_of(name), decoded(bytes), json_of(options))
+    let n = p.say(move wrong)
+    back(h, move p)
+    n
+}
+
+/// The same with a picture that the host has decoded, `pixels` as for `map_picture`. In WebAssembly it has to come this way.
+@export("map_icon")
+pub fn map_icon(h: u64, name: [u8], pixels: [u8], width: u32, height: u32, options: [u8]) -> u32 {
+    let .Some(p) = held(h) else { return 0 }
+    let wrong = p.image(text_of(name), bloodmap.host.Pixels.of(width, height, pixels), json_of(options))
     let n = p.say(move wrong)
     back(h, move p)
     n

@@ -17,6 +17,11 @@ pub struct Engine {
     /// Whether who shows the map draws letters that it has no font file for. They are asked for at `letter:` addresses
     /// with the names of the fonts and the letter, and the answer is what `bloodmap.font.penned` reads, or nothing.
     pub pens: bool
+    /// Whether they also read font files. What it takes of those of the style is then asked for at addresses that begin with
+    /// `SET`, followed by JSON: `fonts`, best first, each with its `url` and the `ranges` of characters it is for, and either
+    /// `from`, for what `bloodmap.font.letters` makes of them, or `text`, for what `bloodmap.font.groups` does, as
+    /// `bloodmap.font.Drawn.bytes` has it, or nothing if no font has it.
+    pub sets: bool
     /// What has to come before the first tiles: documents of sources, and icons.
     priv opening: Vec<Opening>
     /// Whether copies will do for documents that may have changed. What the network says is then looked at once
@@ -94,7 +99,7 @@ pub fn Engine.open(url: str, scale: f64 = 2.0) -> Engine needs { Files } fails {
 /// An engine for `style`. Addresses in it are relative to `base`.
 pub fn Engine.around(base: str, move style: bloodmap.style.Style, scale: f64 = 2.0) -> Engine {
     let notes = std.mem.take(mut style.warnings)
-    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
+    let e = Engine { world: bloodmap.scene.World.new(move style), base: base.clone(), serials: 0, failed: Set.new(), flaky: Set.new(), free: [], ranges: Set.new(), pens: false, sets: false, opening: [], hasty: false, checks: [], roams: false, rushes: false, room: ROOM, held: Map.new(), size: 0, turn: 0, films: [], fonts: [], notes }
     e.world.style.glyphs = absolute(base, e.world.style.glyphs)
     let chart = e.world.style.chart()
     for i in 0..e.world.style.sources.len() {
@@ -291,18 +296,6 @@ priv fn Engine.keep_texture(mut e: Engine, move t: bloodmap.gfx.Texture) -> u64 
     at
 }
 
-pub fn texture(bytes: [u8]) -> Option<bloodmap.gfx.Texture> {
-    let got: Option<image.Image> = try image.decode(bytes, .default())
-    match move got {
-        .Some(i) => {
-            let w = i.w.to_u64()
-            let h = i.h.to_u64()
-            .Some(bloodmap.gfx.Texture.from_rgba(w, h, i.pixels))
-        }
-        .None => .None
-    }
-}
-
 /// What a missing address holds.
 pub enum What { Tile, Picture, Heights, Glyphs(bloodmap.scene.GlyphRange), Group(bloodmap.scene.Group)
     /// Where the words of a text end that has no spaces between them.
@@ -380,7 +373,7 @@ priv fn Fonts.bring(mut f: Fonts, urls: [str]) -> str needs { Files } {
     for i in 0..ask.len() {
         match std.mem.replace(mut got[i], .Ok([])) {
             .Ok(b) => {
-                let plain = bloodmap.font.unpacked(move b)
+                let plain = Files.font(move b)
                 f.size += plain.len()
                 f.files.insert(ask[i].clone(), plain)
             }
@@ -471,11 +464,11 @@ priv fn is_bold(stack: str) -> bool {
 }
 
 /// Takes what font number `index` of the file `bytes` has of `left`, which are places in `needs`.
-priv fn take_from(bytes: [u8], index: u32, script: Option<bloodmap.script.Script>, needs: [Need], mut left: Vec<u64>, mut out: Vec<Option<bloodmap.font.Drawn>>) needs { std.tasks.Tasks } {
+priv fn take_from(bytes: [u8], index: u32, script: Option<bloodmap.script.Script>, needs: [Need], mut left: Vec<u64>, mut out: Vec<Option<bloodmap.font.Drawn>>) needs { Files, std.tasks.Tasks } {
     let texts: Vec<str> = []
     for i in left { if needs[i].what is .Group(g) { texts.push(g.text.clone()) } }
     let parts: Vec<u64> = [i for i in 0..(texts.len() + TEXTS - 1) / TEXTS]
-    let got = std.tasks.par_map_dynamic(parts.view_of(), 1, { k => bloodmap.font.groups(bytes, index, script, texts[k * TEXTS..std.num.min((k + 1) * TEXTS, texts.len())]) })
+    let got = std.tasks.par_map_dynamic(parts.view_of(), 1, { k => Files.groups(bytes, index, script, texts[k * TEXTS..std.num.min((k + 1) * TEXTS, texts.len())]) })
     let rest: Vec<u64> = []
     let n: u64 = 0
     for part in move got {
@@ -488,13 +481,13 @@ priv fn take_from(bytes: [u8], index: u32, script: Option<bloodmap.script.Script
 }
 
 /// Glyphs of which some come out of font files.
-priv fn drawn(n: Need, got: [Result<Vec<u8>, LoadError>], from: u32, files: Map<str, Vec<u8>>) -> Loaded {
+priv fn drawn(n: Need, got: [Result<Vec<u8>, LoadError>], from: u32, files: Map<str, Vec<u8>>) -> Loaded needs { Files } {
     let faces: Vec<bloodmap.font.Face> = []
     for f in n.fonts {
         let .Some(b) = files.get_view(f.url) else { return .Unreachable("the font ${f.url} cannot be loaded") }
         faces.push(bloodmap.font.Face { bytes: b.to_owned(), ranges: f.ranges.clone() })
     }
-    let made = bloodmap.font.letters(faces, from)
+    let made = Files.letters(faces, from)
     if got.is_empty() { return .Glyphs([made]) }
     match got[0] {
         .Ok(b) => .Glyphs([b.clone(), made])
@@ -502,11 +495,13 @@ priv fn drawn(n: Need, got: [Result<Vec<u8>, LoadError>], from: u32, files: Map<
     }
 }
 
-priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Loaded {
+priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Loaded needs { Files } {
     let at = how.sources.find_index({ s => s.name == n.source })
     for g in got {
         let .Err(e) = g else { continue }
-        if !e.is_final() { return .Unreachable("${e.url}: ${e.why}") }
+        if !e.is_final() { return .Unreachable(if e.url.starts_with(SET) { "a font of the style cannot be loaded: ${e.why}" } else { "${e.url}: ${e.why}" }) }
+        // The server may lack what the fonts have, and the other way around.
+        if got.len() > 1 && n.what is .Glyphs(_) { continue }
         if n.what is .Group(_) { return .Group(.None) }
         if n.what is .Source || n.what is .Sprite(_) { return .Bad(e.why.clone()) }
         let .Some(i) = at else { return .Absent }
@@ -517,6 +512,11 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
             .Picture => .Picture(bloodmap.gfx.Texture { w: 0, h: 0, px: [] })
             _ => .Absent
         }
+    }
+    if n.what is .Glyphs(_) {
+        let all: Vec<Vec<u8>> = []
+        for g in got { if g is .Ok(b) { all.push(b.clone()) } }
+        return if all.is_empty() { .Absent } else { .Glyphs(move all) }
     }
     let bytes: Vec<u8> = if got.is_empty() { [] } else if got[0] is .Ok(b) { b.clone() } else { [] }
     match n.what {
@@ -536,16 +536,15 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
         }
         .Picture => {
             if bytes.is_empty() { return .Picture(bloodmap.gfx.Texture { w: 0, h: 0, px: [] }) }
-            match move texture(bytes) {
+            match move texture_of(Files.picture(bytes)) {
                 .Some(t) => .Picture(t.halved())
                 .None => .Absent
             }
         }
         .Heights => {
             let .Some(i) = at else { return .Absent }
-            let got: Option<image.Image> = try image.decode(bytes, .default())
-            let .Some(p) = got else { return .Absent }
-            match move bloodmap.tile.Dem.from_rgba(p.w.to_u64(), p.h.to_u64(), p.pixels, how.sources[i].heights) {
+            let .Some(p) = Files.picture(bytes) else { return .Absent }
+            match move bloodmap.tile.Dem.from_rgba(p.w, p.h, p.rgba, how.sources[i].heights) {
                 .Some(d) => {
                     d.chart = how.sources[i].chart
                     let relief = d.relief(n.id.z, n.id.y)
@@ -554,8 +553,8 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
                 .None => .Absent
             }
         }
-        .Glyphs(_) => .Glyphs([move bytes])
-        .Group(_) => .Group(bloodmap.font.penned(bytes))
+        .Glyphs(_) => .Absent
+        .Group(_) => .Group(if n.urls.any({ u => u.starts_with(SET) }) { bloodmap.font.Drawn.of(bytes) } else { bloodmap.font.penned(bytes) })
         .Words(_) => .Words(numbers_in(bytes))
         .Source => {
             let .Some(i) = at else { return .Absent }
@@ -564,7 +563,7 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
         .Sprite(_) => {
             let names: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
             let .Some(names) = move names else { return .Bad("not valid JSON") }
-            let sheet: Option<bloodmap.gfx.Texture> = if got.len() > 1 { if got[1] is .Ok(b) { texture(b) } else { .None } } else { .None }
+            let sheet: Option<bloodmap.gfx.Texture> = if got.len() > 1 { if got[1] is .Ok(b) { texture_of(Files.picture(b)) } else { .None } } else { .None }
             match move sheet {
                 .Some(sheet) => .Icons { names, sheet: move sheet }
                 .None => .Bad("the picture is damaged")
@@ -574,9 +573,9 @@ priv fn decoded(n: Need, got: [Result<Vec<u8>, LoadError>], how: Recipe) -> Load
 }
 
 /// What the document `bytes` of source `s` holds.
-priv fn opened(s: bloodmap.style.Source, n: Need, move bytes: Vec<u8>, how: Recipe) -> Loaded {
+priv fn opened(s: bloodmap.style.Source, n: Need, move bytes: Vec<u8>, how: Recipe) -> Loaded needs { Files } {
     match s.kind {
-        .Image => match move texture(bytes) {
+        .Image => match move texture_of(Files.picture(bytes)) {
             .Some(t) => return .Picture(move t)
             .None => return .Bad("the picture is damaged")
         }
@@ -633,6 +632,15 @@ priv fn letter_url(g: bloodmap.scene.Group) -> str {
     url
 }
 
+/// Where what `key` says is asked for of `fonts`. See `Engine.sets`.
+priv fn set_url(fonts: [bloodmap.style.FontFile], key: str, value: bloodmap.Value) -> str {
+    let all: Vec<bloodmap.Value> = [bloodmap.Value.Object {
+        keys: ["url", "ranges"]
+        values: [.Str(f.url.clone()), .List([bloodmap.Value.List([.Num(a.to_f64()), .Num(b.to_f64())]) for (a, b) in f.ranges])]
+    } for f in fonts]
+    "$SET${bloodmap.Value.Object { keys: ["fonts", key.clone()], values: [.List(all), value.clone()] }.json()}"
+}
+
 /// Where the ends of words are asked for from them.
 priv fn words_url(text: str) -> str {
     let url = "words:"
@@ -673,8 +681,13 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
     for g in letters.groups {
         let c = bloodmap.scene.code_points(g.text)
         let fonts = e.fonts_for(g.stack, c[c.len() - 1], c[c.len() - 1])
+        let key = "group/${g.stack}/${g.text}"
+        if e.sets && !fonts.is_empty() {
+            out.push(Need { key, urls: [set_url(fonts, "text", .Str(g.text.clone()))], what: .Group(g.clone()) })
+            continue
+        }
         let urls: Vec<str> = if e.pens && fonts.is_empty() { [letter_url(g)] } else { [] }
-        out.push(Need { key: "group/${g.stack}/${g.text}", urls, what: .Group(g.clone()), fonts })
+        out.push(Need { key, urls, what: .Group(g.clone()), fonts })
     }
     for t in letters.words {
         let urls: Vec<str> = if e.pens { [words_url(t)] } else { [] }
@@ -683,15 +696,22 @@ pub fn Engine.wants(e: Engine, cam0: bloodmap.scene.Camera) -> Vec<Need> needs {
     for r in letters.ranges {
         let fonts = e.fonts_for(r.stack, r.from, r.from + 255)
         let key = "glyphs/${r.stack}/${r.from}"
+        let set: Vec<str> = []
+        if e.sets && !fonts.is_empty() {
+            set.push(set_url(fonts, "from", .Num(r.from.to_f64())))
+            fonts = []
+        }
         // Servers have the first 65536 characters only.
         if e.world.style.glyphs.is_empty() || r.from > 0xffff {
-            if !fonts.is_empty() { out.push(Need { key, urls: [], what: .Glyphs(r.clone()), fonts }) }
+            if !fonts.is_empty() || !set.is_empty() { out.push(Need { key, urls: set, what: .Glyphs(r.clone()), fonts }) }
             continue
         }
         let stack = ""
         std.url.encode_component(mut stack, r.stack)
-        let url = e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")
-        out.push(Need { key, urls: [url], what: .Glyphs(r.clone()), fonts })
+        // What comes later wins.
+        let urls: Vec<str> = [e.world.style.glyphs.replace("{fontstack}", stack).replace("{range}", "${r.from}-${r.from + 255}")]
+        urls.append_move(move set)
+        out.push(Need { key, urls, what: .Glyphs(r.clone()), fonts })
     }
     // With nothing else to do, get what may come into view, and see whether the copies are still good.
     if out.is_empty() {
@@ -953,6 +973,32 @@ test "a name of which every letter comes as part of a shape is written" {
         assert needs.len() == 2 && needs.all({ n => n.what is .Group(_) }) && e.world.compose(cam).cmds.is_empty()
         for n in needs { e.accept(n, .Group(.Some(bloodmap.font.Drawn { w: 2, h: 2, left: 0, top: -7, advance: 3.0, dist: Vec.filled(64, 255) }))) }
         assert e.wants(cam).is_empty() && !e.world.compose(cam).cmds.is_empty()
+    }
+}
+
+test "letters of the fonts of a style are asked for as what to take from which files" {
+    let style = bloodmap.style.read(std.bytes.of_str(r#"{"version":8,"glyphs":"https://m.org/{fontstack}/{range}","font-faces":{"F":"f.ttf"},
+        "sources":{"p":{"type":"geojson","data":{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":"A हिन्दी"},"geometry":{"type":"Point","coordinates":[0,0]}}]}}},
+        "layers":[{"id":"t","type":"symbol","source":"p","layout":{"text-field":["get","n"],"text-font":["F"]}}]}"#).view_of()) catch { _ => fail std.Malformed { at: 0 } }
+    let e = Engine.around("https://m.org/style.json", move style)
+    e.sets = true
+    let cam = bloodmap.scene.Camera { lng: 0.0, lat: 0.0, zoom: 0.0, width: 100, height: 100, scale: 1.0 }
+    provide { std.tasks.Tasks.Deterministic, Files.Fixture(Map.new()) } {
+        let needs = e.wants(cam)
+        let font = "\"fonts\":[{\"url\":\"https://m.org/f.ttf\",\"ranges\":[[0,1114111]]}]"
+        let .Some(latin) = needs.find({ n => n.key == "glyphs/F/0" }) else { fail std.Malformed { at: 1 } }
+        assert latin.urls == ["https://m.org/F/0-255", "set:{$font,\"from\":0}"] && latin.fonts.is_empty()
+        let .Some(joined) = needs.find({ n => n.what is .Group(_) }) else { fail std.Malformed { at: 2 } }
+        assert joined.urls.len() == 1 && joined.urls[0].starts_with("set:{$font,\"text\":\"") && joined.fonts.is_empty()
+        // One answer is as good as both. Without any there are no letters, and without the network it is too early to say.
+        let set = latin.urls[1].clone()
+        let (none, later): (Result<Vec<u8>, LoadError>, Result<Vec<u8>, LoadError>) = (.Err(LoadError { url: latin.urls[0].clone(), why: "HTTP 404" }), .Err(LoadError { url: set, why: "no answer" }))
+        assert decoded(latin, [none.clone(), .Ok([7])], e.recipe()) is .Glyphs(all) && all == [[7u8]]
+        assert decoded(latin, [.Ok([1]), .Ok([7])], e.recipe()) is .Glyphs(all) && all == [[1u8], [7u8]]
+        assert decoded(latin, [none.clone(), none], e.recipe()) is .Absent && decoded(latin, [.Ok([1]), later], e.recipe()) is .Unreachable(_)
+        let d = bloodmap.font.Drawn { w: 0, h: 0, left: 0, top: 0, advance: 4.0, dist: [] }
+        assert decoded(joined, [.Ok(d.bytes())], e.recipe()) is .Group(.Some(s)) && s.advance == 4.0
+        assert decoded(joined, [.Ok([])], e.recipe()) is .Group(.None)
     }
 }
 

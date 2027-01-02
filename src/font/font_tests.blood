@@ -133,3 +133,20 @@ test "what is no letter is none" {
     let d = penned(pixels([18, 0, 0, 0, 0], [])) ?? { fail std.Malformed { at: 0 } }
     assert d.w == 0 && d.advance == 6.0 && d.dist.is_empty()
 }
+
+test "a shape is the same after a way as bytes, and nothing if some are missing" {
+    let d = shape_of(font(SQUARES)?, "B")?
+    let bytes = d.bytes()
+    let back = Drawn.of(bytes) ?? { fail std.Malformed { at: 0 } }
+    assert (back.w, back.h, back.left, back.top) == (d.w, d.h, d.left, d.top) && back.dist == d.dist && std.f64.abs(back.advance - d.advance) < 0.001
+    for n in 0..bytes.len() { assert Drawn.of(bytes[..n]).is_none() }
+    // Sizes that would take all there is.
+    for k in 12..20 {
+        let odd = bytes.clone()
+        odd[k] = 255
+        assert Drawn.of(odd).is_none()
+    }
+    let low = Drawn { w: 0, h: 0, left: -7, top: -30, advance: 5.5, dist: [] }
+    let same = Drawn.of(low.bytes()) ?? { fail std.Malformed { at: 1 } }
+    assert (same.left, same.top, same.advance) == (-7, -30, 5.5)
+}

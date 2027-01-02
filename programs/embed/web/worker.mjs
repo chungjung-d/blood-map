@@ -3,6 +3,8 @@ import { load } from './map.mjs'
 import { Card } from './gl.mjs'
 import { crew } from './crew.mjs'
 import { Pen } from './pen.mjs'
+import { picture } from './pictures.mjs'
+import { set } from './files.mjs'
 import './thread.mjs' // which `crew.mjs` needs, to come along with the others
 
 /** At least so many pixels are drawn beyond every edge of the view while it moves, for the page to move the picture by. */
@@ -70,6 +72,7 @@ let opened = false // whether it is there
 let said // why it is not, as the page was last told
 let asks // whether the page wants to say what is fetched for an address
 let asked = 0
+let before // what changes to the map wait for
 const answers = new Map() // what waits for that, by number
 let waiting = [] // addresses nobody fetches yet
 let pen // what draws letters
@@ -82,6 +85,8 @@ let telling
 let told = 0
 /** What the pen answers. */
 const WRITING = /^(letter|words):/
+/** What begins with this takes the font files of the style. */
+const SET = 'set:'
 const started = performance.now()
 const now = () => performance.now() - started
 
@@ -136,10 +141,14 @@ const actions = {
     soon()
   },
   change({ what, id }) {
-    alter(id, () => map.change(what))
+    inTurn(() => alter(id, () => map.change(what)))
   },
   image({ name, bytes, options, id }) {
-    alter(id, () => map.image(name, bytes, options))
+    const decoded = picture(bytes).catch(() => {})
+    inTurn(async () => {
+      const it = await decoded
+      alter(id, () => map.image(name, it ?? { width: 0, height: 0, data: new Uint8Array() }, options))
+    })
   },
   /** What to fetch for an address that the page was asked about. */
   address({ n, to, wrong }) {
@@ -161,6 +170,12 @@ const actions = {
     map?.free()
     close()
   },
+}
+
+/** Calls `f` once all is done that came before it, which is at once unless a picture is being decoded. */
+function inTurn(f) {
+  const does = (before = before ? before.then(f) : f())
+  does?.then(() => before === does && (before = undefined))
 }
 
 /** Changes the map with `f`, and tells the page how call `id` went. */
@@ -274,17 +289,14 @@ function fetchMore() {
     const url = waiting.shift()
     // The view may have moved on.
     if (!map.wants(url)) continue
+    const kind = map.kind(url)
     flying++
-    bring(url)
-      .then(async r => {
-        const bytes = new Uint8Array(await r.arrayBuffer())
-        used.bytes += bytes.length
-        used.files++
-        return [bytes, r.status]
-      })
-      .catch(() => [new Uint8Array(), 0])
-      .then(([bytes, status]) => {
-        map.give(url, bytes, status)
+    get(url)
+      .then(async it => (kind && it.ok && it.bytes.length ? { ...it, drawn: await picture(it.bytes, kind === 2) } : it))
+      .catch(() => ({ bytes: new Uint8Array(), status: 0 }))
+      .then(({ bytes, status, drawn }) => {
+        if (drawn) map.picture(url, drawn)
+        else map.give(url, bytes, status)
         flying--
         fetchMore()
         soon()
@@ -292,7 +304,17 @@ function fetchMore() {
   }
 }
 
-/** Fetches what belongs to an address of the map. */
+/** What belongs to an address of the map. */
+const get = url => (url.startsWith(SET) ? set(url, loaded) : loaded(url))
+
+async function loaded(url) {
+  const r = await bring(url)
+  const bytes = new Uint8Array(await r.arrayBuffer())
+  used.bytes += bytes.length
+  used.files++
+  return { bytes, ok: r.ok, status: r.status }
+}
+
 async function bring(url) {
   if (given !== undefined && url === home) return new Response(given)
   if (coming && url === home) {

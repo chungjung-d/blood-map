@@ -1,6 +1,7 @@
 // Draws a map with what was built, without a browser: node programs/embed/web/test.mjs
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { files as reader } from './files.mjs'
 import { load, whole } from './map.mjs'
 
 const core = await load(await readFile(new URL('blood-map.wasm', import.meta.url)))
@@ -53,7 +54,59 @@ map.forget()
 assert.ok(count().length > 0)
 map.change({ do: 'set_property', layer: 'land', key: 'fill-color', value: '#ff0000' })
 assert.throws(() => map.change({ do: 'remove_layer', layer: 'nowhere' }), /nowhere/)
-assert.throws(() => map.image('dot', new Uint8Array(4)), /dot/)
+
+// Pictures come decoded: by what comes along for that here, and in browsers mostly by these themselves.
+const others = await reader(await readFile(new URL('blood-map-files.wasm', import.meta.url)))
+// Two pixels, red and a blue that is half there.
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQg0AD3oDfnfpf5cAAAAASUVORK5CYII=', 'base64')
+const dot = others.picture(png)
+assert.deepEqual([dot.width, dot.height, ...dot.data], [2, 1, 255, 0, 0, 255, 0, 0, 255, 128])
+for (let n = 0; n < png.length - 12; n++) assert.ok(!others.picture(png.subarray(0, n)))
+map.image('dot', dot)
+assert.throws(() => map.image('no', { ...dot, width: 3 }), /no/)
+assert.throws(() => map.image('no', { width: 0, height: 0, data: new Uint8Array() }), /no/)
+
+// Letters out of font files of the style: what to take of which is asked for, and `files.mjs` does it.
+const tests = await readFile(new URL('../../../src/font/font_tests.blood', import.meta.url), 'utf8')
+const fontOf = name => Buffer.from(tests.match(new RegExp(`const ${name}: .*?= \\[(.*?)\\]`, 's'))[1].replace(/[^\w+/=]/g, ''), 'base64')
+const [squares, hindi] = [fontOf('SQUARES_2'), fontOf('HINDI')].map(bytes => others.font(bytes))
+const texts = (...all) => all.map(([name, at]) => ({ type: 'Feature', properties: { name }, geometry: { type: 'Point', coordinates: at } }))
+const signs = core.open('https://m.org/signs.json', { center: [0, 0], zoom: 1, letters: true, eastern: true })
+signs.size(200, 100, 1)
+const wanted = []
+for (let asks; (asks = signs.asks(0)).length; ) {
+  for (const url of asks) {
+    if (url.startsWith('https')) {
+      signs.give(url, new TextEncoder().encode(JSON.stringify({
+        version: 8, 'font-faces': { S: 's.woff2', H: [{ url: 'h.woff2', 'unicode-range': ['U+900-97F'] }] },
+        sources: { here: { type: 'geojson', data: { type: 'FeatureCollection', features: texts(['A', [-20, 0]], ['हिन्दी', [14, 0]]) } } },
+        layers: [{ id: 'here', type: 'symbol', source: 'here', layout: { 'text-field': ['get', 'name'], 'text-font': ['case', ['==', ['get', 'name'], 'A'], ['literal', ['S']], ['literal', ['H']]], 'text-size': 40 } }],
+      })), 200)
+      continue
+    }
+    assert.ok(url.startsWith('set:'))
+    const { fonts, from, text } = JSON.parse(url.slice(4))
+    wanted.push(text ?? from)
+    assert.equal(fonts.length, 1)
+    const font = { 'https://m.org/s.woff2': squares, 'https://m.org/h.woff2': hindi }[fonts[0].url]
+    signs.give(url, (text === undefined ? others.letters([{ font, ranges: fonts[0].ranges }], from) : others.shape(font, text)) ?? new Uint8Array(), 200)
+  }
+  while (signs.take());
+}
+assert.deepEqual(wanted.sort(), [0, 'न्दी', 'हि'])
+const lettered = signs.draw(0, 0, 200, 100)
+const dark = (x, y) => lettered.data[(y * 200 + x) * 4] < 60
+// The A of this font is a square, and the letters of the word hang from a line.
+assert.ok(dark(40, 55) && !dark(56, 55))
+assert.ok(Array.from({ length: 100 }, (_, y) => Array.from({ length: 50 }, (_, x) => dark(115 + x, y)).every(Boolean)).some(Boolean))
+assert.equal(others.shape(squares, 'हि'), undefined)
+// What is no font has no letters.
+for (const bytes of [new Uint8Array(40), fontOf('HINDI').subarray(0, 900)]) {
+  const font = others.font(bytes)
+  assert.equal(others.shape(font, 'हि'), undefined)
+  assert.ok(others.letters([{ font, ranges: [[0, 0x10ffff]] }], 0x900).length < 20)
+}
+signs.free()
 
 // Moving the view: what is taken hold of stays under the pointer.
 const cam = [126.978, 37.5665, 14, 30, 40, 0, 800, 600]

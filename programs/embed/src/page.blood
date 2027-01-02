@@ -76,8 +76,20 @@ const ROOM: u64 = 67_108_864
 /// How many things the host may have fetched for views that have passed.
 const LEFT: u64 = 400
 
+/// Whether this is a build that reads neither pictures nor fonts. WebAssembly does not: a page has to load all of it, which
+/// would be half as much again, and few maps need it. Who runs it can read pictures, and `bloodmap.files` is for the rest.
+priv const BARE: bool = std.os.target() is .Wasm
+
+/// The picture in the file `bytes`.
+pub fn decoded(bytes: [u8]) -> Option<bloodmap.host.Pixels> { if BARE { bloodmap.host.bare_in(bytes) } else { bloodmap.host.picture_in(bytes) } }
+
 /// Answers from what the host has fetched.
 layer Given(move here: Map<str, Result<Vec<u8>, str>>): bloodmap.host.Files {
+    fn picture(bytes: [u8]) -> Option<bloodmap.host.Pixels> { decoded(bytes) }
+    fn font(move bytes: Vec<u8>) -> Vec<u8> { if BARE { [] } else { bloodmap.font.unpacked(move bytes) } }
+    fn letters(faces: [bloodmap.font.Face], from: u32) -> Vec<u8> { if BARE { [] } else { bloodmap.font.letters(faces, from) } }
+    fn groups(bytes: [u8], index: u32, script: Option<bloodmap.script.Script>, texts: [str]) -> Vec<Option<bloodmap.font.Drawn>> { if BARE { [Option<bloodmap.font.Drawn>.None for _ in texts] } else { bloodmap.font.groups(bytes, index, script, texts) } }
+
     fn load(urls: Vec<str>, _how: bloodmap.host.Freshness) -> Vec<Result<Vec<u8>, bloodmap.host.LoadError>> {
         let out: Vec<Result<Vec<u8>, bloodmap.host.LoadError>> = []
         for u in urls {
@@ -121,7 +133,7 @@ pub fn Page.new(url: str, options: std.json.Value) -> Page {
         pens: said(options, "letters")
         eastern: said(options, "eastern")
         apart: options.get_view("crossSourceCollisions") is .Some(.Bool(false))
-        files: said(options, "fonts") || !named.is_empty()
+        files: !BARE && (said(options, "fonts") || !named.is_empty())
         named
         still: said(options, "still")
         clear: said(options, "clear")
@@ -168,6 +180,7 @@ priv fn Page.open(mut p: Page, bytes: [u8]) {
                     e.fonts = p.named.clone()
                     // Nothing here can read a font file of the computer.
                     e.pens = p.pens
+                    e.sets = BARE
                     e.world.local = !p.pens
                     e.world.eastern = p.pens && p.eastern
                     e.world.indian = p.pens
@@ -284,6 +297,24 @@ pub fn Page.still_wants(mut p: Page, url: str) -> bool {
     for n in p.todo { if p.sources_of(n).contains(url) { return true } }
     p.asked.remove(url)
     false
+}
+
+/// What is at `url`, one of the addresses that the view is lacking: 1 for a picture, 2 for one whose colours are numbers for
+/// heights, and 0 for anything else.
+pub fn Page.kind_of(p: Page, url: str) -> u32 {
+    let .Some(e) = p.engine else { return 0 }
+    for n in p.todo {
+        if !p.sources_of(n).contains(url) { continue }
+        return match n.what {
+            .Picture => 1
+            .Heights => 2
+            // The names of the icons come first.
+            .Sprite(_) => if n.urls[0] == url { 0 } else { 1 }
+            .Source => if e.world.style.sources.any({ s => s.name == n.source && s.kind is .Image }) { 1 } else { 0 }
+            _ => 0
+        }
+    }
+    0
 }
 
 /// One of the things the view is lacking for which all is here, with what the host fetched for it. Letters are little
@@ -527,10 +558,10 @@ priv fn whole(v: bloodmap.Value, key: str, or: f64) -> u64 { std.f64.max(number(
 priv fn listed(all: Vec<bloodmap.scene.Hit>) -> str { "[${std.text.join([h.geojson() for h in all], ",")}]" }
 
 /// Takes a picture as icon `name`. The answer is empty, or what is wrong.
-pub fn Page.image(mut p: Page, name: str, bytes: [u8], options: std.json.Value) -> str {
+pub fn Page.image(mut p: Page, name: str, move picture: Option<bloodmap.host.Pixels>, options: std.json.Value) -> str {
     let .Some(e) = std.mem.take(mut p.engine) else { return "the style is not here yet" }
     p.sure = .None
-    let done: Result<(), bloodmap.host.ControlError> = try e.add_image(name, bytes, options)
+    let done: Result<(), bloodmap.host.ControlError> = try e.add_pixels(name, move picture, options)
     p.engine = .Some(move e)
     match done {
         .Ok(_) => ""

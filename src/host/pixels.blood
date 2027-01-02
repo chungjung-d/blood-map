@@ -1,0 +1,70 @@
+/// Pictures, as files and decoded.
+namespace bloodmap.host
+
+/// A picture: four bytes a pixel, red, green, blue and alpha, row by row from the top. Colours are not multiplied by alpha.
+pub struct Pixels { pub w: u64, pub h: u64, pub rgba: Vec<u8> }
+
+/// Those of a picture `w` pixels wide and `h` high. `.None` if there are more or fewer, or none at all.
+pub fn Pixels.of(w: u32, h: u32, rgba: [u8]) -> Option<Pixels> {
+    let many = w.to_u64() * h.to_u64()
+    if many == 0 || rgba.len() % 4 != 0 || rgba.len() / 4 != many { return .None }
+    .Some(Pixels { w: w.to_u64(), h: h.to_u64(), rgba: rgba.to_vec() })
+}
+
+/// What `bare` begins with, and no picture file does.
+const MARK: str = "bare px\n"
+/// Bytes before the first pixel: that, the width and the height.
+const HEAD: u64 = 16
+
+/// A picture that somebody else has decoded, for where a file of one is expected.
+pub fn bare(w: u32, h: u32, rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(HEAD + rgba.len())
+    out.push_bytes(std.bytes.of_str(MARK))
+    for n in [w, h] { for k in 0..4u32 { out.push(((n >> (k * 8)) & 255).to_u8()) } }
+    out.push_bytes(rgba)
+    out
+}
+
+/// The picture that `bare` made `bytes` of.
+pub fn bare_in(bytes: [u8]) -> Option<Pixels> {
+    if bytes.len() < HEAD || bytes[..MARK.len()] != std.bytes.of_str(MARK) { return .None }
+    Pixels.of(number_at(bytes, MARK.len()), number_at(bytes, MARK.len() + 4), bytes[HEAD..])
+}
+
+priv fn number_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+
+/// The picture in the PNG, JPEG, WebP or GIF file `bytes`, or in what `bare` made.
+pub fn picture_in(bytes: [u8]) -> Option<Pixels> {
+    if bare_in(bytes) is .Some(p) { return .Some(p) }
+    let got: Option<image.Image> = try image.decode(bytes, .default())
+    let .Some(i) = move got else { return .None }
+    .Some(Pixels { w: i.w.to_u64(), h: i.h.to_u64(), rgba: i.pixels })
+}
+
+/// The same as something to draw.
+pub fn texture(bytes: [u8]) -> Option<bloodmap.gfx.Texture> { texture_of(picture_in(bytes)) }
+
+pub fn texture_of(move picture: Option<Pixels>) -> Option<bloodmap.gfx.Texture> {
+    let .Some(p) = move picture else { return .None }
+    .Some(bloodmap.gfx.Texture.from_rgba(p.w, p.h, p.rgba))
+}
+
+test "a picture that is decoded already" {
+    let px: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 128]
+    let file = bare(2, 1, px)
+    let p = bare_in(file) ?? Pixels { w: 0, h: 0, rgba: [] }
+    assert p.w == 2 && p.h == 1 && p.rgba == px && texture(file).is_some()
+    // Damaged, in every way that it can be short or say something else than it has.
+    for n in 0..file.len() { assert bare_in(file[..n]).is_none() && texture(file[..n]).is_none() }
+    for at in 0..HEAD {
+        let other = file.clone()
+        other[at] = other[at] ^ 255
+        assert bare_in(other).is_none() && texture(other).is_none()
+    }
+}
+
+test "a picture in a file" {
+    let made: Option<Vec<u8>> = try image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })
+    let png = made ?? []
+    assert (picture_in(png) ?? Pixels { w: 0, h: 0, rgba: [] }).rgba == [1, 2, 3, 255] && bare_in(png).is_none()
+}
