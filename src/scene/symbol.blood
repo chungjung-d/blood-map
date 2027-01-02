@@ -225,6 +225,9 @@ priv fn World.letters_of(w: World, stack: str, text: str, falls: bool, loaded: S
     }
 }
 
+/// Whether any character of `parts` stands upright where text runs down.
+priv fn may_stand(parts: Vec<bloodmap.Section>) -> bool { parts.any({ p => code_points(p.text).any({ c => stands_upright(c) }) }) }
+
 /// Adds the parts of `text` that only a dictionary can take apart, if nobody has yet.
 fn World.words_of(w: World, text: str, mut words: Set<str>) {
     if !w.splits { return }
@@ -250,13 +253,14 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
         if l.props.contains_str("text-field") {
             let own = w.guise_anew(l, on.cam)
             let d = w.desk(l, w.guise(l, on.cam) ?? own, on, air)
-            let falls = d.how.falls
             let wanted = if d.how.on_line { w.strand_wishes(l, d, w.strands(l, d)) } else { wishes(w, l, d) }
             let known = w.known(d, wanted)
             for i in 0..wanted.len() {
                 let wish = wanted[i]
                 if known[i] != NO_PHRASE {
-                    for part in w.phrase_at(known[i], []).parts {
+                    let said = w.phrase_at(known[i], [])
+                    let falls = d.how.falls || (d.how.rises && may_stand(said.parts))
+                    for part in said.parts {
                         w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups)
                         if !d.how.on_line { w.words_of(part.text, mut split) }
                     }
@@ -264,6 +268,7 @@ pub fn World.letters(w: World, from: Stage, loaded: Set<GlyphRange>) -> Letters 
                 }
                 let .Some(tile) = w.tile_of(d.places[wish.place.to_u64()]) else { continue }
                 let .Some(words) = says(d.props, wish.feature.to_u64(), tile.layers[wish.layer.to_u64()]) else { continue }
+                let falls = d.how.falls || (d.how.rises && may_stand(words.parts))
                 for part in words.parts {
                     w.letters_of(part.stack, part.text, falls, loaded, mut ranges, mut groups)
                     if !d.how.on_line { w.words_of(part.text, mut split) }
@@ -333,8 +338,9 @@ pub struct Manner {
     varies: bool = false
     ways: u8 = 1
     free: bool = false
-    /// Whether they may run down.
+    /// Whether they may run down, and whether characters may stand upright where a line does.
     falls: bool = false
+    rises: bool = false
     /// What places symbols before others, if the style says.
     rank: Option<Dial> = .None
     order: Order = .Placed
@@ -486,10 +492,11 @@ fn Manner.new(l: bloodmap.style.Layer, props: Props, m: bloodmap.style.Moment, n
         varies,
         ways: std.num.clamp(std.num.max(props.texts("text-variable-anchor", 0, nowhere).len(), props.texts("text-variable-anchor-offset", 0, nowhere).len() / 2), 1, 16).to_u8(),
         free: !on_line && varies,
-        falls: props.has("text-writing-mode"),
+        falls: !on_line && props.has("text-writing-mode"),
         rank: props.dial_if("symbol-sort-key"),
         by_row: props.text("symbol-z-order", "auto", 0, nowhere) == "viewport-y",
     }
+    out.rises = on_line && out.text.turns && out.text.upright
     out.print.held = held_dial(l, "text-size", out.print.size, m, 16.0, nowhere)
     out.badge.held = held_dial(l, "icon-size", out.badge.size, m, 1.0, nowhere)
     out.order = order_of(out, props, nowhere)

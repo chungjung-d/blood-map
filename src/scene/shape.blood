@@ -26,6 +26,8 @@ pub struct Item {
     pub below: Option<(u32, Glyph)> = .None
     /// Whether a word or a syllable ends with it, and the next begins without a space.
     pub ends: bool = false
+    /// Whether it stands upright although the line that the text goes along runs down.
+    pub up: bool = false
 }
 
 /// How much lower than the em box pictures sit, so that they line up with the letters in it.
@@ -88,6 +90,51 @@ pub fn facing_down(text: Vec<Item>) -> Vec<Item> {
     out
 }
 
+/// The most capital letters that stand one below the other rather than lie on their side.
+const CAPITALS: u64 = 3
+
+/// `text` as it goes along a line that runs down. What is written in squares stands upright there, and so do numbers and a
+/// few capital letters between that, such as the 7 and the KTX of a street in Seoul. Punctuation changes its form like in other
+/// text that runs down.
+fn standing(text: Vec<Item>) -> Vec<Item> {
+    let out = text.clone()
+    let from: u64 = 0
+    while from < text.len() {
+        if stands_apart(text[from]) {
+            out[from].up = text[from].picture == 0 && stands_upright(text[from].cp)
+            from += 1
+            continue
+        }
+        let to = from
+        while to < text.len() && !stands_apart(text[to]) { to += 1 }
+        let run = text[from..to]
+        let up = run.all({ i => is_digit(i.cp) || i.below.is_some() }) || (run.len() <= CAPITALS && run.all({ i => is_digit(i.cp) || is_capital(i.cp) }))
+        for k in from..to { out[k].up = up && text[k].below.is_none() }
+        from = to
+    }
+    let lies: Vec<bool> = [lies_down(i) && !i.up for i in out]
+    for i in 0..text.len() {
+        let .Some((cp, glyph)) = text[i].below else { continue }
+        if (i > 0 && lies[i - 1]) || (i + 1 < text.len() && lies[i + 1]) { continue }
+        out[i].cp = cp
+        out[i].glyph = .Some(glyph)
+        out[i].up = stands_upright(cp)
+    }
+    out
+}
+
+/// Whether what is next to `i` has no say in how it stands, nor the other way around.
+priv fn stands_apart(i: Item) -> bool { i.picture > 0 || is_blank(i.cp) || stands_upright(i.cp) || (i.cp >= 0x2000 && i.below.is_none()) }
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_capital(c: u32) -> bool {
+    if c < 0x80 { return c >= 'A' && c <= 'Z' }
+    let t = ""
+    std.text.push_scalar(mut t, c)
+    std.text.lower(t) != t
+}
+
 /// Whether a character stays on its side in text that runs down and has no other form for it.
 priv fn lies_down(i: Item) -> bool { i.below.is_none() && i.picture == 0 && !is_blank(i.cp) && i.cp < 0x2000 && !stands_upright(i.cp) }
 
@@ -106,10 +153,8 @@ pub struct Spot {
     pub scale: f64
     pub picture: u32
     pub tint: u32
-    /// In vertical text this character stands upright instead of lying on its side.
+    /// In text that runs down this character stands upright instead of lying on its side.
     pub stands: bool
-    /// How much more room it takes when it does.
-    pub extra: f64
 }
 
 /// A text with everything in its place. When it runs `down`, all of this is still as if it ran to the
@@ -174,7 +219,7 @@ pub fn stands_upright(c: u32) -> bool {
     // Brackets, dashes and marks that lie down with the line.
     if c >= 0x3008 && c <= 0x301f && c != 0x3012 && c != 0x3013 { return false }
     if c == 0x30fc || c == 0xff08 || c == 0xff09 || c == 0xff0d || (c >= 0xff1a && c <= 0xff1e) || c == 0xff3b || c == 0xff3d || c == 0xff3f || (c >= 0xff5b && c <= 0xffdf) { return false }
-    (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffe7) || (c >= 0x1f000 && c <= 0x3ffff) || (c >= 0xa000 && c <= 0xa4cf)
+    (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe10 && c <= 0xfe1f) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xffe7) || (c >= 0x1f000 && c <= 0x3ffff) || (c >= 0xa000 && c <= 0xa4cf)
 }
 
 /// Whether character `c` of a text that runs down stands upright: all but those that hang together.
@@ -186,7 +231,7 @@ pub fn may_run_down(text: Vec<Item>) -> bool { text.any { i => stands_upright(i.
 priv fn Item.advance(i: Item, s: Setting) -> f64 {
     if i.picture > 0 { return (if s.down { i.h } else { i.w }) + s.spacing }
     let .Some(g) = i.glyph else { return 0.0 }
-    (if s.down && stands_down(i.cp) { EM } else { g.advance }) * i.scale + s.spacing
+    (if i.up || (s.down && stands_down(i.cp)) { EM } else { g.advance }) * i.scale + s.spacing
 }
 
 /// The characters of `text` with their glyphs.
@@ -305,17 +350,21 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
                 break
             }
         }
+        // How much more room the last character has because it stands upright, which the reference forgets about when it puts
+        // the line in the middle.
+        let spare = 0.0
         for n in 0..std.num.max(stop, i) - i {
             let c = text[if order.is_empty() { i + n } else { i + order[n] }]
             let room = c.advance(s)
+            spare = if c.up && c.glyph is .Some(g) { (EM - g.advance) * c.scale } else { 0.0 }
             if c.picture > 0 {
                 any = true
                 let mid = x + (if s.down { c.h } else { c.w }) / 2.0
                 let y = if s.down { row - c.h / 2.0 } else { top + HANG + (EM * most - c.h) * c.align }
-                spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down, extra: 0.0 })
+                spots.push(Spot { sdf: 0, x: if s.down { mid - c.w / 2.0 } else { x }, y, w: c.w, h: c.h, mid, row, scale: 1.0, picture: c.picture, tint: c.tint, stands: s.down })
             } else if c.glyph is .Some(g) {
                 any = true
-                let stands = if s.down { stands_down(c.cp) } else { stands_upright(c.cp) }
+                let stands = if s.down { stands_down(c.cp) } else { c.up }
                 // Narrow characters stay in the middle of the room they get.
                 let slack = (room - s.spacing - g.advance * c.scale) / 2.0
                 if c.level % 2 == 1 && g.advance == 0.0 && bloodmap.script.is_mark(c.cp) {
@@ -338,7 +387,6 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
                         picture: 0,
                         tint: c.tint,
                         stands,
-                        extra: if stands { (EM - g.advance) * c.scale } else { 0.0 },
                     })
                 }
             }
@@ -348,7 +396,7 @@ pub fn shape(text: Vec<Item>, s: Setting) -> Option<Shaped> {
         i = end
         widest = std.f64.max(widest, x)
         tall += height
-        lines.push((first, x))
+        lines.push((first, x - spare))
     }
     if !any { return .None }
     // Text that runs down is still laid out to the right here, so directions trade places.
@@ -448,4 +496,38 @@ test "lines of less than the usual height have less room, but stay where usual l
     text[0].scale = 0.5
     let .Some(small) = shape(text, Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 2 } }
     assert std.f64.abs(small.y1 - small.y0 - 28.8) < 1.0e-9 && small.spots[0].y > usual.spots[0].y
+}
+
+test "where a line runs down, numbers and a few capital letters stand up like what is written in squares" {
+    // What stands is in the second text, the rest lies on its side.
+    let pairs: Vec<(str, str)> = [
+        ("서울7길", "서울7길"), ("서울12345", "서울12345"), ("서KTX울", "서KTX울"), ("서 A16 울", "서A16울"), ("서ÉÀ", "서ÉÀ"),
+        ("서ABCD울", "서울"), ("서a울", "서울"), ("서1a울", "서울"), ("서A-1울", "서울"), ("서1·2울", "서울"), ("서〜울", "서울"), ("KTX", "KTX"), ("7-gil", ""),
+    ]
+    for (text, up) in pairs {
+        let out = ""
+        for i in standing(items_of(text, mono(text))) { if i.up { std.text.push_scalar(mut out, i.cp) } }
+        assert out == up
+    }
+    // Punctuation has another form there, unless it is next to a letter that lies.
+    let font = mono("서1-.a\u{fe32}・")
+    for (text, turned) in [("서1-1.1", "서1\u{fe32}1・1"), ("서-서", "서\u{fe32}서"), ("서a-1", "서a-1")] {
+        let all = items_of(text, font)
+        for i in 0..all.len() {
+            let c = turned_down(all[i].cp)
+            if c != all[i].cp { if font.get_cloned(c) is .Some(g) { all[i].below = .Some((c, g)) } }
+        }
+        let out = ""
+        for i in standing(all) { std.text.push_scalar(mut out, i.cp) }
+        assert out == turned
+    }
+}
+
+test "what stands up takes a whole em" {
+    let text = items_of("서1a", mono("서1a"))
+    let .Some(s) = shape(standing(text), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 0 } }
+    assert s.x1 - s.x0 == EM + 20.0 && s.spots[0].stands && !s.spots[1].stands && s.spots[0].mid - s.x0 == 12.0
+    // As the last one it is a little farther on than in the middle.
+    let .Some(one) = shape(standing(items_of("서", mono("서"))), Setting { by: (0.0, 0.0) }) else { fail std.Malformed { at: 1 } }
+    assert one.x1 - one.x0 == EM && one.spots[0].mid == (EM - 10.0) / 2.0
 }

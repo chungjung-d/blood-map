@@ -8,7 +8,7 @@ pub struct Phrase {
     sound: u64
     /// The icons it could have, best first.
     names: Vec<str>
-    /// The shapes its text may take.
+    /// The shapes its text may take, or that along a line and that along one which runs down, if this is another.
     options: Vec<Shaped>
     /// Pictures and colours the text mentions.
     pictures: Vec<Icon>
@@ -89,6 +89,7 @@ priv fn World.tidy_book(mut w: World) {
 fn is_wording(key: str) -> bool {
     match key {
         "icon-image" => true
+        "text-rotation-alignment" => true
         "text-rotate" | "text-overlap" | "text-optional" | "text-max-angle" => false
         _ => key.starts_with("text-") && is_layout(key) && !key.ends_with("-alignment")
     }
@@ -154,7 +155,7 @@ fn World.phrase(w: World, d: Desk, f: u64, src: bloodmap.tile.Layer) -> Phrase {
         if w.spell(words, size, mut out.pictures, mut out.tints) is .Some(text) {
             let split: Set<str> = Set.new()
             if !d.how.on_line { for p in words.parts { w.words_of(p.text, mut split) } }
-            out.lacking = d.how.falls || !split.is_empty() || text.any({ i => i.picture == 0 && i.glyph.is_none() })
+            out.lacking = d.how.falls || !split.is_empty() || (d.how.rises && may_run_down(text) && text.any({ i => i.below.is_none() && turned_down(i.cp) != i.cp })) || text.any({ i => i.picture == 0 && i.glyph.is_none() })
             out.options = options_of(d, text, size, f, src)
         } else {
             out.silent = true
@@ -528,7 +529,7 @@ priv fn options_of(d: Desk, text: Vec<Item>, size: f64, f: u64, src: bloodmap.ti
     let modes = if d.how.on_line { [] } else { props.texts("text-writing-mode", f, src) }
     if modes.contains("vertical") && may_run_down(text) { ways = [m == "vertical" for m in modes] }
     let out: Vec<Shaped> = []
-    let standing: Vec<Item> = if ways.contains(true) { facing_down(text) } else { [] }
+    let turned: Vec<Item> = if ways.contains(true) { facing_down(text) } else { [] }
     for down in ways {
         let places = anchors_for(props, f, src, d.how.on_line)
         for (name, at) in places {
@@ -541,11 +542,16 @@ priv fn options_of(d: Desk, text: Vec<Item>, size: f64, f: u64, src: bloodmap.ti
                 "auto" => h
                 _ => 0.5
             }
-            match move shape(if down { standing } else { text }, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
+            match move shape(if down { turned } else { text }, Setting { justify: if down { 0.0 } else { side }, h, v, by, down, ..set }) {
                 .Some(s) => out.push(move s)
                 .None => ()
             }
         }
+    }
+    if d.how.rises && !out.is_empty() && may_run_down(text) {
+        let (name, by) = anchors_for(props, f, src, true)[0]
+        let (h, v) = anchor_of(name)
+        if shape(standing(text), Setting { h, v, by, ..set }) is .Some(s) { out.push(s) }
     }
     out
 }

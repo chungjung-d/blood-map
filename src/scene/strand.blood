@@ -262,7 +262,8 @@ fn Desk.string(d: Desk, said: Phrase, sign: Option<Sign>, s: Strand, src: bloodm
     let level = d.level(place)
     let unit = 512.0 * std.f64.exp2(level) * fit.to_world.a
     let top = d.how.top_size.at(18.0, f, src)
-    let long = if options.is_empty() { 0.0 } else { options[0].x1 - options[0].x0 }
+    // There has to be room for characters that stand upright, even if the line does not run down.
+    let long = if options.is_empty() { 0.0 } else { options[options.len() - 1].x1 - options[options.len() - 1].x0 }
     if sign is .Some(g) {
         let b = g.box()
         long = std.f64.max(long, b.x1 - b.x0)
@@ -389,6 +390,38 @@ test "a line is put on screen once for all labels on it" {
             crowd.join(move more)
             assert crowd.anchors.len() == 2 * many && crowd.all[2].anchors.0 == many
             for k in 0..many { assert crowd.anchors[many + k].at == crowd.anchors[k].at && (if crowd.anchors[many + k].seen is .Some((i, _)) { i >= lines } else { pitch > 0.0 }) }
+        }
+    }
+}
+
+test "each line of a feature is joined to what goes on from it" {
+    let style = bloodmap.style.read(std.bytes.of_str(r##"{"version":8,"glyphs":"{fontstack}/{range}","sources":{"g":{"type":"geojson","data":{}}},"layers":[
+        {"id":"names","type":"symbol","source":"g","layout":{"symbol-placement":"line","text-field":["get","name"],"text-font":["A"]}}]}"##).view_of())?
+    let w = World.new(move style)
+    let drawn: Map<u32, Glyph> = Map.new()
+    for c in code_points("ab") { drawn.insert(c, Glyph { sdf: .Some(0), w: 8.0, h: 17.0, left: 1.0, top: -8.0, advance: 10.0 }) }
+    w.fonts.insert("A", drawn)
+    // Which lines there are, as the longitudes of their points, and what is left of them.
+    let (a, b, c) = ("[[-40,0],[-20,0]]", "[[-20,0],[0,0]]", "[[0,0],[20,0]]")
+    let far = "[[-40,40],[40,40]]"
+    let cases: Vec<(str, Vec<u64>)> = [
+        // The one that goes on is in the middle of several, in the same feature, or comes before.
+        ("$a,$far;$b", [3, 2]), ("$far,$b;$a", [2, 3]), ("$a,$b", [3]), ("$c,$a,$far;$b", [4, 2]), ("$c;$far;$b,$a", [4, 2]),
+        ("$a;$far", [2, 2]),
+    ]
+    provide { std.tasks.Tasks.Deterministic } {
+        for (lines, left) in cases {
+            let all = std.text.join(["{\"type\":\"Feature\",\"properties\":{\"name\":\"ab\"},\"geometry\":{\"type\":\"MultiLineString\",\"coordinates\":[$f]}}" for f in std.text.split(lines, ";")], ",")
+            w.put("g/0/0/0", bloodmap.tile.from_geojson(std.json.Value.parse("{\"type\":\"FeatureCollection\",\"features\":[$all]}")?))
+            let stage = w.stage(Camera { lng: 0.0, lat: 0.0, zoom: 2.0, width: 600, height: 400 })
+            w.lay_out(mut stage, [0])
+            let l = w.style.layers[0]
+            let own = w.guise_anew(l, stage.cam)
+            let d = w.desk(l, own, stage, w.air(stage))
+            let .Some(s) = w.strands(l, d)[0] else { fail std.Malformed { at: 0 } }
+            let .Some(t) = w.tiles.get_view("g/0/0/0") else { fail std.Malformed { at: 1 } }
+            let src = t.layers[0]
+            assert [x.points(src).len() for x in s.all] == left
         }
     }
 }
