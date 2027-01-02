@@ -6,29 +6,51 @@ pub struct Path { pts: Vec<bloodmap.tile.Pt>, at: Vec<f64> }
 
 /// The point `s` along the path, and the direction there.
 pub fn Path.point(p: Path, s: f64) -> (f64, f64, f64) {
-    let i: u64 = 1
+    let i = p.stretch(s, 1)
+    let at = p.on(i, s)
+    (at.x, at.y, p.heading(i))
+}
+
+/// The stretch, the first being number 1, with the place `s` along the path, which is looked for from stretch `near` on.
+fn Path.stretch(p: Path, s: f64, near: u64) -> u64 {
+    let i = near
+    while i > 1 && p.at[i - 1] >= s { i -= 1 }
     while i + 1 < p.at.len() && p.at[i] < s { i += 1 }
-    let a = p.pts[i - 1]
-    let b = p.pts[i]
+    i
+}
+
+/// The point `s` along the path, which is on stretch `i`.
+fn Path.on(p: Path, i: u64, s: f64) -> bloodmap.tile.Pt {
+    let (a, b) = (p.pts[i - 1], p.pts[i])
     let len = p.at[i] - p.at[i - 1]
     let t = if len > 0.0 { (s - p.at[i - 1]) / len } else { 0.0 }
-    (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, std.f64.atan2(b.y - a.y, b.x - a.x))
+    bloodmap.tile.Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
 }
+
+/// The direction of stretch `i`.
+fn Path.heading(p: Path, i: u64) -> f64 { std.f64.atan2(p.pts[i].y - p.pts[i - 1].y, p.pts[i].x - p.pts[i - 1].x) }
 
 pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
     let out = Path { pts: Vec.with_capacity(pts.len()), at: Vec.with_capacity(pts.len()) }
+    if out.follow(pts) { .Some(out) } else { .None }
+}
+
+/// Makes it the path through `pts`. False if it goes nowhere.
+fn Path.follow(mut p: Path, pts: [bloodmap.tile.Pt]) -> bool {
+    p.pts.clear()
+    p.at.clear()
     let sum = 0.0
     for q in pts {
-        if out.pts.len() > 0 {
-            let last = out.pts[out.pts.len() - 1]
+        if p.pts.len() > 0 {
+            let last = p.pts[p.pts.len() - 1]
             let d = std.f64.hypot(q.x - last.x, q.y - last.y)
             if d == 0.0 { continue }
             sum += d
         }
-        out.pts.push(q)
-        out.at.push(sum)
+        p.pts.push(q)
+        p.at.push(sum)
     }
-    if out.pts.len() < 2 { .None } else { .Some(out) }
+    p.pts.len() > 1
 }
 
 /// The path `by` to the right of this one, and how far along it the place is that is beside `s`. Stretches
@@ -118,9 +140,11 @@ priv fn project(path: Path, s: f64, put: bloodmap.tile.Pt -> (f64, f64, f64)) ->
     .Some((seen, from, to))
 }
 
-/// The line a symbol follows, and how far along it the symbol is.
+/// The line a symbol follows, how far along it the symbol is, and on which stretch.
 @derive(Copy)
-pub struct Road { path: view Path, at: f64 }
+pub struct Road { path: view Path, at: f64, stretch: u64 }
+
+fn Road.new(path: Path, at: f64) -> Road from { path } { Road { path, at, stretch: path.stretch(at, 1) } }
 
 /// The same with a line of its own.
 pub struct Lane { path: Path, at: f64 }
@@ -158,10 +182,10 @@ fn Anchor.road(a: Anchor, how: Stance, flat: Option<view Vec<Path>>, seen: Vec<P
     if how.lies {
         let .Some((i, at)) = a.along else { return .None }
         let .Some(all) = flat else { return .None }
-        return .Some(Road { path: all[i.to_u64()], at })
+        return .Some(Road.new(all[i.to_u64()], at))
     }
     let .Some((i, at)) = a.seen else { return .None }
-    .Some(Road { path: seen[i.to_u64()], at })
+    .Some(Road.new(seen[i.to_u64()], at))
 }
 
 /// How far `(x, y)` is inside the rings; negative outside.
@@ -306,8 +330,7 @@ priv fn stations(p: Path, start: bloodmap.tile.Pt, r: Row, box: bloodmap.tile.Bo
     let out: Vec<(bloodmap.tile.Pt, f64)> = []
     let total = p.at[p.at.len() - 1]
     if r.middle {
-        let (x, y, _) = p.point(total / 2.0)
-        if total >= r.label && is_calm(p, total / 2.0, r) { out.push((bloodmap.tile.Pt { x, y }, total / 2.0)) }
+        if total >= r.label && is_calm(p, total / 2.0, r) { out.push((p.on(p.stretch(total / 2.0, 1), total / 2.0), total / 2.0)) }
         return out
     }
     // A line that comes in from the next tile goes on with the rhythm it had there.
@@ -316,10 +339,11 @@ priv fn stations(p: Path, start: bloodmap.tile.Pt, r: Row, box: bloodmap.tile.Bo
     if step <= 0.0 { return out }
     let first = std.f64.rem_euclid(if continued { step / 2.0 * r.over } else { (r.label / 2.0 + r.before) * r.over }, step)
     for from in [first, total / 2.0] {
-        let s = from
+        let (s, i) = (from, 1u64)
         while s < total {
-            let (x, y, _) = p.point(s)
-            if owns(box, bloodmap.tile.Pt { x, y }) && s - r.label / 2.0 >= 0.0 && s + r.label / 2.0 <= total && is_calm(p, s, r) { out.push((bloodmap.tile.Pt { x, y }, s)) }
+            i = p.stretch(s, i)
+            let at = p.on(i, s)
+            if owns(box, at) && s - r.label / 2.0 >= 0.0 && s + r.label / 2.0 <= total && is_calm(p, s, r) { out.push((at, s)) }
             s += step
         }
         // When nothing fits, the middle is worth a try.
@@ -602,6 +626,8 @@ test "a path knows where it is" {
     // Text does not go around so sharp a corner.
     assert [s.1 for s in stations(p, line[0], Row { window: 3.0, ..row }, box)] == [2.0, 18.0]
     assert pieces_in(line, bloodmap.tile.Box2 { x0: 2.0, y0: -1.0, x1: 20.0, y1: 4.0 })[0].len() == 3
+    // Wherever one starts to look, it is the same stretch.
+    for (s, n) in [(-1.0f64, 1u64), (0.0, 1), (5.0, 1), (10.0, 1), (10.1, 2), (19.0, 2), (30.0, 2)] { for near in [1u64, 2] { assert p.stretch(s, near) == n } }
 }
 
 test "a line that turns straight back has both of its sides beside it" {

@@ -555,7 +555,7 @@ struct Crowd { all: Vec<Ready>, aside: Vec<Phrase>, anchors: Vec<Anchor>, roads:
 fn Crowd.new(many: u64) -> Crowd { Crowd { all: Vec.with_capacity(many), aside: [], anchors: Vec.with_capacity(many), roads: [] } }
 
 /// Adds `more`.
-priv fn Crowd.join(mut c: Crowd, move more: Crowd) {
+fn Crowd.join(mut c: Crowd, move more: Crowd) {
     let (aside, anchors, roads) = (c.aside.len().to_u32(), c.anchors.len(), c.roads.len().to_u32())
     for r in mut more.all {
         if r.phrase >= ASIDE { r.phrase += aside }

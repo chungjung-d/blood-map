@@ -216,8 +216,9 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     let to = middle + end * k
     if from < 0.0 || to > total { return .None }
     // Which way it goes there is in both ends of the text, which with a single character are not the same place.
-    let (sx, sy, _) = path.point(std.f64.max(middle + s.x0 * k, 0.0))
-    let (ex, ey, _) = path.point(std.f64.min(middle + s.x1 * k, total))
+    let (left, right) = (std.f64.max(middle + s.x0 * k, 0.0), std.f64.min(middle + s.x1 * k, total))
+    let bloodmap.tile.Pt { x: sx, y: sy } = path.on(path.stretch(left, road.stretch), left)
+    let bloodmap.tile.Pt { x: ex, y: ey } = path.on(path.stretch(right, road.stretch), right)
     let first = d.plane(a, plane, sx, sy)
     let last = d.plane(a, plane, ex, ey)
     if first.w(sx, sy) < 0.05 || last.w(ex, ey) < 0.05 { return .None }
@@ -245,40 +246,48 @@ priv fn follow(s: Shaped, road: Road, a: Anchor, d: Desk, plane: bloodmap.gfx.Ma
     .Some(Walk { moved: .None, middle: middle + ahead, sign, down, more, drop: if flip && !how.steps { s.drop * 2.0 } else { 0.0 } })
 }
 
-/// Adds the letters of a text that goes along `path`, which is that of `a`, as `walk` says, `turn` further turned by itself.
-priv fn Walk.letters(walk: Walk, s: Shaped, path: Path, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, b: Brush, turn: f64, mut ink: Inked) {
+/// Adds the letters of a text that goes along `road`, which is that of `a`, as `walk` says, `turn` further turned by itself.
+priv fn Walk.letters(walk: Walk, s: Shaped, road: Road, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, b: Brush, turn: f64, mut ink: Inked) {
     let how = d.text
     // The directions of characters that do not turn with the line.
     let still = if how.lies { d.cam.aligned() } else { bloodmap.gfx.IDENTITY }
-    let way = if walk.moved is .Some(p) { p } else { path }
+    let way: view Path = if walk.moved is .Some(p) { p } else { road.path }
     let k = std.f64.abs(walk.sign)
     let slid = -walk.more / 2.0
+    // Most letters are on the stretch of the one before, and turned like that.
+    let (i, last) = (if walk.moved.is_some() { 1 } else { road.stretch }, 0u64)
+    let turned = bloodmap.gfx.IDENTITY
     for g in s.spots {
         let mid = g.mid
         if walk.down {
             mid += slid + g.extra / 2.0
             slid += g.extra
         }
-        let (x, y, dir) = way.point(walk.middle + mid * walk.sign)
-        let angle = if walk.sign < 0.0 { dir + std.f64.PI } else { dir }
+        let along = walk.middle + mid * walk.sign
+        i = way.stretch(along, i)
+        let bloodmap.tile.Pt { x, y } = way.on(i, along)
+        if i != last && !how.steps {
+            last = i
+            let dir = way.heading(i)
+            turned = bloodmap.gfx.place(0.0, 0.0, (if walk.sign < 0.0 { dir + std.f64.PI } else { dir }) + turn, 1.0)
+        }
         let plane = d.plane(a, base, x, y)
         // Nearer to a pole the same size is more of the map.
         let k = k * d.larger(a, y)
-        let at = if how.steps { plane.after(bloodmap.gfx.place(x, y, 0.0, 1.0)).after(still).after(bloodmap.gfx.place(0.0, 0.0, turn, k)) } else { plane.after(bloodmap.gfx.place(x, y, angle + turn, k)) }
+        let at = if how.steps { plane.after(bloodmap.gfx.place(x, y, 0.0, 1.0)).after(still).after(bloodmap.gfx.place(0.0, 0.0, turn, k)) } else { plane.after(bloodmap.gfx.Mat3 { a: turned.a * k, b: turned.b * k, c: x, d: turned.d * k, e: turned.e * k, f: y, ..turned }) }
         if walk.down && g.stands { ink.letter(g, at.after(bloodmap.gfx.place(0.0, g.row - walk.drop, -QUARTER, 1.0)), g.x - g.mid, g.y - g.row, b) } else { ink.letter(g, at, g.x - g.mid, g.y - walk.drop, b) }
     }
 }
 
-/// Where a text is, and the room it takes: at `base`, or along the line of its anchor. `grain` is how many device pixels a
-/// unit of it comes to.
-pub struct Laid { spaces: Vec<Space>, base: bloodmap.gfx.Mat3, grain: f64, walk: Option<Walk> }
+/// Where a text is: at `base`, or along the line of its anchor. `grain` is how many device pixels a unit of it comes to.
+pub struct Laid { base: bloodmap.gfx.Mat3, grain: f64, walk: Option<Walk> }
 
 /// Adds the letters of `s`, laid out like that for `r` at `a`: one for each spot, or none at all.
 priv fn Laid.letters(l: Laid, r: Ready, s: Shaped, a: Anchor, way: Option<Road>, d: Desk, mut ink: Inked) {
     let b = Brush { grain: l.grain, level: if d.text.lies { std.f64.cos(d.cam.pitch * std.f64.PI / 180.0) } else { 1.0 }, round: d.text.lies && d.stage.ball.is_some() }
     let .Some(walk) = l.walk else { return ink.upright(s, l.base, b) }
     let .Some(road) = way else { return }
-    walk.letters(s, road.path, a, d, l.base, b, r.turn, mut ink)
+    walk.letters(s, road, a, d, l.base, b, r.turn, mut ink)
 }
 
 /// How many pixels off the screen a symbol still counts.
@@ -287,57 +296,74 @@ pub const AROUND: f64 = 100.0
 /// How many straight pieces a text along a line on a globe counts as.
 const BENDS: u64 = 12
 
+/// The room that a text takes, and lists that it takes to find out, for one text after another.
+struct Room { spaces: Vec<Space>, pts: Vec<bloodmap.tile.Pt>, way: Path }
+
 /// The room of text `s`, which follows `road` from the middle of its first character to that of its last, `k` being the
 /// units of `base` to a glyph unit: circles of radius `r` side by side, as far as they are on the screen or close to it.
-priv fn beads(road: Road, s: Shaped, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, k: f64, r: f64, mut out: Vec<Space>) {
+priv fn beads(road: Road, s: Shaped, a: Anchor, d: Desk, base: bloodmap.gfx.Mat3, k: f64, r: f64, mut out: Room) {
     let (first, last) = (road.at + s.spots[0].mid * k, road.at + s.spots[s.spots.len() - 1].mid * k)
     let (from, to) = (std.f64.min(first, last), std.f64.max(first, last))
     let (width, height) = (d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale)
-    let pts: Vec<bloodmap.tile.Pt> = []
     let path = road.path
-    let (x0, y0, _) = path.point(from)
-    let (x1, y1, _) = path.point(to)
-    pts.push(bloodmap.tile.Pt { x: x0, y: y0 })
+    let i = path.stretch(from, road.stretch)
+    out.pts.clear()
+    out.pts.push(path.on(i, from))
     if a.bent.is_some() && to > from {
         // What is straight on the map is not on a globe.
-        for i in 1..BENDS {
-            let (x, y, _) = path.point(from + (to - from) * i.to_f64() / BENDS.to_f64())
-            pts.push(bloodmap.tile.Pt { x, y })
+        for n in 1..BENDS {
+            let s = from + (to - from) * n.to_f64() / BENDS.to_f64()
+            i = path.stretch(s, i)
+            out.pts.push(path.on(i, s))
         }
-    } else { for i in 0..path.pts.len() { if path.at[i] > from && path.at[i] < to { pts.push(path.pts[i]) } } }
-    pts.push(bloodmap.tile.Pt { x: x1, y: y1 })
+    } else { for k in i..path.pts.len() {
+        if path.at[k] >= to { break }
+        if path.at[k] > from { out.pts.push(path.pts[k]) }
+    } }
+    out.pts.push(path.on(path.stretch(to, i), to))
     let near = bloodmap.tile.Box2 { x0: -AROUND, y0: -AROUND, x1: width + AROUND, y1: height + AROUND }
-    for i in 0..pts.len() {
-        let p = pts[i]
+    let inside = true
+    for i in 0..out.pts.len() {
+        let p = out.pts[i]
         let plane = d.plane(a, base, p.x, p.y)
         if plane.w(p.x, p.y) < 0.05 { return }
         let (x, y) = plane.apply(p.x, p.y)
-        pts[i] = bloodmap.tile.Pt { x, y }
+        out.pts[i] = bloodmap.tile.Pt { x, y }
+        inside = inside && x >= near.x0 && x <= near.x1 && y >= near.y0 && y <= near.y1
     }
     let inner = r * 0.25
     if from == to {
         // One character.
-        if pts[0].x > near.x0 && pts[0].x < near.x1 && pts[0].y > near.y0 && pts[0].y < near.y1 { out.push(Space.circle(pts[0].x, pts[0].y, r)) }
+        let p = out.pts[0]
+        if p.x > near.x0 && p.x < near.x1 && p.y > near.y0 && p.y < near.y1 { out.spaces.push(Space.circle(p.x, p.y, r)) }
         return
     }
-    for run in pieces_in(pts.view_of(), near) {
-        let .Some(way) = Path.new(run.view_of()) else { continue }
-        let total = way.at[way.at.len() - 1]
-        let free = std.f64.max(total - inner * 2.0, 0.0)
-        // They may be a little farther apart than they are wide.
-        let n = if total <= 0.5 * r { 1.0 } else { std.f64.ceil(free / (r * 2.5)) + 1.0 }
-        let i = 0.0
-        while i < n {
-            let (x, y, _) = way.point(inner + i / std.f64.max(n - 1.0, 1.0) * free)
-            out.push(Space.circle(x, y, r))
-            i += 1.0
-        }
+    if inside {
+        if out.way.follow(out.pts.view_of()) { string_beads(out.way, inner, r, mut out.spaces) }
+        return
+    }
+    for run in pieces_in(out.pts.view_of(), near) { if out.way.follow(run.view_of()) { string_beads(out.way, inner, r, mut out.spaces) } }
+}
+
+/// Adds circles of radius `r` along `way`, of which the first and the last are `inner` from its ends.
+priv fn string_beads(way: Path, inner: f64, r: f64, mut out: Vec<Space>) {
+    let total = way.at[way.at.len() - 1]
+    let free = std.f64.max(total - inner * 2.0, 0.0)
+    // They may be a little farther apart than they are wide.
+    let n = if total <= 0.5 * r { 1.0 } else { std.f64.ceil(free / (r * 2.5)) + 1.0 }
+    let (k, i) = (0.0f64, 1u64)
+    while k < n {
+        let s = inner + k / std.f64.max(n - 1.0, 1.0) * free
+        i = way.stretch(s, i)
+        let at = way.on(i, s)
+        out.push(Space.circle(at.x, at.y, r))
+        k += 1.0
     }
 }
 
-/// Lays `s`, the text of `r` or one of the shapes it may take when it is `free`, out at `a`; `.None` when it cannot go
-/// there.
-priv fn lay_text(r: Ready, s: Shaped, free: bool, a: Anchor, way: Option<Road>, d: Desk) -> Option<Laid> {
+/// Lays `s`, the text of `r` or one of the shapes it may take when it is `free`, out at `a`, which may be on the line `way`;
+/// `.None` when it cannot go there. Otherwise `room` is what it takes.
+priv fn lay_text(r: Ready, s: Shaped, free: bool, a: Anchor, way: Option<Road>, d: Desk, mut room: Room) -> Option<Laid> {
     let how = d.text
     if a.along.is_some() {
         if how.turns || how.steps {
@@ -347,26 +373,28 @@ priv fn lay_text(r: Ready, s: Shaped, free: bool, a: Anchor, way: Option<Road>, 
             let plane = if how.lies { a.text.mat } else { bloodmap.gfx.IDENTITY }
             let .Some(road) = way else { return .None }
             let .Some(walk) = follow(s, road, a, d, plane, k) else { return .None }
-            let spaces: Vec<Space> = []
+            room.spaces.clear()
             if !s.spots.is_empty() {
                 // Like in the reference, the room is that of the text before it is turned to be read.
                 let aside: Option<Lane> = if s.drop == 0.0 || how.steps { .None } else { road.path.beside(s.drop * k, road.at) }
                 let wide = std.f64.max(s.y1 - s.y0, LEAST) / 2.0 * grain + r.text_pad
-                if aside is .Some(way) { beads(Road { path: way.path, at: way.at }, s, a, d, plane, k, wide, mut spaces) } else { beads(road, s, a, d, plane, k, wide, mut spaces) }
+                if aside is .Some(way) { beads(Road.new(way.path, way.at), s, a, d, plane, k, wide, mut room) } else { beads(road, s, a, d, plane, k, wide, mut room) }
             }
-            return .Some(Laid { spaces, base: plane, grain, walk: .Some(walk) })
+            return .Some(Laid { base: plane, grain, walk: .Some(walk) })
         }
     }
     let (base, grain) = d.base(a, how, if s.down { r.turn + QUARTER } else { r.turn }, r.size)
     let k = if how.lies && free { 1.0 / grown(a.pose(how)) } else { 1.0 }
     // What lies on the map has its padding there as well.
     let more = if how.lies { r.text_pad / r.size / d.cam.scale } else { 0.0 }
-    let .Some(room) = bounds_of(shift(base, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
+    let .Some(box) = bounds_of(shift(base, (s.x0 - more) * k, (s.y0 - more) * k), (s.x1 - s.x0 + more * 2.0) * k, (s.y1 - s.y0 + more * 2.0) * k) else { return .None }
     if how.lies && free {
         // On which side of its anchor a text goes by the ground, unlike how large it is.
         base = shift(base, (s.x0 + s.x1) / 2.0 * (k - 1.0), (s.y0 + s.y1) / 2.0 * (k - 1.0))
     }
-    .Some(Laid { spaces: [Space { box: if how.lies { room } else { pad(room, r.text_pad) } }], base, grain, walk: .None })
+    room.spaces.clear()
+    room.spaces.push(Space { box: if how.lies { box } else { pad(box, r.text_pad) } })
+    .Some(Laid { base, grain, walk: .None })
 }
 
 /// The least height of a text, in glyph units, as far as its room is concerned.
@@ -427,6 +455,8 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
     let fits_icon = d.how.fit != "none"
     // Only what lies on the ground goes along the lines there.
     let on_ground = d.how.on_line && (d.text.lies || d.icon.lies)
+    // The room of the text that is laid out.
+    let room = Room { spaces: [], pts: [], way: Path { pts: [], at: [] } }
     for r in crowd.all {
         ink.turn()
         let said = w.phrase_at(r.phrase, crowd.aside)
@@ -463,14 +493,14 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
             let both = some > 1 && fits_icon && d.how.icon_over is .Never
             if told is .Some(t) {
                 chosen = t.option.to_u64()
-                if t.text { laid = lay_text(r, options[chosen], some > 1, a, text_way, d) }
+                if t.text { laid = lay_text(r, options[chosen], some > 1, a, text_way, d, mut room) }
             }
             for turn in 0..if followed { 0 } else if twice { some * 2 } else { some } {
                 let i = turn % some
                 let over: Overlap = if twice && turn < some { .Never } else { d.how.text_over }
-                match move lay_text(r, options[i], some > 1, a, text_way, d) {
+                match move lay_text(r, options[i], some > 1, a, text_way, d, mut room) {
                     .Some(l) => {
-                        fits = l.spaces.all({ b => taken.is_free(b, over) })
+                        fits = room.spaces.all({ b => taken.is_free(b, over) })
                         laid = .Some(move l)
                         chosen = i
                     }
@@ -493,7 +523,7 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
             } else if past.kept { past.of.insert(key, Ruling { option: chosen.to_u32(), text: text_shown, icon: icon_shown }) }
             if taken.tracing && !followed {
                 // A text that may be on any side and is on none has no room to show.
-                if laid is .Some(l) && (text_shown || some == 1) { for b in l.spaces { taken.tried.push(Tried { space: b, shown: text_shown }) } }
+                if laid.is_some() && (text_shown || some == 1) { for b in room.spaces { taken.tried.push(Tried { space: b, shown: text_shown }) } }
                 if hung is .Some(h) { taken.tried.push(Tried { space: Space { box: h.room }, shown: icon_shown }) }
             }
             if !text_shown && !icon_shown { continue }
@@ -506,7 +536,7 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
             }
             if text_shown {
                 if laid is .Some(l) {
-                    if !d.text.quiet && !followed { for b in l.spaces { taken.add(b, d.how.text_over) } }
+                    if !d.text.quiet && !followed { for b in room.spaces { taken.add(b, d.how.text_over) } }
                     let from = ink.letters.len()
                     l.letters(r, options[chosen], a, text_way, d, mut ink)
                     if ink.letters.len() > from { w.paint_text(r, said, options[chosen], from, l.grain, a.clear, order is .Woven, mut ink) }
@@ -516,7 +546,7 @@ fn settle(w: World, crowd: Crowd, d: Desk, order: Order, mut past: Rulings, mut 
                 let (place, sheet, feature) = r.origin
                 let row = if order is .Down { std.f64.floor(a.text.y * 4.0) } else { 0.0 }
                 if icon_shown && !r.homeless && hung is .Some(h) { taken.notes.push(Note { box: h.room, place, sheet, feature, row }) }
-                if text_shown && laid is .Some(l) { for b in l.spaces { taken.notes.push(Note { box: b.box, place, sheet, feature, row }) } }
+                if text_shown && laid.is_some() { for b in room.spaces { taken.notes.push(Note { box: b.box, place, sheet, feature, row }) } }
             }
             if order is .Down { ink.note(a.text.y) }
         }
