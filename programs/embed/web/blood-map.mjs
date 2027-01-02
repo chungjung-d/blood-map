@@ -24,6 +24,9 @@ async function compile() {
   return answer.headers.get('content-type')?.startsWith('application/wasm') ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer())
 }
 
+/** All of an address that the page names, as `fetch` takes it. */
+const beside = address => new URL(address, document.baseURI).href
+
 /** The thread that draws. */
 const hire = () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
 
@@ -136,10 +139,10 @@ export class BloodMap extends EventTarget {
   async #fetchStyle() {
     const { style, request } = this.options
     if (typeof style !== 'string') return
-    const url = new URL(style, location.href).href
     try {
-      const to = (await request?.(url)) ?? url
-      const answer = await (typeof to === 'string' ? fetch(to) : fetch(to.url ?? url, { headers: to.headers, credentials: to.credentials }))
+      // What a page names is next to the page for `fetch`, too.
+      const to = (await request?.(beside(style))) ?? style
+      const answer = await (typeof to === 'string' ? fetch(to) : fetch(to.url ?? style, { headers: to.headers, credentials: to.credentials }))
       return { bytes: await answer.arrayBuffer(), status: answer.status }
     } catch {}
   }
@@ -159,7 +162,7 @@ export class BloodMap extends EventTarget {
     this.worker.postMessage({
       kind: 'open', canvas, module: this.module, requests: !!request,
       // What a style of the page's own names is next to the page.
-      ...(typeof style === 'string' ? { url: new URL(style, location.href).href, comes: true } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
+      ...(typeof style === 'string' ? { url: beside(style), comes: true } : { url: location.href.split('#')[0], style: JSON.stringify(style) }),
       options: { center, zoom, bearing, pitch, crossSourceCollisions, ...(this.cam && this.view) },
       gpu: gpu && this.breaks < 2, ideographs, lang: document.documentElement.lang, ...this.#measure(),
     }, canvas ? [canvas] : [])

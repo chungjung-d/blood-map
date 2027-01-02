@@ -374,7 +374,9 @@ async function early(page) {
     held = () => !['/worker.mjs', '/style.json'].every(url => asked.includes(url)) || lost
     const ready = page.evaluate(async home => {
       const { BloodMap } = await import(`${home}blood-map.mjs`)
-      const map = new BloodMap(document.querySelector('#map'), { style: 'style.json' })
+      // Addresses are as they are for everything else on a page, also where that says what they begin with.
+      document.head.append(Object.assign(document.createElement('base'), { href: '/maps/' }))
+      const map = new BloodMap(document.querySelector('#map'), { style: '../style.json' })
       await map.ready
       map.remove()
     }, home)
