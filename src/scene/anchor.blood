@@ -34,38 +34,44 @@ pub fn Path.new(pts: [bloodmap.tile.Pt]) -> Option<Path> {
 /// The path `by` to the right of this one, and how far along it the place is that is beside `s`. Stretches
 /// that turn more tightly than that are left out.
 pub fn Path.beside(p: Path, by: f64, s: f64) -> Option<Road> {
-    // Where each stretch that is left starts, and what it is beside.
+    // Where each stretch that is left starts, and where it goes.
     let pts: Vec<bloodmap.tile.Pt> = []
-    let left: Vec<u64> = []
+    let ways: Vec<bloodmap.tile.Pt> = []
     let n = p.pts.len() - 1
     for i in 0..n {
         let to = p.way(i)
         let here = bloodmap.tile.Pt { x: p.pts[i].x - to.y * by, y: p.pts[i].y + to.x * by }
-        while !left.is_empty() {
-            let last = left[left.len() - 1]
-            let from = p.way(last)
+        while !ways.is_empty() {
+            let from = ways[ways.len() - 1]
             let start = pts[pts.len() - 1]
             // Where both stretches, moved aside, meet.
             let cross = from.x * to.y - from.y * to.x
             let t = (here.x - start.x) * from.x + (here.y - start.y) * from.y
             if std.f64.abs(cross) > 0.02 { t = ((here.x - start.x) * to.y - (here.y - start.y) * to.x) / cross }
             if t > 0.0 {
-                here = bloodmap.tile.Pt { x: start.x + from.x * t, y: start.y + from.y * t }
+                let end = bloodmap.tile.Pt { x: start.x + from.x * t, y: start.y + from.y * t }
+                // A line that turns straight back does so around its own end.
+                let (dx, dy) = (here.x - end.x, here.y - end.y)
+                let wide = std.f64.sqrt(dx * dx + dy * dy)
+                if std.f64.abs(cross) <= 0.02 && from.x * to.x + from.y * to.y < 0.0 && wide > 0.0 {
+                    pts.push(end)
+                    ways.push(bloodmap.tile.Pt { x: dx / wide, y: dy / wide })
+                } else { here = end }
                 break
             }
-            let _ = left.try_pop()
+            let _ = ways.try_pop()
             let _ = pts.try_pop()
         }
         pts.push(here)
-        left.push(i)
+        ways.push(to)
     }
-    let to = p.way(left[left.len() - 1])
+    let to = ways[ways.len() - 1]
     let end = p.pts[n]
     pts.push(bloodmap.tile.Pt { x: end.x - to.y * by, y: end.y + to.x * by })
     let .Some(path) = Path.new(pts.view_of()) else { return .None }
     let (x, y, dir) = p.point(s)
     let (sin, cos) = std.f64.sin_cos(dir)
-    .Some(Road { at: nearest(path, x - sin * by, y + cos * by), path })
+    .Some(Road { at: nearest(path, x - sin * by, y + cos * by, s / p.at[n]), path })
 }
 
 /// The direction of stretch `i`.
@@ -113,8 +119,10 @@ pub struct Anchor {
     text: Pose
     icon: Pose
     clear: f64
-    /// CSS pixels to a tile unit.
+    /// CSS pixels to a tile unit there.
     unit: f64
+    /// On a globe, what takes the tile to the world, and how high the place is.
+    bent: Option<(bloodmap.gfx.Mat3, f64)>
     /// Which tile of the zoom level it would be in, when the data comes in one piece.
     cell: u64
     /// The line on the ground, in tile units, and on screen.
@@ -310,10 +318,15 @@ priv fn pieces_in(line: [bloodmap.tile.Pt], box: bloodmap.tile.Box2) -> Vec<Vec<
     out
 }
 
-/// The distance along `path` that comes closest to `(x, y)`.
-priv fn nearest(path: Path, x: f64, y: f64) -> f64 {
+/// How near to each other, in pixels or tile units, two places on a line are the same one passed twice.
+const AGAIN: f64 = 0.01
+
+/// The distance along `path` that comes closest to `(x, y)`. Where the line passes there more than once, that is the
+/// one that is most like `part` of the way along it.
+priv fn nearest(path: Path, x: f64, y: f64, part: f64) -> f64 {
     let best = 1.0e300
     let at = 0.0
+    let wanted = path.at[path.at.len() - 1] * part
     for i in 1..path.pts.len() {
         let a = path.pts[i - 1]
         let b = path.pts[i]
@@ -321,9 +334,10 @@ priv fn nearest(path: Path, x: f64, y: f64) -> f64 {
         if len <= 0.0 { continue }
         let t = std.f64.clamp(((x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)) / (len * len), 0.0, 1.0)
         let d = std.f64.hypot(a.x + (b.x - a.x) * t - x, a.y + (b.y - a.y) * t - y)
-        if d < best {
-            best = d
-            at = path.at[i - 1] + len * t
+        let s = path.at[i - 1] + len * t
+        if d < best - AGAIN || (d < best + AGAIN && std.f64.abs(s - wanted) < std.f64.abs(at - wanted)) {
+            best = std.f64.min(d, best)
+            at = s
         }
     }
     at
@@ -340,7 +354,26 @@ pub fn Desk.anchor(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) ->
     if !d.stage.is_flat() && d.stage.hides(w, at, if d.absolute { up - d.stage.height(w, at) } else { up }) { return .None }
     let .Some(text) = (if d.text.by == (0.0, 0.0) { Option.Some(here) } else { d.pose(w, fit.slid(d.text.by), p, up) }) else { return .None }
     let .Some(icon) = (if d.icon.by == d.text.by { Option.Some(text) } else { d.pose(w, fit.slid(d.icon.by), p, up) }) else { return .None }
-    .Some(Anchor { at: p, text, icon, clear, unit: fit.unit, cell: 0, flat: .None, seen: .None })
+    let bent: Option<(bloodmap.gfx.Mat3, f64)> = .None
+    let unit = fit.unit
+    if d.stage.ball.is_some() && (d.text.lies || d.icon.lies) {
+        bent = .Some((fit.to_world, if d.absolute { up } else { d.stage.height(w, at) + up }))
+        unit *= d.stage.shrunk(v)
+    }
+    .Some(Anchor { at: p, text, icon, clear, unit, bent, cell: 0, flat: .None, seen: .None })
+}
+
+/// How many times as many units of the tile at `a` something takes at its row `y` to look as large.
+fn Desk.larger(d: Desk, a: Anchor, y: f64) -> f64 {
+    let .Some((to_world, _)) = a.bent else { return 1.0 }
+    d.stage.shrunk(to_world.e * a.at.y + to_world.f) / d.stage.shrunk(to_world.e * y + to_world.f)
+}
+
+/// What takes places of the tile around `(x, y)`, on a line at `a`, to the screen; `mat` does for those around `a`.
+fn Desk.plane(d: Desk, a: Anchor, mat: bloodmap.gfx.Mat3, x: f64, y: f64) -> bloodmap.gfx.Mat3 {
+    let .Some((to_world, up)) = a.bent else { return mat }
+    let (u, v) = to_world.apply(x, y)
+    d.stage.level(bloodmap.tile.Pt { x: u, y: v }, up).after(to_world)
 }
 
 priv fn Desk.pose(d: Desk, w: World, fit: Fit, p: bloodmap.tile.Pt, up: f64) -> Option<Pose> {
@@ -414,6 +447,7 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
             let runs: Vec<Vec<bloodmap.tile.Pt>> = if (row.middle && cells <= 1.0) || holds(box, whole) { [whole.to_vec()] } else { pieces_in(whole, if row.middle { box.grow((box.x1 - box.x0) * d.margin) } else { box }) }
             for line in runs {
                 let .Some(path) = Path.new(line.view_of()) else { continue }
+                let total = path.at[path.at.len() - 1]
                 for (p, s) in stations(path, line[0], row, box) {
                     if !owns(box, p) { continue }
                     match move d.anchor(w, fit, p, up) {
@@ -423,7 +457,7 @@ pub fn roads_of(w: World, d: Desk, src: bloodmap.tile.Layer, f: u64, instead: Op
                                 match move (if d.stage.is_flat() { project(line.view_of(), a.text.mat) } else { d.drawn(w, fit.slid(d.text.by), line.view_of(), up) }) {
                                     .Some(path) => {
                                         // Pitch bends lengths, so find the anchor on the projected path again.
-                                        let at = nearest(path, a.text.x, a.text.y)
+                                        let at = nearest(path, a.text.x, a.text.y, s / total)
                                         a.seen = .Some(Road { path: move path, at })
                                     }
                                     .None => if !flat { continue }
@@ -478,7 +512,7 @@ test "a path knows where it is" {
     let .Some(p) = Path.new(line) else { fail std.Malformed { at: 0 } }
     let (x, y, a) = p.point(15.0)
     assert x == 10.0 && y == 5.0 && std.f64.abs(a - std.f64.PI / 2.0) < 1.0e-9
-    assert nearest(p, 12.0, 4.0) == 14.0
+    assert nearest(p, 12.0, 4.0, 0.0) == 14.0
     let box = bloodmap.tile.Box2 { x0: -5.0, y0: -5.0, x1: 50.0, y1: 50.0 }
     let row = Row { spacing: 8.0, label: 2.0, before: 1.0, window: 0.0, bend: 1.0, middle: false }
     // At 2, 10 and 18, or only in the middle.
@@ -486,6 +520,16 @@ test "a path knows where it is" {
     // Text does not go around so sharp a corner.
     assert [s.1 for s in stations(p, line[0], Row { window: 3.0, ..row }, box)] == [2.0, 18.0]
     assert pieces_in(line, bloodmap.tile.Box2 { x0: 2.0, y0: -1.0, x1: 20.0, y1: 4.0 })[0].len() == 3
+}
+
+test "a line that turns straight back has both of its sides beside it" {
+    let line: [bloodmap.tile.Pt; 3] = [bloodmap.tile.Pt { x: 0.0, y: 0.0 }, bloodmap.tile.Pt { x: 10.0, y: 0.0 }, bloodmap.tile.Pt { x: 0.0, y: 0.0 }]
+    let .Some(p) = Path.new(line) else { fail std.Malformed { at: 0 } }
+    // Three tenths along, and that much before the end, are one place passed twice.
+    assert nearest(p, 6.0, 0.0, 0.3) == 6.0 && nearest(p, 6.0, 0.0, 0.7) == 14.0
+    let .Some(there) = p.beside(1.0, 6.0) else { fail std.Malformed { at: 1 } }
+    let .Some(back) = p.beside(1.0, 14.0) else { fail std.Malformed { at: 2 } }
+    assert there.at == 6.0 && back.at == 16.0 && back.path.point(back.at).1 == -1.0
 }
 
 test "the deepest point of a polygon is where a label has room" {
