@@ -4,6 +4,7 @@
 //     map.start = .init(center: (126.978, 37.5665), zoom: 14)
 //
 // The map is drawn on a queue of its own. Until a new picture is there, the view moves, turns and tilts the last one.
+import AVFoundation
 import CoreVideo
 import IOSurface
 import OpenGLES
@@ -236,9 +237,16 @@ private final class Painter {
     private var card: Card?
     /// In the background nothing may use the graphics card, and nobody would see it.
     private var asleep = false
+    /// The videos that played when that began, on the main queue.
+    private var paused: [Reel] = []
     private let pen = Pen()
     /// Those that are not drawn yet.
     private var letters: [String] = []
+    /// What moves on the map, by source, with the address that a first picture is the answer to. Without a video it is a
+    /// canvas, which the app has.
+    private var moves: [String: (reel: Reel?, asked: String?)] = [:]
+    /// What plays the videos, on the main queue.
+    private(set) var players: [String: Reel] = [:]
     /// What stands on the map: numbers, and longitudes and latitudes.
     private var pins: (names: [Int], places: [Double]) = ([], [])
     private var queued = false
@@ -274,7 +282,7 @@ private final class Painter {
             self.size = size
             card = gpu ?? Self.hasCard ? Card() : nil
             journal.notice("\(self.card == nil ? "all cores draw" : "the graphics card draws")")
-            options = ["letters": true, "eastern": eastern]
+            options = ["letters": true, "eastern": eastern, "plays": true]
             if let c = start.center { options["center"] = [c.longitude, c.latitude] }
             if let z = start.zoom { options["zoom"] = z }
             if let b = start.bearing { options["bearing"] = b }
@@ -289,7 +297,8 @@ private final class Painter {
             map_free(map)
             // What the card has is of the other map.
             if card != nil { card = Card() }
-            (open, told, past, waiting, letters) = (false, "", past + 1, [], [])
+            (open, told, past, waiting, letters, moves) = (false, "", past + 1, [], [], [:])
+            DispatchQueue.main.async { self.still() }
             if let cam { options.merge(["center": [cam[0], cam[1]], "zoom": cam[2], "bearing": cam[3], "pitch": cam[4], "roll": cam[5]]) { $1 } }
             begin(style)
         }
@@ -314,9 +323,15 @@ private final class Painter {
     }
 
     /// Returns when nothing is drawn any more.
-    func sleep() { queue.sync { asleep = true } }
+    func sleep() {
+        paused = players.values.filter { $0.player.rate > 0 }
+        for reel in paused { reel.player.pause() }
+        queue.sync { asleep = true }
+    }
 
     func wake() {
+        for reel in paused { reel.player.play() }
+        paused = []
         queue.async { [self] in
             asleep = false
             soon()
@@ -351,8 +366,94 @@ private final class Painter {
         return spots
     }
 
+    /// Plays what the map has asked for, until it is not there any more.
+    private func begin(_ live: Live, _ asked: String) {
+        moves[live.source] = (nil, asked)
+        guard let kinds = live.video?.map(prepared) else { return }
+        DispatchQueue.main.async { [weak self, past] in
+            guard let self else { return }
+            let name = live.source
+            self.players[name]?.stop()
+            let reel = Reel(kinds) { [weak self] in
+                self?.queue.async {
+                    guard let self, past == self.past, self.moves.removeValue(forKey: name) != nil else { return }
+                    journal.error("the system cannot play the video of \(name, privacy: .public)")
+                    self.give(asked, Data(), 404)
+                    self.soon()
+                }
+            }
+            self.players[name] = reel
+            self.queue.async {
+                guard past == self.past, self.moves[name]?.asked == asked else { return DispatchQueue.main.async { reel.stop() } }
+                self.moves[name]?.reel = reel
+                self.soon()
+            }
+        }
+    }
+
+    private func prepared(_ url: URL) -> URL {
+        var request = URLRequest(url: url)
+        prepare?(&request)
+        return request.url ?? url
+    }
+
+    /// Stops all videos. For the main queue.
+    func still() {
+        for reel in players.values { reel.stop() }
+        (players, paused) = ([:], [])
+    }
+
+    /// Lays the newest pictures of the videos on the map.
+    private func play() {
+        for (name, it) in moves {
+            guard let reel = it.reel, let (pixels, w, h) = reel.picture() else { continue }
+            if !show(name, pixels, w, h) {
+                moves[name] = nil
+                DispatchQueue.main.async { [self] in
+                    reel.stop()
+                    if players[name] === reel { players[name] = nil }
+                }
+            } else if it.asked != nil { journal.notice("the video of \(name, privacy: .public) plays") }
+        }
+    }
+
+    /// Has a picture of red, green, blue and alpha be what source `name` shows. Says no if there is no such source.
+    private func show(_ name: String, _ pixels: [UInt8], _ w: Int, _ h: Int) -> Bool {
+        let source = Array(name.utf8)
+        if let asked = moves[name]?.asked {
+            let url = Array(asked.utf8)
+            map_picture(map, url, url.count, pixels, pixels.count, UInt32(w), UInt32(h))
+            moves[name]?.asked = nil
+        } else if map_show(map, source, source.count, pixels, pixels.count, UInt32(w), UInt32(h)) != 1 { return false }
+        dirty = true
+        return true
+    }
+
+    /// The same with one of the app's own. The answer comes on the main queue, empty if all went well.
+    func show(_ name: String, _ picture: CGImage, _ done: @escaping (String) -> Void) {
+        queue.async { [self] in
+            let (w, h) = (picture.width, picture.height)
+            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            pixels.withUnsafeMutableBytes {
+                CGContext(data: $0.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                    .draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            // The map wants colours that are not darkened by their alpha.
+            for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 0 && pixels[i + 3] < 255 {
+                for k in i..<i + 3 { pixels[k] = UInt8(min(Int(pixels[k]) * 255 / Int(pixels[i + 3]), 255)) }
+            }
+            let there = show(name, pixels, w, h)
+            soon()
+            DispatchQueue.main.async { done(there ? "" : "there is no source `\(name)` in the view that shows pictures") }
+        }
+    }
+
     /// Changes the style as `map_change` says. The answer comes on the main queue, empty if all went well.
     func change(_ what: [String: Any], _ done: @escaping (String) -> Void) {
+        if let name = what["source"] as? String, let reel = players[name], let does = what["do"] as? String, does == "play" || does == "pause" {
+            if does == "play" { reel.player.play() } else { reel.player.pause() }
+            return done("")
+        }
         queue.async { [self] in
             let json = Array((try? JSONSerialization.data(withJSONObject: what)) ?? Data())
             let wrong = answer(map_change(map, json, json.count))
@@ -410,6 +511,7 @@ private final class Painter {
             // The view may have moved on.
             let name = Array(text.utf8)
             guard map_wants(map, name, name.count) == 1 else { continue }
+            if let live = text.hasPrefix(Live.prefix) ? Live(text) : nil { begin(live, text); continue }
             guard let url = URL(string: text) else { give(text, Data(), 404); continue }
             flying += 1
             var request = URLRequest(url: url)
@@ -444,6 +546,7 @@ private final class Painter {
             news = true
             if CACurrentMediaTime() - start > most { more = true; break }
         }
+        play()
         let asks = answer(map_asks(map, now)).split(separator: "\n").map(String.init)
         // What the newest view needs comes first.
         waiting = asks.filter { !Pen.draws($0) } + waiting
@@ -494,6 +597,8 @@ private final class Painter {
             // The network failed; the map knows when to ask again.
             next = min(next, 1)
         }
+        // A video that stands still may be wound to another moment.
+        for case let reel? in moves.values.map(\.reel) { next = min(next, reel.player.rate > 0 ? Self.frame : 0.1) }
         if next < .infinity { soon(in: next) }
     }
 
@@ -1005,6 +1110,14 @@ public final class BloodMapView: UIView, UIGestureRecognizerDelegate {
             done((zoom, found["points"] as? [[String: Any]] ?? []))
         }
     }
+
+    /// What plays the video of `source`, once the map has asked for it. It has no sound until that is turned on:
+    /// `map.video("clip")?.isMuted = false`.
+    public func video(_ source: String) -> AVPlayer? { painter.players[source]?.player }
+
+    /// Has `picture` be what the canvas source `source` shows from now on, which the map has to have asked for: it is in view.
+    /// `done` hears what is wrong, or an empty string.
+    public func show(_ source: String, _ picture: CGImage, done: @escaping (String) -> Void = { _ in }) { painter.show(source, picture, done) }
 
     /// Changes the style, once it is there: `["do": "set_property", "layer": "water", "key": "fill-color", "value": "#48c"]`.
     /// `done` hears what is wrong, or an empty string.

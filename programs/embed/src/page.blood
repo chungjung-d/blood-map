@@ -608,7 +608,11 @@ pub fn Page.image(mut p: Page, name: str, move picture: Option<bloodmap.host.Pix
 pub fn Page.show(mut p: Page, name: str, move picture: Option<bloodmap.host.Pixels>) -> bool {
     let .Some(e) = std.mem.take(mut p.engine) else { return false }
     let has = e.world.style.sources.any({ s => s.name == name && (s.kind is .Image || s.kind is .Video || s.kind is .Canvas) })
-    if has { if picture is .Some(t) { e.show_picture(name, bloodmap.gfx.Texture.from_rgba(t.w, t.h, t.rgba)) } }
+    if has { if picture is .Some(t) {
+        // Nobody has to be asked for the first one any more.
+        e.stop_opening(name)
+        e.show_picture(name, bloodmap.gfx.Texture.from_rgba(t.w, t.h, t.rgba))
+    } }
     p.engine = .Some(move e)
     has
 }
@@ -831,6 +835,19 @@ test "what a map needs soon is asked for after what it needs now" {
     let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[10,10],"zoom":5,"still":true}"#)?)
     p.expect(.Some(p.cam))
     assert p.soon.is_none()
+}
+
+test "a host that plays is asked for what moves, unless it was shown already" {
+    let p = Page.new("https://m.org/style.json", std.json.Value.parse(r#"{"center":[0,0],"zoom":1,"plays":true}"#)?)
+    p.cam = bloodmap.scene.Camera { width: 20, height: 10, ..p.cam }
+    provide { std.tasks.Tasks.Deterministic } {
+        let _ = p.asks(0.0)
+        p.give("https://m.org/style.json", std.bytes.of_str(r##"{"version":8,"sources":{
+            "film":{"type":"video","urls":["a.mp4","b.webm"],"coordinates":[[-90,60],[0,60],[0,-60],[-90,-60]]},
+            "sheet":{"type":"canvas","canvas":"c","coordinates":[[0,60],[90,60],[90,-60],[0,-60]]}},"layers":[{"id":"sheet","type":"raster","source":"sheet"}]}"##), 200)
+        assert !p.show("nothing", bloodmap.host.Pixels.of(1, 1, [255, 0, 0, 255])) && p.show("sheet", bloodmap.host.Pixels.of(1, 1, [255, 0, 0, 255]))
+        assert p.asks(0.0) == r#"live:{"source":"film","video":["https://m.org/a.mp4","https://m.org/b.webm"],"animate":true}"# && p.state().waiting == 1
+    }
 }
 
 test "a host that has fonts draws the letters of the east" {

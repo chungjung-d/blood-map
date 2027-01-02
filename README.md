@@ -268,8 +268,8 @@ The target is version 27.7 of the MapLibre style specification, as implemented b
 
 Not covered:
 
-- Outside of web pages, video other than WebM with VP8, and its sound. In a page the browser plays it, and whatever it can
-  play will do.
+- In the window and in pictures without one, video other than WebM with VP8, and its sound. In web pages and on phones the
+  browser or the system plays it, and whatever it can play will do.
 - A GPU for pictures without a window. In web pages, apps and the window it draws everything a style can ask for.
 
 ### Compared with the reference
@@ -375,6 +375,7 @@ All three go by the same names, as far as the languages let them:
 | `fitBounds`, or `fit` in Swift | goes to where all of an area is in view |
 | `minZoom`, `maxZoom`, `maxPitch`, `maxBounds` | how far one can go; `zoomRange`, `maxPitch` and `maxArea` in Swift, `setZoomRange` and so on in Java |
 | `change`, `setStyle`, `addImage` | changes the style as above, shows another one, and adds icons |
+| `video`, `show` | what plays a video of the style, and what is to be seen on one of its canvases |
 | `request`, or `prepare` in apps | has a last look at what is fetched, for instance to add a key |
 | `featuresAt`, `featuresIn`, `cluster` | what is drawn at a point or in a part of the view, as GeoJSON, and what is in a group of points; `features(at:)` and `features(in:)` in Swift |
 | `project`, `unproject` | from places to points of the view and back |

@@ -24,6 +24,14 @@ final class Screen: UIViewController {
         // A style that comes with the app, shown after the other.
         if ProcessInfo.processInfo.arguments.contains("--own") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [map] in
+                map.onOpen = { [map] in
+                    let kite = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 100)).image { c in
+                        UIColor.orange.setFill()
+                        for (x, y) in [(50, 0), (100, 50), (50, 100), (0, 50)] { x == 50 && y == 0 ? c.cgContext.move(to: CGPoint(x: x, y: y)) : c.cgContext.addLine(to: CGPoint(x: x, y: y)) }
+                        c.cgContext.fillPath()
+                    }
+                    map.show("kite", kite.cgImage!, done: hear)
+                }
                 map.setStyle(Bundle.main.url(forResource: "style", withExtension: "json")!)
                 map.fit(.init(west: 126.958, south: 37.5512, east: 127.0098, north: 37.5957), padding: 30, seconds: 1)
             }

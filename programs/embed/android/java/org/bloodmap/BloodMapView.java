@@ -7,6 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.media.MediaPlayer;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.GestureDetector;
@@ -68,7 +69,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
 
     private String style;
     private final JSONObject start = new JSONObject();
-    private final Painter painter = new Painter(this, getContext().getAssets());
+    private final Painter painter = new Painter(this, getContext().getApplicationContext());
     private final Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint words = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix lie = new Matrix();
@@ -251,6 +252,28 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
     }
 
     /**
+     * What plays the video of `source`, null until the map has asked for it. It has no sound until that is turned on:
+     * `map.video("clip").setVolume(1, 1)`. To have it stand still or go on is for `change`.
+     */
+    public MediaPlayer video(String source) {
+        return painter.video(source);
+    }
+
+    /**
+     * Has `picture` be what the canvas source `source` shows from now on, once the style is there. `done` hears what is wrong,
+     * or an empty string.
+     */
+    public void show(String source, Bitmap picture, Consumer<String> done) {
+        painter.show(source, picture, done);
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        painter.watch(visibility == VISIBLE);
+    }
+
+    /**
      * Has `picture` be the icon `name` for the symbols and patterns of the style, as large as in the app. The style has to
      * be there. `done` hears what is wrong, or "".
      */
@@ -385,7 +408,7 @@ public final class BloodMapView extends FrameLayout implements Painter.Listener 
         if (!opened) {
             opened = true;
             try {
-                start.put("letters", true).put("eastern", drawsIdeographs);
+                start.put("letters", true).put("eastern", drawsIdeographs).put("plays", true);
             } catch (JSONException e) {
                 throw new IllegalArgumentException(e);
             }

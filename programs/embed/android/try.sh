@@ -40,3 +40,4 @@ if grep org.bloodmap android-crash.txt; then exit 1; fi
 cards=$(awk '/the graphics card draws/ { print $3 }' android-map.txt | sort -u | wc -l)
 if [ "$cards" -ne 2 ]; then echo "the graphics card drew in $cards of 2 processes"; exit 1; fi
 if grep "failed" android-map.txt; then exit 1; fi
+if ! grep "the video of pond plays" android-map.txt; then echo "the video did not play"; exit 1; fi
