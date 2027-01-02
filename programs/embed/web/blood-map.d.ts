@@ -142,6 +142,9 @@ export class BloodMap extends EventTarget {
   setStyle(style: string | object): Promise<this>
   /** Until the map is open, where it was told to be. */
   readonly view: View
+  /** The view that is on the screen. While a map with something tall on it moves, that is a picture behind `view`, so this is
+   * what something next to it or above it should go by. It changes with every `move` and every `picture`. */
+  readonly shown: View
   /** Goes to a place at once. What is left out stays. A map that is not open yet will open there. */
   jumpTo(target: Partial<View>): void
   /** Goes there in `ms` milliseconds, 400 by default, or at once if the map is not open yet or whoever looks at it has asked

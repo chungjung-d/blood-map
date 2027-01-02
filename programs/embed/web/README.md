@@ -112,6 +112,9 @@ pin.remove()
 Thousands of things are better off in a source of their own with a `symbol` or `circle` layer, which the map draws
 itself.
 
+Something that is drawn above or next to the map by other means goes by `map.shown`, the view that is on the screen, after
+every `move` and every `picture`. `map.view` may be a picture ahead of it.
+
 ## In React
 
 ```jsx

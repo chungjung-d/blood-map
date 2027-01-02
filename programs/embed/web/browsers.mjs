@@ -70,6 +70,7 @@ async function tries(page, gpu) {
   close(await colour(100, 150), [0, 0, 255], 40)
   close(await colour(300, 150), [0, 255, 0], 40)
   // At rest nothing is drawn.
+  assert.ok(await page.evaluate(() => JSON.stringify(map.shown) === JSON.stringify(map.view)))
   const before = await page.evaluate(() => window.pictures)
   await page.waitForTimeout(500)
   assert.equal(await page.evaluate(() => window.pictures), before)

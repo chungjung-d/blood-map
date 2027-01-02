@@ -24,13 +24,13 @@ const PLACES = {
   Tokyo: { center: [139.7671, 35.6812], zoom: 15, bearing: -40, pitch: 60 },
   Dubai: { center: [55.2744, 25.1972], zoom: 14.6, bearing: 130, pitch: 60 },
   Matterhorn: { center: [7.69, 45.99], zoom: 12.3, bearing: 175, pitch: 70, hills: true },
-  Earth: { center: [127, 30], zoom: 2, bearing: 0, pitch: 0, ball: true },
+  Earth: { center: [127, 30], bearing: 0, pitch: 0, ball: true }, // as close as all of it fits
 }
 const HEIGHTS = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], encoding: 'terrarium', tileSize: 256, maxzoom: 13, attribution: 'Terrain Tiles' }
 const SHADE = { id: 'blood-map-shade', type: 'hillshade', source: 'blood-map-heights', paint: { 'hillshade-exaggeration': 0.45, 'hillshade-shadow-color': '#4d4640', 'hillshade-accent-color': '#5c5248' } }
 
-// What the address asks for: `?style=name` or an address of a style, `by=cpu` to do without the graphics card, and
-// `#zoom/latitude/longitude/bearing/pitch`.
+// What the address asks for: `?style=name` or an address of a style, `by=cpu` to do without the graphics card, `compare` to
+// have MapLibre GL JS next to it, and `#zoom/latitude/longitude/bearing/pitch`.
 const query = new URLSearchParams(location.search)
 const asked = query.get('style')
 const typed = location.hash.slice(1).split('/').map(Number)
@@ -41,7 +41,7 @@ let style // { key, url, dark }
 let hills = false, ball = false
 let by = query.get('by') === 'cpu' ? 'cpu' : 'gpu'
 let rival // MapLibre GL JS, when it is there to compare with
-let leads = 'ours'
+let coming // the next one, until it is complete
 
 const say = text => { $('say').textContent = text; $('say').classList.add('on'); clearTimeout(say.last); say.last = setTimeout(() => $('say').classList.remove('on'), 3200) }
 
@@ -89,8 +89,7 @@ function spend(next, fresh) {
   if (!next.memory) return
   $('d-memory').textContent = mega(next.memory + (next.gpuMemory ?? 0))
   $('d-data').textContent = `${mega(next.bytes)}, ${next.files} files`
-  press('by-gpu', next.gpu)
-  press('by-cpu', !next.gpu)
+  for (const who of ['by', 'ours']) { press(`${who}-gpu`, next.gpu); press(`${who}-cpu`, !next.gpu) }
   $('d-by').textContent = next.gpu ? '' : threads(next)
 }
 const threads = ({ threads: n = 1 }) => `${n} thread${n > 1 ? 's' : ''}`
@@ -111,7 +110,7 @@ function credit(text) {
   $('credit').replaceChildren(...once.split(new RegExp(`(${Object.keys(HOMES).join('|')})`)).map(t => (HOMES[t] ? el('a', { href: HOMES[t], textContent: t }) : t)))
   document.body.style.setProperty('--foot', `${$('credit').offsetHeight}px`)
 }
-addEventListener('resize', () => document.body.style.setProperty('--foot', `${$('credit').offsetHeight}px`))
+addEventListener('resize', () => { document.body.style.setProperty('--foot', `${$('credit').offsetHeight}px`); lift() })
 
 let most = 0
 function load(waiting) {
@@ -167,11 +166,11 @@ async function open(next, view) {
     waiting = !!detail.waiting
     if (open.last === mine) load(detail.waiting)
     if (map === m || !map) { beat(detail.took); ours.picture(detail.took); credit(m.credit.textContent) }
+    if (map === m) follow(true)
   })
   m.addEventListener('used', ({ detail }) => { m.used = detail; if (map === m || !map) spend(detail) })
   // With nothing in front yet, every picture on the way is worth seeing.
-  const show = () => box.classList.add('shown')
-  if (!map) show()
+  if (!map) box.classList.add('shown')
   for (let t = 0; !m.cam && !trouble && t < 400; t++) await wait(50)
   if (open.last !== mine || !m.cam) { m.remove(); box.remove(); if (!m.cam && open.last === mine) { load(0); throw new Error(trouble ?? 'It took too long.') } return }
   await dress(m, next.url).catch(e => say(String(e)))
@@ -184,12 +183,14 @@ async function open(next, view) {
   credit(m.credit.textContent)
   if (m.used) spend(m.used, !!old)
   style = next
-  show()
+  // At once: of two maps that fade into each other both would be seen for a while.
+  box.classList.add('shown')
+  if (old) { const layer = old.box.parentElement; old.remove(); layer.remove() }
+  steep.last = undefined
   document.documentElement.dataset.tone = next.dark ? 'dark' : 'light'
   document.querySelector('meta[name=theme-color]').content = next.dark ? '#171112' : '#ffffff'
   m.addEventListener('move', moved)
   m.addEventListener('click', tell)
-  if (old) { const layer = old.box.parentElement; layer.style.zIndex = -1; setTimeout(() => { old.remove(); layer.remove() }, 500) }
   chosen(next)
   note()
   moved()
@@ -198,12 +199,13 @@ async function open(next, view) {
 async function pick(next) {
   const before = style
   chosen(next)
-  if (next.ball && !ball) { ball = true; press('ball', true) }
+  if (next.ball && !ball) { ball = true; press('ball', true); lift() }
   $('found').replaceChildren()
+  if (rival) challenge(next).catch(() => {})
   try {
     await open(next, map?.view ?? first)
-    if (rival && style === next) challenge()
   } catch (e) {
+    if (rival && before) challenge(before).catch(() => {})
     say(`This style could not be drawn. ${e.message}`)
     chosen(before)
   }
@@ -251,66 +253,95 @@ $('own').querySelector('form').onsubmit = async e => {
 async function draw(next) {
   if (!style || next === (use.gpu ? 'gpu' : 'cpu')) return
   by = next
-  for (const b of ['gpu', 'cpu']) press(`by-${b}`, b === by)
+  for (const b of ['gpu', 'cpu']) { press(`by-${b}`, b === by); press(`ours-${b}`, b === by) }
   await open(style, map.view).catch(e => say(e.message))
   if (by === 'gpu') for (let t = 0; !map.used && t < 40; t++) await wait(50)
   if (by === 'gpu' && !map.used?.gpu) say('This browser has no graphics card for a page to draw with.')
 }
-$('by-gpu').onclick = () => draw('gpu')
-$('by-cpu').onclick = () => draw('cpu')
+for (const b of ['gpu', 'cpu']) $(`by-${b}`).onclick = $(`ours-${b}`).onclick = () => draw(b)
+
+// ——— The globe ———
+
+/** Where there is room between the instruments, from the top down. */
+const room = () => [innerWidth > 620 ? 0 : $('cost').getBoundingClientRect().bottom, $('places').getBoundingClientRect().top]
+/** Puts the middle of the map in the middle of that room, for a globe. */
+function lift() {
+  const [top, bottom] = room()
+  lift.by = ball ? Math.max(Math.round((innerHeight - top - bottom) / 2), 0) : 0
+  document.body.style.setProperty('--lift', `${lift.by}px`)
+  document.body.classList.toggle('round', ball)
+}
+/** The zoom level at which all of the globe is seen, from above `latitude`. */
+function whole(latitude) {
+  const [top, bottom] = room(), goal = Math.min(bottom - top, innerWidth) * 0.46
+  const away = (innerHeight + 2 * lift.by) * 1.5 // from the camera to the ground, in pixels like all of this
+  const edge = zoom => { const r = (512 * 2 ** zoom) / (2 * Math.PI * Math.cos((latitude * Math.PI) / 180)); return (r * away) / Math.sqrt((away + r) ** 2 - r * r) }
+  let zoom = 4
+  while (zoom > -1 && edge(zoom) > goal) zoom -= 0.02
+  return zoom
+}
+/** From far away a globe is looked at from above. Tilted it would sink out of the view. */
+function steep(zoom) {
+  const most = ball ? Math.min(Math.max((zoom - 2.5) * 25, 0), 85) : 85
+  if (most === steep.last) return
+  steep.last = most
+  map.setLimits({ maxPitch: most })
+}
 
 // ——— Where and how ———
 
 for (const [name, p] of Object.entries(PLACES)) $('places').append(el('button', { type: 'button', textContent: name, onclick: () => visit(name, p) }))
 const mark = name => { for (const b of $('places').children) b.setAttribute('aria-pressed', b.textContent === name) }
 async function visit(name, { hills: high = false, ball: round = false, ...view }) {
-  leads = 'ours'
   spin(0)
   mark(name)
   $('found').replaceChildren()
   await map?.ready
   if (round !== ball) await setBall(round)
   if (high !== hills) await setHills(high)
-  map.jumpTo(view)
+  map.jumpTo(round ? { zoom: whole(view.center[1]), ...view } : view)
 }
 async function setHills(on) {
   hills = on
   press('hills', on)
   await (on ? raise(map, style.url) : lower(map)).catch(e => say(String(e)))
-  if (rival) on ? lift() : rival.setTerrain(null) && rival.getLayer(SHADE.id) && rival.removeLayer(SHADE.id)
+  for (const m of others()) on ? heap(m) : m.setTerrain(null) && m.getLayer(SHADE.id) && m.removeLayer(SHADE.id)
 }
 async function setBall(on) {
   ball = on
   press('ball', on)
+  lift()
+  if (map) steep(map.view.zoom)
   await map.change({ do: 'set_projection', value: projection() })
-  rival?.setProjection(projection())
+  for (const m of others()) m.setProjection(projection())
 }
-const act = (id, does) => { $(id).onclick = async () => { leads = 'ours'; spin(0); await map?.ready; does() } }
+const act = (id, does) => { $(id).onclick = async () => { spin(0); await map?.ready; does() } }
 act('in', () => map.zoomBy(1))
 act('out', () => map.zoomBy(-1))
 act('north', () => map.easeTo({ bearing: 0, pitch: 0 }))
-act('tilt', () => map.easeTo({ pitch: map.view.pitch > 1 ? 0 : 60 }))
+act('tilt', () => { const { pitch, zoom } = map.view; map.easeTo(pitch > 1 ? { pitch: 0 } : { pitch: 60, zoom: ball ? Math.max(zoom, 5) : zoom }) })
 act('hills', () => { setHills(!hills); if (hills && map.view.pitch < 30) map.easeTo({ pitch: 65 }) })
-act('ball', () => { setBall(!ball); if (ball && map.view.zoom > 5) map.easeTo({ zoom: 2.2, pitch: 0, bearing: 0 }, 1400) })
+act('ball', () => { setBall(!ball); if (ball && map.view.zoom > 5) map.easeTo({ zoom: whole(map.view.center[1]), pitch: 0, bearing: 0 }, 1400) })
 
 let noted
 const note = () => {
   const { center, zoom, bearing, pitch } = map.view
-  const asks = [style.key !== 'liberty' && `style=${style.key ?? encodeURIComponent(style.url)}`, by === 'cpu' && 'by=cpu'].filter(Boolean).join('&')
+  const asks = [style.key !== 'liberty' && `style=${style.key ?? encodeURIComponent(style.url)}`, by === 'cpu' && 'by=cpu', document.body.classList.contains('both') && 'compare'].filter(Boolean).join('&')
   history.replaceState(null, '', `${location.pathname}${asks && `?${asks}`}#${[zoom.toFixed(2), center[1].toFixed(5), center[0].toFixed(5), bearing.toFixed(1), pitch.toFixed(1)].join('/')}`)
 }
 function moved() {
   moved.last = performance.now()
-  const { bearing, pitch } = map.view
+  const { zoom, bearing, pitch } = map.view
+  steep(zoom)
   $('needle').style.transform = `rotate(${-bearing}deg)`
   press('tilt', pitch > 1)
   clearTimeout(noted)
   noted = setTimeout(note, 200)
-  if (rival && leads === 'ours') rival.jumpTo(map.view)
+  follow()
 }
-const taken = who => { leads = who; spin(0); mark() }
-$('maps').addEventListener('pointerdown', () => taken('ours'), { capture: true })
-$('maps').addEventListener('wheel', () => taken('ours'), { capture: true, passive: true })
+const taken = () => { spin(0); mark() }
+$('maps').addEventListener('pointerdown', taken, { capture: true })
+$('maps').addEventListener('wheel', taken, { capture: true, passive: true })
 $('link').onclick = async () => {
   note()
   try { await navigator.clipboard.writeText(location.href); say('Link copied. It leads to this view in this style.') } catch { say('The link is in the address bar.') }
@@ -372,7 +403,6 @@ function score(share) {
   scored = now
   if (!map?.used) return
   ours.put('.memory', mega(map.used.memory + (map.used.gpuMemory ?? 0)))
-  ours.put('.by', map.used.gpu ? 'GPU' : `CPU, ${threads(map.used)}`)
 }
 
 /** Turns both for `ms` milliseconds. */
@@ -381,7 +411,6 @@ function spin(ms) {
   $('spin').setAttribute('aria-pressed', !!ms)
   $('spin').lastElementChild.textContent = ms ? 'Stop' : 'Turn both'
   if (!ms) return
-  leads = 'ours'
   const from = map.view.bearing, start = performance.now()
   const step = () => {
     if (spin.last !== mine) return
@@ -396,41 +425,82 @@ function spin(ms) {
 }
 $('spin').onclick = () => spin(spin.last ? 0 : 30000)
 
-function lift() {
-  if (!rival.getSource(SHADE.source)) rival.addSource(SHADE.source, HEIGHTS)
-  rival.setTerrain({ source: SHADE.source, exaggeration: 1.3 })
-  if (!rival.getLayer(SHADE.id)) rival.addLayer(SHADE, rival.getStyle().layers.find(l => l.type === 'line')?.id)
+/** The maps of MapLibre GL JS that are there. */
+const others = () => [rival, coming].filter(Boolean)
+/** Has them show what is on the screen on this side. That may be a picture behind where the map is by now, and next to each
+ * other everything on the line between them would be seen twice. */
+function follow(rests) {
+  const to = map.shown, now = JSON.stringify(to)
+  if (rests && now === follow.last) return
+  follow.last = now
+  for (const m of others()) m.jumpTo(to)
 }
-async function challenge() {
+function heap(m) {
+  if (!m.getSource(SHADE.source)) m.addSource(SHADE.source, HEIGHTS)
+  m.setTerrain({ source: SHADE.source, exaggeration: 1.3 })
+  if (!m.getLayer(SHADE.id)) m.addLayer(SHADE, m.getStyle().layers.find(l => l.type === 'line')?.id)
+}
+const away = m => { m?.remove(); m?.box.remove() }
+/** Opens MapLibre GL JS in style `s`, behind the one that is there until it is complete. */
+async function challenge(s = style) {
+  const mine = (challenge.last = {})
   const { Map: Other } = await import('./maplibre/maplibre-gl.mjs')
-  rival?.remove()
-  const view = map.view
-  rival = new Other({ container: 'other', style: new URL(style.url, location.href).href, ...view, maxPitch: 85, attributionControl: false, fadeDuration: 0 })
-  rival.on('move', () => { if (leads === 'theirs') map.jumpTo({ center: rival.getCenter().toArray(), zoom: rival.getZoom(), bearing: rival.getBearing(), pitch: rival.getPitch() }) })
-  rival.once('style.load', () => { rival.setProjection(projection()); if (hills) lift() })
-  theirs.clear()
-  const other = rival, paint = other._render
-  if (paint) other._render = (...a) => { const start = performance.now(), done = paint.apply(other, a); theirs.picture(performance.now() - start); return done }
-  const gl = other.getCanvas().getContext('webgl2'), names = gl?.getExtension('WEBGL_debug_renderer_info')
-  theirs.put('.by', /swiftshader|llvmpipe|software|basic render/i.test(gl?.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '') ? 'CPU, in place of a GPU' : 'GPU')
-  // Numbers say more than a divided picture, so both turn a little once they are complete.
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) other.once('idle', () => { if (rival === other && leads === 'ours') spin(6000) })
+  if (challenge.last !== mine) return
+  const box = el('div', { className: 'layer' })
+  $('other').append(box)
+  away(coming)
+  coming = undefined
+  let m
+  try {
+    m = new Other({ container: box, style: new URL(s.url, location.href).href, ...map.shown, maxPitch: 85, interactive: false, attributionControl: false, fadeDuration: 0 })
+  } catch (e) {
+    box.remove()
+    throw e
+  }
+  m.box = box
+  const show = () => {
+    box.classList.add('shown')
+    away(rival)
+    rival = m
+    coming = undefined
+  }
+  if (rival) { coming = m; m.on('render', () => coming === m && m.loaded() && show()) } else show()
+  m.once('style.load', () => { m.setProjection(projection()); if (hills) heap(m) })
+  const paint = m._render
+  if (paint) m._render = (...a) => { const start = performance.now(), done = paint.apply(m, a); if (m === rival) theirs.picture(performance.now() - start); return done }
+  const gl = m.getCanvas().getContext('webgl2'), names = gl?.getExtension('WEBGL_debug_renderer_info')
+  $('theirs-by').textContent = /swiftshader|llvmpipe|software|basic render/i.test(gl?.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '') ? 'CPU, in place of a GPU' : 'GPU'
+  return m
 }
-$('other').addEventListener('pointerdown', () => taken('theirs'), { capture: true })
-$('other').addEventListener('wheel', () => taken('theirs'), { capture: true, passive: true })
-const compare = on => { document.body.classList.toggle('both', on); $('cut').hidden = $('race').hidden = !on }
-$('both').onclick = async () => {
-  await map?.ready
-  const on = !document.body.classList.contains('both')
+async function compare(on) {
+  spin(0)
   press('both', on)
-  if (on) {
-    $('found').replaceChildren()
-    try { compare(true); ours.clear(); await challenge() } catch (e) { say('MapLibre GL JS did not start here.'); compare(false); press('both', false) }
-  } else { spin(0); compare(false); rival?.remove(); rival = undefined }
+  document.body.classList.toggle('both', on)
+  $('cut').hidden = $('race').hidden = !on
+  note()
+  if (!on) {
+    challenge.last = undefined
+    others().forEach(away)
+    return (rival = coming = undefined)
+  }
+  $('found').replaceChildren()
+  ours.clear()
+  theirs.clear()
+  try {
+    const m = await challenge()
+    // Numbers say more than a divided picture, so both turn a little once they are complete.
+    if (m && !matchMedia('(prefers-reduced-motion: reduce)').matches) m.once('idle', () => { if (rival === m) spin(6000) })
+  } catch {
+    say('MapLibre GL JS needs WebGL, and this browser does not have it.')
+    compare(false)
+  }
 }
+$('both').onclick = async () => { await map?.ready; compare(!document.body.classList.contains('both')) }
+
 const cut = share => { const c = Math.min(Math.max(share, 4), 96); document.body.style.setProperty('--cut', `${c}%`); $('cut').setAttribute('aria-valuenow', Math.round(c)) }
 $('cut').onpointerdown = e => { $('cut').setPointerCapture(e.pointerId); $('cut').onpointermove = m => cut((m.clientX / innerWidth) * 100) }
 $('cut').onpointerup = $('cut').onpointercancel = () => { $('cut').onpointermove = null }
+$('cut').onwheel = e => map?.canvas.dispatchEvent(new WheelEvent('wheel', e))
 $('cut').onkeydown = e => { const by = { ArrowLeft: -2, ArrowRight: 2 }[e.key]; if (by) { e.preventDefault(); cut(+$('cut').getAttribute('aria-valuenow') + by) } }
 
 // ——— Begin ———
@@ -439,4 +509,6 @@ mark(Number.isFinite(typed[2]) ? undefined : 'Seoul')
 let begin = STYLES[asked] ?? STYLES.liberty
 if (asked && !STYLES[asked]) { try { begin = await foreign(new URL(asked, location.href).href) } catch (e) { say(`That style could not be read. ${e.message}`) } }
 document.documentElement.dataset.tone = begin.dark ? 'dark' : 'light'
-pick(begin)
+lift()
+await pick(begin)
+if (query.has('compare')) compare(true)
