@@ -178,6 +178,51 @@ pub fn Fit.nearness(fit: Fit, m: bloodmap.gfx.Mat3, b: bloodmap.tile.Box2, margi
     .Some(least)
 }
 
+/// A plane through the eye of the view, or beside it: what is on the right side of it has more than nothing here.
+@derive(Copy)
+struct Verge { a: f64, b: f64, c: f64 }
+
+/// The most that any point of `b` has.
+fn Verge.most(s: Verge, b: bloodmap.tile.Box2) -> f64 { std.f64.max(s.a * b.x0, s.a * b.x1) + std.f64.max(s.b * b.y0, s.b * b.y1) + s.c }
+
+/// What of a tile can be seen: what is on the right side of four planes, those through the edges of the screen, and what
+/// comes too near to the eye to tell. `back` is the plane at that distance, seen from behind.
+@derive(Copy)
+struct Window { left: Verge, right: Verge, top: Verge, bottom: Verge, back: Verge }
+
+/// What `m` takes to a `width` by `height` screen or within `margin` device pixels of it.
+fn Window.new(m: bloodmap.gfx.Mat3, margin: f64, width: f64, height: f64) -> Window {
+    let (x, y) = (width + margin, height + margin)
+    Window {
+        left: Verge { a: m.a + margin * m.g, b: m.b + margin * m.h, c: m.c + margin * m.i }
+        right: Verge { a: x * m.g - m.a, b: x * m.h - m.b, c: x * m.i - m.c }
+        top: Verge { a: m.d + margin * m.g, b: m.e + margin * m.h, c: m.f + margin * m.i }
+        bottom: Verge { a: y * m.g - m.d, b: y * m.h - m.e, c: y * m.i - m.f }
+        back: Verge { a: -m.g, b: -m.h, c: 0.1 - m.i }
+    }
+}
+
+/// Whether `Fit.nearness` knows how far away `b` is, for much less.
+fn Window.has(s: Window, b: bloodmap.tile.Box2) -> bool { s.back.most(b) > 0.0 || (s.left.most(b) >= 0.0 && s.right.most(b) >= 0.0 && s.top.most(b) >= 0.0 && s.bottom.most(b) >= 0.0) }
+
+test "planes tell what is on the screen" {
+    let id = TileId { z: 12, x: 3492, y: 1586 }
+    let counts: [u64; 2] = [0, 0]
+    for (bearing, pitch, margin) in [(0.0f64, 0.0f64, 0.0f64), (35.0, 0.0, 40.0), (200.0, 60.0, 0.0), (310.0, 80.0, 100.0)] {
+        let cam = Camera { lng: 126.98, lat: 37.55, zoom: 12.6, bearing, pitch, width: 500, height: 300 }
+        let fit = Fit.new(Place { key: "", id, part: WHOLE }, 4096.0, cam, cam.matrix(0.0), cam.view_box())
+        let window = Window.new(fit.mat, margin, 500.0, 300.0)
+        for i in 0..40 { for j in 0..40 {
+            let (x, y) = (i.to_f64() * 400.0 - 6000.0, j.to_f64() * 400.0 - 6000.0)
+            let b = bloodmap.tile.Box2 { x0: x, y0: y, x1: x + (i * 7 % 5).to_f64() * 90.0, y1: y + (j * 3 % 4).to_f64() * 130.0 }
+            let seen = fit.nearness(fit.mat, b, margin, 500.0, 300.0).is_some()
+            assert window.has(b) == seen
+            counts[if seen { 1 } else { 0 }] += 1
+        } }
+    }
+    assert counts[0] > 1000 && counts[1] > 200
+}
+
 /// Whether the filter of `l` keeps feature `f`.
 pub fn passes(keep: Option<bloodmap.style.Expr>, zoom: f64, f: u64, src: bloodmap.tile.Layer) -> bool { passes_at(keep, bloodmap.style.At { zoom, feature: f }, src) }
 

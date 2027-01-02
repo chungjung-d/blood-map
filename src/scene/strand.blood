@@ -64,13 +64,6 @@ priv fn Page.strands_for(p: Page, laying: Reading) -> Option<view Strands> from 
 /// Whether the strand of `wish` is, or is going to be, in the book.
 fn World.is_bookish(w: World, own: Vec<Option<Strands>>, wish: Wish) -> bool { if own[wish.place.to_u64()] is .Some(s) { s.whole } else { true } }
 
-/// Whether nobody has looked yet what is on it, although it is.
-fn World.is_bare(w: World, d: Desk, own: Vec<Option<Strands>>, wish: Wish) -> bool {
-    if !w.is_bookish(own, wish) { return false }
-    let .Some(all) = w.strands_at(d, own, wish.place.to_u64()) else { return false }
-    all.all[wish.cell.to_u64()].strung.is_none()
-}
-
 /// The strands of layer `l` that are not in the book, by place.
 fn World.strands(w: World, l: bloodmap.style.Layer, d: Desk) -> Vec<Option<Strands>> { [if !d.on_line || w.strands_of(d, p.key).is_some() { .None } else { .Some(w.strands_on(l, d, p)) } for p in d.places] }
 
@@ -206,17 +199,15 @@ struct Vicinity {
     view: bloodmap.tile.Box2
     /// On level ground and with the symbols on it, it is enough to look at where it is; otherwise it may show somewhere else.
     grounded: bool
-    beside: f64
-    width: f64
-    height: f64
+    window: Window
 }
 
 fn Desk.nearness(d: Desk, place: Place, src: bloodmap.tile.Layer) -> Vicinity {
     let fit = Fit.new(place, src.extent, d.cam, d.stage.ground, d.seen())
-    Vicinity { fit, view: if d.grounded() || !d.stage.is_flat() { fit.view } else { fit.clip }, grounded: d.grounded(), beside: d.beside * d.cam.scale, width: d.cam.width.to_f64() * d.cam.scale, height: d.cam.height.to_f64() * d.cam.scale }
+    Vicinity { fit, view: if d.grounded() || !d.stage.is_flat() { fit.view } else { fit.clip }, grounded: d.grounded(), window: Window.new(fit.mat, d.beside * d.cam.scale, d.cam.width.to_f64() * d.cam.scale, d.cam.height.to_f64() * d.cam.scale) }
 }
 
-fn Vicinity.has(v: Vicinity, b: bloodmap.tile.Box2) -> bool { b.meets(v.view) && (!v.grounded || v.fit.nearness(v.fit.mat, b, v.beside, v.width, v.height).is_some()) }
+fn Vicinity.has(v: Vicinity, b: bloodmap.tile.Box2) -> bool { b.meets(v.view) && (!v.grounded || v.window.has(b)) }
 
 /// What is up in the air shows somewhere else than its point on the ground.
 fn Desk.grounded(d: Desk) -> bool { d.height.is_fixed() && d.height.fixed == 0.0 && !d.absolute && d.stage.is_flat() }
